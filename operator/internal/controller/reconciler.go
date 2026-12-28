@@ -207,7 +207,7 @@ func (s *installationRun) sync(ctx context.Context) (string, string, string, err
 		equality.Semantic.DeepEqual(database.Migrator.Source, database.RoleWriter.Source) {
 		return "PostgreSQL", "SharedDatabaseCredentials", "Runtime, migration and role-writer credentials must come from separate sources", nil
 	}
-	if ready, reason, err := s.ensureDatabase(ctx, database); err != nil {
+	if ready, reason, err := s.ensureDatabase(ctx, &database); err != nil {
 		phase, failure, message, reconcileErr := phaseFailure("PostgreSQL", err)
 		s.condition("DatabaseReady", false, failure, message)
 		return phase, failure, message, reconcileErr
@@ -242,6 +242,9 @@ func (s *installationRun) sync(ctx context.Context) (string, string, string, err
 	if err := s.planDelivery(ctx, deployment, baseRevision); err != nil {
 		s.condition("DeliveryReady", false, "DeliveryEvidencePending", "Could not verify the current Deployment revision")
 		return phaseFailure("Delivery", err)
+	}
+	if err := s.planRuntimeCheckRefresh(ctx, deployment, baseRevision, database.RuntimeRole); err != nil {
+		return phaseFailure("Migrations", err)
 	}
 	revision := deployment.Spec.Template.Annotations[revisionAnnotation]
 	migrationRevision := shortHash(deployment.Spec.Template.Spec.InitContainers, database.Runtime, database.Migrator, database.RoleWriter, i.Spec.RestartToken)
@@ -435,12 +438,13 @@ func checkReference(namespace string, ref *ObjectReference, group, kind string) 
 	return nil
 }
 
-func (s *installationRun) ensureDatabase(ctx context.Context, plan databasePlan) (bool, string, error) {
+func (s *installationRun) ensureDatabase(ctx context.Context, plan *databasePlan) (bool, string, error) {
+	plan.CreationID = ""
 	if plan.ClusterName == "" {
 		return true, "External", nil
 	}
 	if plan.Cluster != nil {
-		if err := s.ensure(ctx, s.i, plan.Cluster, true); err != nil {
+		if err := s.ensureCNPGCluster(ctx, plan.Cluster); err != nil {
 			return false, "ClusterPending", err
 		}
 	}
@@ -453,6 +457,7 @@ func (s *installationRun) ensureDatabase(ctx context.Context, plan databasePlan)
 	if !databaseObjectReady(cluster) {
 		return false, "ClusterPending", nil
 	}
+	plan.ClusterUID = string(cluster.GetUID())
 	if plan.Cluster == nil {
 		for _, mode := range []string{"initdb", "recovery", "pg_basebackup"} {
 			owner, _, _ := unstructured.NestedString(cluster.Object, "spec", "bootstrap", mode, "owner")
@@ -481,6 +486,9 @@ func (s *installationRun) ensureDatabase(ctx context.Context, plan databasePlan)
 	}
 	if !databaseObjectReady(plan.DatabaseObject) {
 		return false, "DatabaseObjectsPending", nil
+	}
+	if plan.Cluster != nil {
+		plan.CreationID = cnpgCreationID(s.i, plan.Cluster.GetUID(), cluster)
 	}
 	return true, "CNPGReady", nil
 }
@@ -649,7 +657,8 @@ func (s *installationRun) workloadPods(ctx context.Context, deployment *appsv1.D
 			}
 			replicaSets[ref.Name] = rs
 		}
-		if ref.UID == rs.UID && rs.DeletionTimestamp.IsZero() && metav1.IsControlledBy(rs, deployment) &&
+		if ref.UID == rs.UID && rs.DeletionTimestamp.IsZero() &&
+			deliveryControlledBy(rs, deployment, appsv1.SchemeGroupVersion.String(), "Deployment") &&
 			rs.Spec.Template.Annotations[revisionAnnotation] == revision {
 			current = append(current, pod)
 		}

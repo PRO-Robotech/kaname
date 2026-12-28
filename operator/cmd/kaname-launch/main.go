@@ -22,6 +22,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/PRO-Robotech/kaname/operator/internal/deliveryhandoff"
+	"github.com/PRO-Robotech/kaname/operator/internal/initialization"
 )
 
 const (
@@ -42,6 +43,17 @@ var errInitializationLockLost = errors.New("the PostgreSQL initialization lock s
 func main() {
 	if err := run(os.Args[1:]); err != nil {
 		fmt.Fprintln(os.Stderr, err)
+		if errors.Is(err, errOperationRestoreRequired) {
+			if err := os.WriteFile(terminationLog, []byte(initialization.RestoreReviewMessage), 0600); err == nil {
+				os.Exit(initialization.RestoreReviewExitCode)
+			}
+		}
+		var stale *initialization.RuntimeCheckStale
+		if errors.As(err, &stale) {
+			if err := os.WriteFile(terminationLog, []byte(stale.TerminationMessage()), 0600); err == nil {
+				os.Exit(initialization.RuntimeCheckStaleExitCode)
+			}
+		}
 		os.Exit(1)
 	}
 }
@@ -135,9 +147,9 @@ func run(args []string) error {
 		return errors.New("invalid launch mode")
 	}
 	if paths := strings.Fields(os.Getenv("KANAME_CSI_TLS_DIRS")); args[0] == "serve" && len(paths) != 0 {
-		return supervise(context.Background(), command, os.Environ(), paths)
+		return supervise(context.Background(), command, launchEnvironment(), paths)
 	}
-	return syscall.Exec(command[0], command, os.Environ())
+	return syscall.Exec(command[0], command, launchEnvironment())
 }
 
 func initialize(ctx context.Context, roleFile string) error {
@@ -180,22 +192,22 @@ func initialize(ctx context.Context, roleFile string) error {
 	if owner.User == runtimeRole || executor.User == runtimeRole || executor.User == owner.User {
 		return errors.New("PostgreSQL migration, runtime and role-writer identities must be distinct")
 	}
+	runtime, err := readRuntimeCheck(roleFile)
+	if err != nil || runtime.User != runtimeRole {
+		return errors.New("runtime login evidence is missing or changed after db-check")
+	}
+	versions, err := readOperationManifest()
+	if err != nil {
+		return err
+	}
+	bootstrap, err := newOperationBootstrap(owner, runtime, executor, versions)
+	if err != nil {
+		return err
+	}
 
-	err = withInitializationLock(ctx, lock, runtimeRole, func(ctx context.Context) error {
-		if err := migrateWithDeliveryPreflight(
-			func() error { return preflightDeliveryProtocol(ctx, ownerDSN) },
-			func() error {
-				fmt.Println("Applying Kaname schema migrations")
-				return runMigrator(ctx, ownerDSN, "", "kaname-migrator up", "up")
-			},
-		); err != nil {
-			return err
-		}
-		if err := grantVersionReader(ctx, ownerDSN, runtimeRole); err != nil {
-			return err
-		}
+	err = withInitializationLock(ctx, lock, bootstrap, ownerDSN, func(ctx context.Context, handoff *managedAuthorityHandoff) error {
 		fmt.Println("Preparing Kaname Gen1 authority")
-		return prepareAuthority(ctx, ownerDSN, executorDSN, runtimeRole, executor.User)
+		return prepareAuthorityAfterImport(ctx, ownerDSN, executorDSN, runtimeRole, executor.User, handoff, bootstrap.verifyAuthority)
 	})
 	if err == nil {
 		fmt.Println("PostgreSQL initialization complete")
@@ -203,15 +215,59 @@ func initialize(ctx context.Context, roleFile string) error {
 	return err
 }
 
-func withInitializationLock(ctx context.Context, lock *pgx.Conn, runtimeRole string, initialize func(context.Context) error) error {
-	fmt.Println("Waiting for the PostgreSQL initialization lock")
-	if _, err := lock.Exec(ctx, `SELECT pg_catalog.pg_advisory_lock($1, $2)`, initializationLockNamespace, initializationLockKey); err != nil {
-		if ctx.Err() != nil {
-			return fmt.Errorf("waiting for the PostgreSQL initialization lock: %w", ctx.Err())
-		}
-		return authorityDatabaseError("acquire the PostgreSQL initialization lock", err)
+func withInitializationLock(ctx context.Context, lock *pgx.Conn, bootstrap *operationBootstrap, ownerDSN string,
+	initialize func(context.Context, *managedAuthorityHandoff) error,
+) error {
+	if err := acquireInitializationLocks(ctx, lock, len(bootstrap.versions) != 0); err != nil {
+		return err
 	}
+	var completedUp *managedUpHandoff
+	if err := migrateUnderInitializationLock(ctx, lock, bootstrap, deliveryProtocolMarker, func(ctx context.Context, handoff *managedUpHandoff) error {
+		fmt.Println("Applying Kaname schema migrations")
+		if handoff == nil {
+			return runMigrator(ctx, ownerDSN, "", "kaname-migrator up", "up")
+		}
+		completedUp = handoff
+		return runManagedMigrator(ctx, migratorCommand(ctx, ownerDSN, "", "up"), *handoff)
+	}); err != nil {
+		return err
+	}
+	var authority *managedAuthorityHandoff
+	var grantConnection authorityWriteConnection = lock
+	if completedUp != nil {
+		var err error
+		authority, err = prepareManagedAuthority(ctx, lock, bootstrap, *completedUp)
+		if err != nil {
+			return err
+		}
+		grantConnection = managedAuthorityOwner{Conn: lock, handoff: authority, parent: true}
+	}
+	if err := grantVersionReader(ctx, grantConnection, bootstrap.runtime.User); err != nil {
+		return err
+	}
+	if err := withInitializationMonitor(ctx, lock, func(ctx context.Context) error { return initialize(ctx, authority) }); err != nil {
+		return err
+	}
+	if err := bootstrap.finish(ctx, lock); err != nil {
+		return err
+	}
+	if err := finishDeliveryProtocol(ctx, lock, bootstrap.runtime.User); err != nil {
+		return err
+	}
+	unlock := `SELECT pg_catalog.pg_advisory_unlock($1,$2)`
+	if len(bootstrap.versions) != 0 {
+		unlock = `SELECT pg_catalog.pg_advisory_unlock_shared($1,$2)`
+	}
+	var released bool
+	if err := lock.QueryRow(ctx, unlock, initializationLockNamespace, initializationLockKey).Scan(&released); err != nil || !released {
+		return errInitializationLockLost
+	}
+	// The dedicated caller-owned session still holds the turnstile and any
+	// reserved AUTH lock until initialization returns and it closes.
+	return nil
+}
 
+func withInitializationMonitor(ctx context.Context, lock *pgx.Conn, work func(context.Context) error) error {
 	workCtx, cancel := context.WithCancelCause(ctx)
 	defer cancel(nil)
 	finished, checked := make(chan struct{}), make(chan struct{})
@@ -219,25 +275,13 @@ func withInitializationLock(ctx context.Context, lock *pgx.Conn, runtimeRole str
 		defer close(checked)
 		monitorInitializationLock(workCtx, finished, time.Second, lock.Ping, cancel)
 	}()
-	err := initialize(workCtx)
+	err := work(workCtx)
 	close(finished)
 	<-checked
 	if cause := context.Cause(workCtx); cause != nil {
 		return cause
 	}
-	if err != nil {
-		return err
-	}
-	// The monitor has stopped. Use the session still holding INIT for the
-	// delivery transition so losing the lock also loses the ability to write it.
-	if err := finishDeliveryProtocol(ctx, lock, runtimeRole); err != nil {
-		return err
-	}
-	var released bool
-	if err := lock.QueryRow(ctx, `SELECT pg_catalog.pg_advisory_unlock($1, $2)`, initializationLockNamespace, initializationLockKey).Scan(&released); err != nil || !released {
-		return errInitializationLockLost
-	}
-	return nil
+	return err
 }
 
 // The connection is dedicated to holding the lock. If it goes away, stop the
@@ -306,8 +350,26 @@ func databaseURL(directory string) (string, error) {
 }
 
 type databaseEvidence struct {
-	User      string `json:"user"`
-	HasSchema bool   `json:"hasSchema"`
+	User       string             `json:"user"`
+	HasSchema  bool               `json:"hasSchema"`
+	Target     databaseTarget     `json:"-"`
+	Continuity databaseContinuity `json:"-"`
+}
+
+type databaseContinuity struct {
+	SystemID     int64
+	Timeline     string
+	HasBootstrap bool
+}
+
+// This format is private to the init containers sharing the pod-local volume.
+const runtimeCheckFileSuffix = ".check-v1"
+
+type runtimeCheckRecord struct {
+	User       string
+	HasSchema  bool
+	Target     databaseTarget
+	Continuity databaseContinuity
 }
 
 func writeRuntimeCheckEvidence(expected string, evidence databaseEvidence, roleFile, logFile string) error {
@@ -317,28 +379,42 @@ func writeRuntimeCheckEvidence(expected string, evidence databaseEvidence, roleF
 	if expected != "" && evidence.User != expected {
 		return errors.New("PostgreSQL runtime identity does not match the expected role")
 	}
+	if !evidence.Target.hasPrimaryIdentity() || evidence.Target.RoleOID == 0 {
+		return errors.New("PostgreSQL runtime check did not prove the primary and login identity")
+	}
 
 	data, err := json.Marshal(evidence)
 	if err != nil {
 		return err
 	}
-	// Replace evidence atomically on retries and keep the file owner-readable only.
-	role, err := os.CreateTemp(filepath.Dir(roleFile), ".runtime-role-*")
+	record, err := json.Marshal(runtimeCheckRecord(evidence))
 	if err != nil {
-		return fmt.Errorf("create checked PostgreSQL runtime role file: %w", err)
+		return err
 	}
-	defer os.Remove(role.Name())
-	_, writeErr := role.WriteString(evidence.User)
-	if err := errors.Join(writeErr, role.Close()); err != nil {
+	if err := writeRuntimeCheckFile(roleFile, []byte(evidence.User)); err != nil {
 		return fmt.Errorf("write checked PostgreSQL runtime role file: %w", err)
 	}
-	if err := os.Rename(role.Name(), roleFile); err != nil {
-		return fmt.Errorf("publish checked PostgreSQL runtime role file: %w", err)
+	if err := writeRuntimeCheckFile(roleFile+runtimeCheckFileSuffix, record); err != nil {
+		return fmt.Errorf("write private PostgreSQL runtime evidence: %w", err)
 	}
 	if err := os.WriteFile(logFile, data, 0600); err != nil {
 		return fmt.Errorf("write PostgreSQL runtime check termination log: %w", err)
 	}
 	return nil
+}
+
+func writeRuntimeCheckFile(path string, data []byte) error {
+	// Replace evidence atomically on retries and keep the file owner-readable only.
+	file, err := os.CreateTemp(filepath.Dir(path), ".runtime-check-*")
+	if err != nil {
+		return err
+	}
+	defer os.Remove(file.Name())
+	_, writeErr := file.Write(data)
+	if err := errors.Join(writeErr, file.Close()); err != nil {
+		return err
+	}
+	return os.Rename(file.Name(), path)
 }
 
 func readRuntimeRole(roleFile string) (string, error) {
@@ -353,17 +429,34 @@ func readRuntimeRole(roleFile string) (string, error) {
 	return role, nil
 }
 
-func grantVersionReader(ctx context.Context, dsn, runtimeRole string) error {
+func readRuntimeCheck(roleFile string) (databaseEvidence, error) {
+	role, err := readRuntimeRole(roleFile)
+	if err != nil {
+		return databaseEvidence{}, err
+	}
+	data, err := os.ReadFile(roleFile + runtimeCheckFileSuffix)
+	if err != nil {
+		return databaseEvidence{}, fmt.Errorf("read private PostgreSQL runtime evidence: %w", err)
+	}
+	var record runtimeCheckRecord
+	if err := json.Unmarshal(data, &record); err != nil {
+		return databaseEvidence{}, errors.New("invalid private PostgreSQL runtime evidence")
+	}
+	if record.User != role {
+		return databaseEvidence{}, errors.New("private PostgreSQL runtime evidence does not match the checked role")
+	}
+	if !record.Target.hasPrimaryIdentity() || record.Target.RoleOID == 0 {
+		return databaseEvidence{}, errors.New("private PostgreSQL runtime evidence did not prove the primary and login identity")
+	}
+	return databaseEvidence(record), nil
+}
+
+func grantVersionReader(ctx context.Context, conn authorityWriteConnection, runtimeRole string) error {
 	if runtimeRole == "" {
 		return errors.New("missing PostgreSQL runtime role")
 	}
 	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
-	conn, err := pgx.Connect(ctx, dsn)
-	if err != nil {
-		return errors.New("migration owner could not open PostgreSQL for the schema version grant")
-	}
-	defer conn.Close(ctx)
 	tx, err := conn.Begin(ctx)
 	if err != nil {
 		return errors.New("could not begin the schema version grant")

@@ -43,6 +43,7 @@ import (
 	kanamepg "github.com/PRO-Robotech/kaname/internal/repo/kaname/pg"
 	"github.com/PRO-Robotech/kaname/internal/testsupport/activewayin"
 	"github.com/PRO-Robotech/kaname/internal/testsupport/iampgtest"
+	"github.com/PRO-Robotech/kaname/internal/testsupport/moduleroster"
 	"github.com/PRO-Robotech/kaname/internal/testsupport/momentclock"
 )
 
@@ -58,8 +59,11 @@ func newRevokeHandler(t *testing.T) (*sessionrev.Handler, *pgxpool.Pool) {
 	t.Cleanup(pool.Close)
 
 	adapter := kanamepg.NewSessionRevocationsAdapter(pool)
+	ops, err := kanamepg.NewOperationRepo(pool, operations.NewRepo(pool, "kaname"))
+	require.NoError(t, err)
+	ops = ops.WithRevocationAuthority(moduleroster.Roster(t), moduleroster.Domain())
 	h := sessionrev.NewHandler(
-		sessionrev.NewRevokeUseCase(adapter, operations.NewRepo(pool, "kaname"), momentclock.Func(time.Now)),
+		sessionrev.NewRevokeUseCase(adapter, ops, momentclock.Func(time.Now)),
 		adapter,
 	)
 	return h, pool
@@ -67,7 +71,7 @@ func newRevokeHandler(t *testing.T) (*sessionrev.Handler, *pgxpool.Pool) {
 
 // principalCtx — an authenticated caller, as the internal listener supplies one.
 func principalCtx() context.Context {
-	return operations.WithPrincipal(context.Background(),
+	return operations.WithPrincipal(moduleroster.IdentityContext("spiffe://"+moduleroster.DomainName+"/ns/kacho/sa/kacho-api-gateway"),
 		operations.Principal{Type: "user", ID: revokeTestAdminID})
 }
 

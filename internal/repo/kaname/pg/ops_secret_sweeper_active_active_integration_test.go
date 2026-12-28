@@ -587,9 +587,7 @@ func TestSweepStrandedSecrets_RespectsReviewProtocolFence(t *testing.T) {
 	secretSweepInsert(t, ctx, owner, id, at, true, body)
 	setPending := func(pending bool) {
 		t.Helper()
-		tag, err := owner.Exec(ctx, "UPDATE kaname.delivery_protocol SET response_review_pending=$1 WHERE singleton", pending)
-		require.NoError(t, err)
-		require.EqualValues(t, 1, tag.RowsAffected())
+		setOperationRecoveryGate(t, ctx, owner, pending)
 	}
 	setPending(true)
 	b := openSecretSweepReplica(t, runtime.Config())
@@ -623,7 +621,7 @@ func TestSweepStrandedSecrets_RespectsReviewProtocolFence(t *testing.T) {
 	tx, err := owner.Begin(ctx)
 	require.NoError(t, err)
 	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
-	_, err = tx.Exec(ctx, "UPDATE kaname.delivery_protocol SET response_review_pending=true WHERE singleton")
+	_, err = tx.Exec(ctx, "UPDATE kaname.delivery_protocol SET response_review_pending=true, operation_approved_epoch=NULL WHERE singleton")
 	require.NoError(t, err)
 	result, err = second.SweepStrandedSecrets(ctx, spec)
 	require.NoError(t, err)

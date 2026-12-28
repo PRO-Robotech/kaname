@@ -8,7 +8,10 @@ package pg_test
 import (
 	"context"
 	"fmt"
+	"net"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -519,3 +522,141 @@ func TestAccountSuspensionConcurrentRetryAndRollback(t *testing.T) {
 	require.Nil(t, receipt.GetMetadata())
 	checkTransitions(t, r, 3, 2)
 }
+
+func TestAccountSuspensionExpiredOperationRollsBack(t *testing.T) {
+	if testing.Short() {
+		t.Skip("requires PostgreSQL")
+	}
+	f, _ := prepareSuspensionOperator(t, false)
+	r := f.r
+	c, ops := suspensionControl(t, r)
+	ctx, _ := suspensionLogin(t, r, f.keeper, "cd49")
+	change := domain.AccountAccessChange{Account: domain.AccountID(r.a), Reason: domain.SuspendForAbuse, Key: "expire-suspension-attempt"}
+	id, finish, err := c.AdmitAccountAccessForTest(ctx, change)
+	require.NoError(t, err)
+	require.NotNil(t, finish)
+	checkTransitions(t, r, 1, 0)
+
+	// The operator must pass this business lock before the command can write
+	// the typed receipt. Expire the actual claim while the executor waits.
+	lock := mustBeginTx(t, ctx, r.admin)
+	defer func() { _ = lock.Rollback(context.WithoutCancel(ctx)) }()
+	_, err = lock.Exec(ctx, `SELECT 1 FROM ONLY kaname.authority_account_access_state WHERE account_id=$1 FOR UPDATE`, r.a)
+	require.NoError(t, err)
+	done := asyncOperationExecution(finish)
+	require.Eventually(t, func() bool {
+		var claimed bool
+		err := r.admin.QueryRow(ctx, `SELECT execution_token IS NOT NULL FROM ONLY kaname.operations WHERE id=$1`, id).Scan(&claimed)
+		return err == nil && claimed
+	}, 5*time.Second, 10*time.Millisecond)
+	tag, err := r.admin.Exec(ctx, `UPDATE ONLY kaname.operations
+		SET execution_started_at=statement_timestamp()-interval '31 seconds',
+		    execution_due_at=statement_timestamp()-interval '1 second'
+		WHERE id=$1 AND execution_token IS NOT NULL`, id)
+	require.NoError(t, err)
+	require.EqualValues(t, 1, tag.RowsAffected())
+	require.NoError(t, lock.Commit(ctx))
+	result := awaitOperationExecution(t, ctx, done)
+	require.Equal(t, codes.Unavailable, status.Code(result.err), "%v", result.err)
+	require.Nil(t, result.value)
+	checkTransitions(t, r, 1, 0)
+	state := readOperationExecution(t, ctx, r.admin, id)
+	require.False(t, state.done)
+	require.Nil(t, state.responseType)
+
+	duplicate, err := c.ChangeAccountAccess(ctx, change)
+	require.NoError(t, err)
+	require.Equal(t, id, duplicate.ID)
+	require.False(t, duplicate.Done)
+	require.Equal(t, state, readOperationExecution(t, ctx, r.admin, id))
+	recovered, err := ops.RecoverOperation(ctx)
+	require.NoError(t, err)
+	require.Equal(t, pg.OperationRecoveryInterrupted, recovered.Outcome)
+	duplicate, err = c.ChangeAccountAccess(ctx, change)
+	require.NoError(t, err)
+	require.Equal(t, id, duplicate.ID)
+	require.True(t, duplicate.Done)
+	require.NotNil(t, duplicate.Error)
+	checkTransitions(t, r, 1, 0)
+}
+
+func TestAccountSuspensionLostCommitReply(t *testing.T) {
+	if testing.Short() {
+		t.Skip("requires PostgreSQL")
+	}
+	f, _ := prepareSuspensionOperator(t, false)
+	r := f.r
+	base, cancel := context.WithTimeout(r.ctx, 30*time.Second)
+	defer cancel()
+	loss := &operationExecutionReplyLoss{reached: make(chan struct{}), release: make(chan struct{}), ctx: base}
+	release := sync.OnceFunc(func() { close(loss.release) })
+	defer release()
+	next := new(atomic.Pointer[operationExecutionReplyLoss])
+	config := r.runtime.Config()
+	config.ConnConfig.Tracer = &accountAccessCommitLoss{next: next, loss: loss}
+	dial := config.ConnConfig.DialFunc
+	config.ConnConfig.DialFunc = func(ctx context.Context, network, address string) (net.Conn, error) {
+		conn, err := dial(ctx, network, address)
+		if err != nil {
+			return nil, err
+		}
+		return operationExecutionFaultConn{Conn: conn, next: next}, nil
+	}
+	r.runtime = openSecretSweepReplica(t, config)
+	r.repo = pg.New(r.runtime, nil)
+	c, _ := suspensionControl(t, r)
+	ctx, _ := suspensionLogin(t, r, f.keeper, "cd51")
+	change := domain.AccountAccessChange{Account: domain.AccountID(r.a), Reason: domain.SuspendForAbuse, Key: "lost-suspension-commit"}
+	id, finish, err := c.AdmitAccountAccessForTest(ctx, change)
+	require.NoError(t, err)
+	require.NotNil(t, finish)
+	done := asyncOperationExecution(finish)
+	select {
+	case <-loss.reached:
+	case <-base.Done():
+		t.Fatal("worker did not reach the COMMIT response")
+	}
+	require.Eventually(t, func() bool {
+		var committed bool
+		err := r.admin.QueryRow(base, `SELECT EXISTS(SELECT FROM ONLY kaname.operations o
+			JOIN ONLY kaname.authority_account_access_events e ON e.operation_id=o.id
+			JOIN ONLY kaname.audit_outbox a ON a.event_payload->>'operation_id'=o.id
+			WHERE o.id=$1 AND o.done AND o.error_code IS NULL AND o.execution_token IS NOT NULL
+			AND o.response_type='type.googleapis.com/google.protobuf.Empty' AND o.response_data=''::bytea
+			AND o.xmin=e.xmin AND o.xmin=a.xmin)`, id).Scan(&committed)
+		return err == nil && committed
+	}, 5*time.Second, 10*time.Millisecond)
+	release()
+	result := awaitOperationExecution(t, base, done)
+	require.NoError(t, result.err)
+	require.Equal(t, id, result.value.ID)
+	require.True(t, result.value.Done)
+	require.Nil(t, result.value.Error)
+	retry, err := c.ChangeAccountAccess(ctx, change)
+	require.NoError(t, err)
+	require.Equal(t, result.value, retry)
+	checkTransitions(t, r, 1, 1)
+}
+
+type accountAccessCommitLoss struct {
+	next    *atomic.Pointer[operationExecutionReplyLoss]
+	loss    *operationExecutionReplyLoss
+	backend atomic.Uint32
+	armed   atomic.Bool
+}
+
+func (l *accountAccessCommitLoss) TraceQueryStart(ctx context.Context, conn *pgx.Conn, query pgx.TraceQueryStartData) context.Context {
+	if _, ok := shared.OperationExecutionFromContext(ctx); !ok {
+		return ctx
+	}
+	pid := conn.PgConn().PID()
+	if strings.Contains(query.SQL, "FROM kaname.account_access_command(") {
+		l.backend.Store(pid)
+	}
+	if strings.EqualFold(query.SQL, "commit") && l.backend.Load() == pid && l.armed.CompareAndSwap(false, true) {
+		l.next.Store(l.loss)
+	}
+	return ctx
+}
+
+func (*accountAccessCommitLoss) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}

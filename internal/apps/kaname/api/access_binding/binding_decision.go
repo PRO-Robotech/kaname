@@ -100,6 +100,9 @@ func (e bindingCreateWriteConflict) Error() string        { return "access bindi
 func (e bindingCreateWriteConflict) Is(target error) bool { return target == iamerr.ErrAborted }
 
 func bindingDecisionError(err error) error {
+	if shared.OperationCleanupFailed(err) {
+		return shared.MapRepoErr(err)
+	}
 	// Отказ не раскрывает путь решения: публичный контракт одинаков для
 	// отсутствующего источника и недостаточной authority (приёмка kaname#1034).
 	if errors.Is(err, iamerr.ErrNotFound) || errors.Is(err, iamerr.ErrPermissionDenied) || isPermissionDenied(err) {

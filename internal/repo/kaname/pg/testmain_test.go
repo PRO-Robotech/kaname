@@ -11,7 +11,7 @@ import (
 
 	"github.com/PRO-Robotech/corelib/pgtest"
 
-	"github.com/PRO-Robotech/kaname/internal/migrations"
+	"github.com/PRO-Robotech/kaname/internal/testsupport/iamtemplate"
 )
 
 // TestMain owns the one Postgres this package runs against, and enforces that the
@@ -83,6 +83,6 @@ func TestMain(m *testing.M) {
 		// продукта. Довод целиком — `pkg/pgtest` §searchpath.
 		SearchPath: "kaname,public",
 		Name:       "iam",
-		Migrate:    pgtest.Goose(migrations.FS),
+		Migrate:    iamtemplate.Migrate,
 	}))
 }

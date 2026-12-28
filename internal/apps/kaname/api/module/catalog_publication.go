@@ -15,6 +15,7 @@ import (
 	"github.com/PRO-Robotech/kaname/internal/authzguard"
 	"github.com/PRO-Robotech/kaname/internal/authzsnapshot"
 	"github.com/PRO-Robotech/kaname/internal/domain"
+	"github.com/PRO-Robotech/kaname/internal/service"
 	iamv1 "github.com/PRO-Robotech/kaname/pkg/api/kaname/cloud/iam/v1"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
@@ -119,9 +120,18 @@ func (uc *PublicationUseCase) apply(ctx context.Context, module string, document
 		return nil, uc.rpcError(ctx, err)
 	}
 	if err := uc.ops.CreateWithPrincipal(ctx, op, op.Principal); err != nil {
+		if status.Code(err) == codes.Unavailable {
+			return nil, status.Error(codes.Unavailable, shared.UnavailableMessage)
+		}
 		return nil, uc.rpcError(ctx, err)
 	}
-	model, err := modulecatalog.ApplyCatalogPublication(ctx, uc.runner, module, document, uc.maxBytes, stateToken)
+	ctx, stop, err := shared.StartOperation(ctx, uc.ops, op.ID)
+	if err != nil {
+		return nil, err
+	}
+	defer stop()
+
+	model, response, err := uc.applyOperation(ctx, op.Metadata, module, document, stateToken)
 	if err != nil {
 		gerr := uc.rpcError(ctx, err)
 		if writeErr := uc.ops.MarkError(ctx, op.ID, status.Convert(gerr).Proto()); writeErr != nil {
@@ -130,16 +140,43 @@ func (uc *PublicationUseCase) apply(ctx context.Context, module string, document
 		return nil, gerr
 	}
 	uc.snapshots.ObserveCommittedRevision(model.Revision, model.Digest)
-
-	response, err := anypb.New(&iamv1.ApplyCatalogPublicationResponse{ModelRevision: model.Revision, ModelDigest: model.Digest})
-	if err != nil {
-		return nil, uc.rpcError(ctx, err)
-	}
 	if err := uc.ops.MarkDoneWithMetadata(ctx, op.ID, op.Metadata, response); err != nil {
 		uc.logger.ErrorContext(ctx, "не удалось сохранить завершение публикации", "operation_id", op.ID, "error", err)
 	}
 	op.Done, op.Response = true, response
 	return shared.OperationToProto(&op), nil
+}
+
+func (uc *PublicationUseCase) applyOperation(ctx context.Context, metadata *anypb.Any, module string, document []byte, stateToken string) (modulecatalog.PublishedModel, *anypb.Any, error) {
+	var record func(context.Context, service.Tx, modulecatalog.PublishedModel) error
+	var candidate modulecatalog.PublishedModel
+	var reply *anypb.Any
+	if _, tracked := shared.OperationExecutionFromContext(ctx); tracked {
+		record = func(ctx context.Context, tx service.Tx, model modulecatalog.PublishedModel) error {
+			var err error
+			candidate = model
+			reply, err = publicationResponse(model)
+			if err != nil {
+				return err
+			}
+			return shared.RecordOperationResult(ctx, tx, metadata, reply)
+		}
+	}
+	model, err := modulecatalog.ApplyCatalogPublicationWithOperationResult(ctx, uc.runner, module, document, uc.maxBytes, stateToken, record)
+	if err != nil {
+		if reply != nil && shared.ConfirmOperationResult(ctx, metadata, reply) == nil {
+			return candidate, reply, nil
+		}
+		return modulecatalog.PublishedModel{}, nil, err
+	}
+	if reply == nil {
+		reply, err = publicationResponse(model)
+	}
+	return model, reply, err
+}
+
+func publicationResponse(model modulecatalog.PublishedModel) (*anypb.Any, error) {
+	return anypb.New(&iamv1.ApplyCatalogPublicationResponse{ModelRevision: model.Revision, ModelDigest: model.Digest})
 }
 
 func (uc *PublicationUseCase) rpcError(ctx context.Context, err error) error {

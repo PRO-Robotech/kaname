@@ -96,7 +96,7 @@ func (u *RevokeGrantDelegationUseCase) Execute(ctx context.Context, id domain.Gr
 	if err := u.opsRepo.Create(ctx, op); err != nil {
 		return nil, err
 	}
-	operations.Run(ctx, u.opsRepo, op.ID, func(ctx context.Context) (*anypb.Any, error) {
+	shared.RunOperation(ctx, u.opsRepo, op.ID, func(ctx context.Context) (*anypb.Any, error) {
 		res, derr := u.doRevoke(ctx, id, by, actor)
 		if derr != nil && u.logger != nil {
 			u.logger.Error("grant_delegation revoke operation failed", "op", op.ID, "err", derr,
@@ -115,7 +115,8 @@ func (u *RevokeGrantDelegationUseCase) Execute(ctx context.Context, id domain.Gr
 // база разрывает откатом одной стороны ЦЕЛИКОМ, и отзыв права у делегата не
 // обязан проигрывать фоновой работе. Повтор безопасен по построению: тело — одна
 // транзакция записи, после коммита ничего не делает, на 40P01/40001 откатилось
-// целиком. Признак повтора — `iamerr.ErrAborted`, и только он. Число и отступ —
+// целиком. Для повтора нужны `iamerr.ErrAborted` и подтверждённый ROLLBACK.
+// Число и отступ —
 // те же, что у снятия выдачи и по тому же основанию (`deleteAttempts`,
 // `access_binding/delete.go`, kaname#679).
 const revokeAttempts = 3
@@ -148,7 +149,7 @@ func (u *RevokeGrantDelegationUseCase) revokeWithRetry(ctx context.Context, id d
 		if err == nil {
 			return revoked, nil
 		}
-		if !stderrors.Is(err, iamerr.ErrAborted) || attempt == revokeAttempts {
+		if shared.OperationCleanupFailed(err) || !stderrors.Is(err, iamerr.ErrAborted) || attempt == revokeAttempts {
 			return domain.GrantDelegation{}, err
 		}
 		if u.logger != nil {
@@ -167,7 +168,7 @@ func (u *RevokeGrantDelegationUseCase) revokeWithRetry(ctx context.Context, id d
 
 // revokeOnce — одна транзакция отзыва. Признак повтора читает revokeWithRetry,
 // перевод в gRPC-код выполняется один раз в doRevoke.
-func (u *RevokeGrantDelegationUseCase) revokeOnce(ctx context.Context, id domain.GrantDelegationID, by domain.GrantDelegationActor, actor string) (domain.GrantDelegation, error) {
+func (u *RevokeGrantDelegationUseCase) revokeOnce(ctx context.Context, id domain.GrantDelegationID, by domain.GrantDelegationActor, actor string) (_ domain.GrantDelegation, resultErr error) {
 	if u.revokeAuthorityConfigured {
 		return u.stagedRevokeOnce(ctx, id, by, actor)
 	}
@@ -178,7 +179,7 @@ func (u *RevokeGrantDelegationUseCase) revokeOnce(ctx context.Context, id domain
 	committed := false
 	defer func() {
 		if !committed {
-			_ = w.Rollback(ctx)
+			resultErr = shared.RollbackOperationAttempt(ctx, w, resultErr)
 		}
 	}()
 	gw := w.AccessBindingsW().GrantDelegationsW()
@@ -195,6 +196,9 @@ func (u *RevokeGrantDelegationUseCase) revokeOnce(ctx context.Context, id domain
 		return domain.GrantDelegation{}, err
 	}
 	if err := emitDelegationRevoked(ctx, w, d, actor, count); err != nil {
+		return domain.GrantDelegation{}, err
+	}
+	if err := shared.RecordOperationEffect(ctx, w); err != nil {
 		return domain.GrantDelegation{}, err
 	}
 	if err := w.Commit(ctx); err != nil {

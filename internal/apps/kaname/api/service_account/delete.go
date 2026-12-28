@@ -68,7 +68,7 @@ func (u *DeleteServiceAccountUseCase) Execute(ctx context.Context, id domain.Ser
 	actor := authzguard.PrincipalUserID(ctx)
 	accountID := string(sa.AccountID)
 	crudPrincipal := operations.PrincipalFromContext(ctx)
-	operations.Run(ctx, u.opsRepo, op.ID, func(ctx context.Context) (*anypb.Any, error) {
+	shared.RunOperation(ctx, u.opsRepo, op.ID, func(ctx context.Context) (*anypb.Any, error) {
 		ctx = operations.WithPrincipal(ctx, crudPrincipal)
 		return u.doDelete(ctx, id, actor, accountID)
 	})
@@ -76,7 +76,7 @@ func (u *DeleteServiceAccountUseCase) Execute(ctx context.Context, id domain.Ser
 }
 
 func (u *DeleteServiceAccountUseCase) doDelete(ctx context.Context, id domain.ServiceAccountID, actor, accountID string) (*anypb.Any, error) {
-	if err := shared.DoWithWriteTxVoid(ctx, u.crudRepo(id),
+	if err := shared.DoWithOperationTxVoid(ctx, u.crudRepo(id),
 		func(ctx context.Context, w Writer) error {
 			if derr := w.ServiceAccountsW().Delete(ctx, id); derr != nil {
 				return derr

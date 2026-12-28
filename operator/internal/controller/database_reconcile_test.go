@@ -10,7 +10,6 @@ import (
 	"testing"
 
 	appsv1 "k8s.io/api/apps/v1"
-	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
@@ -20,6 +19,8 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
+
+	"github.com/PRO-Robotech/kaname/operator/internal/dborigin"
 )
 
 func TestReconcileCloudNativePGWaitsForAllRolesBeforeDatabaseAndWorkload(t *testing.T) {
@@ -29,7 +30,20 @@ func TestReconcileCloudNativePGWaitsForAllRolesBeforeDatabaseAndWorkload(t *test
 	i.Spec.Access.TrustedForwarderSANs = []string{"spiffe://example/ns/team/sa/claim-api-gateway"}
 	c := databaseReconcileClient(t, i)
 	var operations []string
-	tracked := traceDatabaseReconcile(c, &operations)
+	tracked := traceDatabaseReconcile(interceptor.NewClient(c, interceptor.Funcs{
+		Create: func(ctx context.Context, c client.WithWatch, o client.Object, opts ...client.CreateOption) error {
+			if o.GetObjectKind().GroupVersionKind() == cnpgGroupVersion.WithKind("Cluster") {
+				if _, found := o.GetAnnotations()[cnpgCreationAnnotation]; found || o.GetUID() != "" {
+					t.Fatal("Cluster Create must contain no creation witness or preassigned UID")
+				}
+				o.SetUID("api-cluster-uid")
+				for key, value := range map[string]string{"encoding": "UTF8", "localeCollate": "C", "localeCType": "C"} {
+					setCreationTestField(t, o.(*unstructured.Unstructured), value, "spec", "bootstrap", "initdb", key)
+				}
+			}
+			return c.Create(ctx, o, opts...)
+		},
+	}), &operations)
 	r := &Reconciler{Client: tracked, Reader: tracked, ReleaseVersion: "test", ReleaseImage: "kaname:test", OperatorImage: "operator:test"}
 	key := client.ObjectKeyFromObject(i)
 	reconcile := func(reason string, want ...string) {
@@ -53,6 +67,19 @@ func TestReconcileCloudNativePGWaitsForAllRolesBeforeDatabaseAndWorkload(t *test
 	const generation = 2
 	const db = "claim-pg"
 	reconcile("ClusterPending")
+	cluster := newCNPGObject(i, "Cluster", db, nil)
+	if err := c.Get(t.Context(), client.ObjectKeyFromObject(cluster), cluster); err != nil {
+		t.Fatal(err)
+	}
+	id := cnpgCreationID(i, "api-cluster-uid", cluster)
+	if !dborigin.ValidProvisioningID(id) || cluster.GetAnnotations()[cnpgCreationAnnotation] != "api-cluster-uid/"+id {
+		t.Fatal("the successful Cluster Create did not establish an attested provisioning UUID")
+	}
+	sql, err := dborigin.ProvisionedSQL(string(i.UID), id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	assertCNPGField(t, cluster, []any{sql}, "spec", "bootstrap", "initdb", "postInitApplicationSQL")
 	setCNPGReconcileStatus(t, c, i, "Cluster", db, generation, cnpgTestStatus("Cluster", generation))
 
 	reconcile("DatabaseObjectsPending",
@@ -87,10 +114,17 @@ func TestReconcileCloudNativePGWaitsForAllRolesBeforeDatabaseAndWorkload(t *test
 	if err := c.Get(t.Context(), client.ObjectKey{Namespace: i.Namespace, Name: "claim-api"}, deployment); err != nil {
 		t.Fatal(err)
 	}
-	if !slices.ContainsFunc(deployment.Spec.Template.Spec.InitContainers, func(init corev1.Container) bool {
-		return init.Name == databaseInitName
-	}) {
-		t.Fatal("Deployment does not contain the database initializer")
+	assertInitializerCreationID(t, deployment, id)
+	revision := deployment.Spec.Template.Annotations[initializerRevisionAnnotation]
+	reconcile("DatabaseCheckPending", append(databaseUpdates,
+		"get ServiceAccount/claim-api", "patch ServiceAccount/claim-api",
+		"get Deployment/claim-api", "patch Deployment/claim-api")...)
+	if err := c.Get(t.Context(), client.ObjectKeyFromObject(deployment), deployment); err != nil {
+		t.Fatal(err)
+	}
+	assertInitializerCreationID(t, deployment, id)
+	if revision == "" || deployment.Spec.Template.Annotations[initializerRevisionAnnotation] != revision {
+		t.Fatal("the second reconciliation changed the initializer revision")
 	}
 }
 
@@ -112,7 +146,7 @@ func TestEnsureCloudNativePGRoleConflictStopsReconcile(t *testing.T) {
 	tracked := traceDatabaseReconcile(c, &operations)
 	s := &installationRun{Reconciler: &Reconciler{Client: tracked, Reader: tracked}, i: i}
 
-	ready, reason, err := s.ensureDatabase(t.Context(), plan)
+	ready, reason, err := s.ensureDatabase(t.Context(), &plan)
 	if ready || reason != "DatabaseObjectsPending" || !errors.Is(err, errResourceConflict) {
 		t.Fatalf("expected to report a role ownership conflict: ready=%t, reason=%s, err=%v", ready, reason, err)
 	}
@@ -141,7 +175,7 @@ func TestEnsureCloudNativePGRejectsReferencedBootstrapOwnerBeforeRoles(t *testin
 			tracked := traceDatabaseReconcile(c, &operations)
 			s := &installationRun{Reconciler: &Reconciler{Client: tracked, Reader: tracked}, i: i}
 
-			ready, reason, err := s.ensureDatabase(t.Context(), plan)
+			ready, reason, err := s.ensureDatabase(t.Context(), &plan)
 			if ready || reason != "DatabaseRolesConflict" || err == nil {
 				t.Fatalf("expected bootstrap-owner conflict: ready=%t, reason=%s, err=%v", ready, reason, err)
 			}

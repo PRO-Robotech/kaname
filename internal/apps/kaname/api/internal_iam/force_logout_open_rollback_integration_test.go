@@ -124,6 +124,7 @@ func TestForceLogoutCanceledWriterOpenRequiresConfirmedRollback(t *testing.T) {
 				}
 				require.EqualValues(t, 2, trace.begins.Load())
 				requirePartialOutcomeLanded(t, ctx, primary, sessions, uid, digest, result.err)
+				requireForceLogoutAtomicReceipt(t, ctx, primary, uid, codes.Unavailable, "could not end the login session")
 				return
 			}
 			require.True(t, rollback.connClosed, "the driver lost the connection before rollback")
@@ -143,9 +144,9 @@ func TestForceLogoutCanceledWriterOpenRequiresConfirmedRollback(t *testing.T) {
 			require.Empty(t, forceLogoutRecords(t, ctx, primary, uid))
 			var pending bool
 			require.NoError(t, primary.QueryRow(ctx, `SELECT NOT done AND error_code IS NULL
-			  AND response_type IS NULL
+			  AND execution_token IS NOT NULL AND execution_effect IS NULL AND response_type IS NULL
 			  FROM ONLY kaname.operations WHERE principal_id=$1`, forceLogoutAdminID).Scan(&pending))
-			require.True(t, pending, "an unknown rollback must leave the admitted operation pending for reconciliation")
+			require.True(t, pending, "an unknown rollback must leave the admitted operation available for recovery")
 		})
 	}
 }

@@ -171,7 +171,7 @@ func (u *DeleteAccessBindingUseCase) Execute(ctx context.Context, id domain.Acce
 		return nil, err
 	}
 	principal := operations.PrincipalFromContext(ctx)
-	operations.Run(ctx, u.opsRepo, op.ID, func(ctx context.Context) (*anypb.Any, error) {
+	shared.RunOperation(ctx, u.opsRepo, op.ID, func(ctx context.Context) (*anypb.Any, error) {
 		ctx = operations.WithPrincipal(ctx, principal)
 		return u.doDelete(ctx, id, actor)
 	})
@@ -197,7 +197,7 @@ func (u *DeleteAccessBindingUseCase) Execute(ctx context.Context, id domain.Acce
 // ведомость. Выдача, которую за это время снял другой, даёт NotFound — честный
 // исход, а не второй отзыв. Признак повтора — `iamerr.ErrAborted`, и только он:
 // его ставит переводчик отказов базы ровно на этот класс (pgmaperr), а не на
-// «что-то пошло не так».
+// «что-то пошло не так». Для повтора также нужен подтверждённый ROLLBACK.
 //
 // Число — не запас «на всякий случай»: цикл разрывается снятием ОДНОЙ стороны,
 // после чего выжившая доходит до коммита, и следующая попытка встаёт уже за ней,
@@ -217,7 +217,7 @@ func (u *DeleteAccessBindingUseCase) doDelete(ctx context.Context, id domain.Acc
 		if err == nil {
 			return anypb.New(&emptypb.Empty{})
 		}
-		if !stderrors.Is(err, iamerr.ErrAborted) || attempt == deleteAttempts {
+		if shared.OperationCleanupFailed(err) || !stderrors.Is(err, iamerr.ErrAborted) || attempt == deleteAttempts {
 			return nil, shared.MapRepoErr(err)
 		}
 		if u.logger != nil {
@@ -237,7 +237,7 @@ func (u *DeleteAccessBindingUseCase) doDelete(ctx context.Context, id domain.Acc
 // deleteOnce — ОДНА транзакция снятия. Отказы возвращаются НЕпереведёнными в
 // статус: признак повтора (`iamerr.ErrAborted`) читает [doDelete], а перевод в
 // gRPC-код делается там один раз — статус признака уже не несёт.
-func (u *DeleteAccessBindingUseCase) deleteOnce(ctx context.Context, id domain.AccessBindingID, actor string) error {
+func (u *DeleteAccessBindingUseCase) deleteOnce(ctx context.Context, id domain.AccessBindingID, actor string) (resultErr error) {
 	if u.withdrawal != nil {
 		return u.withdrawStaged(ctx, id, actor)
 	}
@@ -248,7 +248,7 @@ func (u *DeleteAccessBindingUseCase) deleteOnce(ctx context.Context, id domain.A
 	committed := false
 	defer func() {
 		if !committed {
-			_ = w.Rollback(ctx)
+			resultErr = shared.RollbackOperationAttempt(ctx, w, resultErr)
 		}
 	}()
 	// ПОРЯДОК ЗАМКОВ — тот же, что у отзыва (doRevoke) и истечения срока
@@ -343,6 +343,9 @@ func (u *DeleteAccessBindingUseCase) deleteOnce(ctx context.Context, id domain.A
 		revokeActor = string(deletedBinding.GrantedByUserID)
 	}
 	if err := revokedAuditFor(ctx, w, subjects, revokeActor, deletedBinding); err != nil {
+		return err
+	}
+	if err := shared.RecordOperationEffect(ctx, w); err != nil {
 		return err
 	}
 	if err := w.Commit(ctx); err != nil {

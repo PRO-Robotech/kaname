@@ -389,7 +389,7 @@ func (u *CreateAccessBindingUseCase) Execute(ctx context.Context, b domain.Acces
 	// creator may briefly race the materialization and is handled by the client's
 	// bounded retry (design-review: eventual-consistency model).
 	principal := operations.PrincipalFromContext(ctx)
-	operations.Run(ctx, u.opsRepo, op.ID, func(ctx context.Context) (res *anypb.Any, derr error) {
+	shared.RunOperation(ctx, u.opsRepo, op.ID, func(ctx context.Context) (res *anypb.Any, derr error) {
 		ctx = attachOperation(ctx)
 		ctx = operations.WithPrincipal(ctx, principal)
 		// The operations worker masks any non-gRPC-status error (including a
@@ -449,6 +449,9 @@ func (u *CreateAccessBindingUseCase) doCreate(ctx context.Context, b domain.Acce
 	created, err := u.writeCreatedBinding(ctx, w, b, actor, false)
 	if err != nil {
 		return nil, err
+	}
+	if err = shared.RecordOperationEffect(ctx, w); err != nil {
+		return nil, shared.MapRepoErrAt(ctx, err)
 	}
 	if err = w.Commit(ctx); err != nil {
 		return nil, shared.MapRepoErr(err)

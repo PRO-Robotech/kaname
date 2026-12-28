@@ -8,6 +8,7 @@ import (
 	"errors"
 
 	"github.com/PRO-Robotech/corelib/operations"
+	"github.com/PRO-Robotech/kaname/internal/apps/kaname/shared"
 	"github.com/PRO-Robotech/kaname/internal/authzguard"
 	"github.com/PRO-Robotech/kaname/internal/domain"
 	iamerr "github.com/PRO-Robotech/kaname/internal/errors"
@@ -91,6 +92,30 @@ func (o *mirrorMetadataOperation) lock(ctx context.Context, tx pgx.Tx, root doma
 	return err
 }
 
+// Обе ветви writer удерживают строку зеркала до COMMIT. Поэтому допуск
+// сравнивается с поколением именно той регистрации, к которой применится запись.
+func (o *mirrorMetadataOperation) verifyAdmission(ctx context.Context, tx pgx.Tx, root domain.ResourceRef) error {
+	var matches bool
+	err := tx.QueryRow(ctx, `SELECT EXISTS (
+ SELECT FROM ONLY kaname.operation_admissions a
+ JOIN ONLY kaname.operations o ON o.id=a.operation_id AND o.created_at=a.issued_at
+  AND o.principal_type=a.principal_type AND o.principal_id=a.principal_id AND o.metadata_type=a.metadata_type
+ JOIN ONLY kaname.resource_mirror m ON (m.object_type,m.object_id)=(a.target_type,a.target_id)
+ WHERE a.operation_id=$1 AND a.mirror AND NOT a.proposed AND (a.target_type,a.target_id)=($2,$3)
+  AND a.account_id=m.parent_account_id AND a.project_id IS NOT DISTINCT FROM nullif(m.parent_project_id,'')
+  AND kaname.operation_instance_matches(m.object_type,m.object_id,a.mirror_generation)
+  AND kaname.operation_instance_matches('iam.account',a.account_id,a.account_generation)
+  AND (a.project_id IS NULL OR kaname.operation_instance_matches('iam.project',a.project_id,a.project_generation))
+)`, o.pending.ID, root.Type, root.ID).Scan(&matches)
+	if err != nil {
+		return err
+	}
+	if !matches {
+		return iamerr.ErrFailedPrecondition
+	}
+	return nil
+}
+
 func (o *mirrorMetadataOperation) finish(ctx context.Context, tx pgx.Tx, account string, actual domain.ResourceMetadata) error {
 	if !nativeQuestionToken(account) {
 		return kaname.ErrSourceUnconfirmed
@@ -112,6 +137,9 @@ func (o *mirrorMetadataOperation) finish(ctx context.Context, tx pgx.Tx, account
 		return kaname.ErrSourceUnconfirmed
 	}
 	if err != nil {
+		return err
+	}
+	if err := shared.RecordOperationEffect(ctx, tx); err != nil {
 		return err
 	}
 	op.Done, op.Response = true, response

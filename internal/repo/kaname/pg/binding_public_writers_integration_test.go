@@ -103,7 +103,7 @@ func TestBindingPublicActualCreateMetadataUpdateRevokeDelete(t *testing.T) {
 	plans, err := authzmodel.New(r.bundle.ModelSource())
 	require.NoError(t, err)
 	relations := authzcascade.WrapAdmitted(relverdict.NewPreparedAsker(r.runtime, plans), personmarks.New(r.runtime))
-	ops := operations.NewRepo(r.runtime, "kaname")
+	ops := bindingOperationRepo(t, r)
 	create := bindingapp.NewCreateAccessBindingUseCase(r.repo, ops, rolePolicyCatalog(t, r)).WithBindingDecisions(writers)
 	update := bindingapp.NewUpdateAccessBindingUseCase(r.repo, ops).WithBindingDecisions(writers)
 	revoke := bindingapp.NewRevokeAccessBindingUseCase(r.repo, ops).WithBindingWithdrawal(staged).WithRelationStore(relations, slog.Default())
@@ -131,11 +131,12 @@ func TestBindingPublicActualCreateMetadataUpdateRevokeDelete(t *testing.T) {
 	setGen1Suspension(t, r, r.a, false)
 	op, err := create.Execute(ctx, input)
 	require.NoError(t, err)
-	require.Nil(t, awaitOperation(t, r.ctx, ops, op.ID).Error)
+	created := awaitOperation(t, r.ctx, ops, op.ID)
 	var id string
 	var version int
 	require.NoError(t, r.runtime.QueryRow(r.ctx, `SELECT id,grant_capability_version FROM kaname.access_bindings WHERE role_id=$1 AND subject_id=$2`, string(template.RoleID), recipient).Scan(&id, &version))
 	require.Equal(t, 1, version)
+	requireBindingOperationApplied(t, r, created, id)
 	// Не-владелец не получает права от собственного proposed binding.
 	outsider := string(template.Subjects[0].ID)
 	_, err = create.Execute(declarerCtx(r.ctx, outsider), input)
@@ -143,7 +144,8 @@ func TestBindingPublicActualCreateMetadataUpdateRevokeDelete(t *testing.T) {
 	// Старый v0 carrier обновляет только metadata, без неявной выдачи meta.
 	op, err = update.Execute(ctx, seed, []string{"labels"}, false, domain.Labels{"purpose": "metadata"})
 	require.NoError(t, err)
-	require.Nil(t, awaitOperation(t, r.ctx, ops, op.ID).Error)
+	updated := requireBindingOperationApplied(t, r, awaitOperation(t, r.ctx, ops, op.ID), string(seed))
+	require.Equal(t, map[string]string{"purpose": "metadata"}, updated.GetLabels())
 	require.NoError(t, r.runtime.QueryRow(r.ctx, `SELECT grant_capability_version FROM kaname.access_bindings WHERE id=$1`, string(seed)).Scan(&version))
 	require.Zero(t, version)
 	setGen1Suspension(t, r, r.a, true)

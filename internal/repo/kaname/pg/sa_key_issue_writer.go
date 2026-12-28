@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"time"
 
+	"github.com/PRO-Robotech/kaname/internal/apps/kaname/shared"
 	"github.com/PRO-Robotech/kaname/internal/authzguard"
 	"github.com/PRO-Robotech/kaname/internal/authzsnapshot"
 	"github.com/PRO-Robotech/kaname/internal/domain"
@@ -157,7 +158,10 @@ func (p *SAKeyIssueWriter) IssueSAKey(ctx context.Context, actor domain.Subject,
 	}, func(attempt context.Context, prepared *preparedSAKeyIssue) error {
 		var applyErr error
 		persisted, applyErr = prepared.apply(attempt, policy.bundle)
-		return applyErr
+		if applyErr != nil {
+			return applyErr
+		}
+		return shared.RecordIssue(attempt, prepared.tx, persisted)
 	})
 	if err != nil {
 		return zero, saKeyIssueError(err, row)

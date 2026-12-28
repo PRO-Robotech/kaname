@@ -14,7 +14,6 @@ package pg
 import (
 	"context"
 	"errors"
-	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -61,13 +60,7 @@ func (r *Repository) Writer(ctx context.Context) (kaname.Writer, error) {
 	// Здесь нужен только advisory fence; attestation запирает control rows
 	// и нарушил бы порядок блокировок lifecycle drain.
 	if _, err := tx.Exec(ctx, "SELECT pg_advisory_xact_lock(1262569292,0)"); err != nil {
-		cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
-		rollbackErr := tx.Rollback(cleanup)
-		cancel()
-		if rollbackErr != nil && !errors.Is(rollbackErr, pgx.ErrTxClosed) {
-			err = errors.Join(err, rollbackErr)
-		}
-		return nil, mapErr(err, "", "")
+		return nil, preparedEntryFailure(mapErr(err, "", ""), policyRollback(ctx, tx))
 	}
 	if err := prepareOperationCreation(ctx, tx, nil); err != nil {
 		return nil, errors.Join(err, policyRollback(ctx, tx))

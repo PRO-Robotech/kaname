@@ -21,7 +21,6 @@ import (
 	"github.com/PRO-Robotech/kaname/internal/modelcompose"
 	kaname "github.com/PRO-Robotech/kaname/internal/repo/kaname"
 	kanamepg "github.com/PRO-Robotech/kaname/internal/repo/kaname/pg"
-	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/spf13/cobra"
 )
 
@@ -161,14 +160,14 @@ func newWriterEnrollmentCmd(opts *rootOptions, spec writerEnrollmentCommand) *co
 			}
 			ctx, cancel := context.WithTimeout(cmd.Context(), 30*time.Second)
 			defer cancel()
-			owner, err := pgxpool.New(ctx, ownerDSN)
+			owner, err := openAuthorityPool(ctx, ownerDSN, false, "не удалось разобрать DSN владельца миграций")
 			if err != nil {
-				return errors.New("не удалось разобрать DSN владельца миграций")
+				return err
 			}
 			defer owner.Close()
-			executor, err := pgxpool.New(ctx, executorDSN)
+			executor, err := openAuthorityPool(ctx, executorDSN, true, "не удалось разобрать DSN executor")
 			if err != nil {
-				return errors.New("не удалось разобрать DSN executor")
+				return err
 			}
 			defer executor.Close()
 			repo := kanamepg.New(owner, nil)

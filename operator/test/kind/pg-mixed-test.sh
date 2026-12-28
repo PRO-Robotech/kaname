@@ -27,7 +27,7 @@ kn() {
   esac
 }
 api_pods_for_current_revision() { printf '%s\n' "$current_pods"; }
-pg_lock_snapshot() { printf '%s\n' "$lock_rows"; }
+pg_mixed_initializer_locks() { printf '%s\n' "$lock_rows"; }
 pg_admin() { printf '%s\n' "${admin_result:-t}"; }
 assert_api_pods() { return 0; }
 
@@ -55,19 +55,70 @@ expect_failure pg_mixed_endpoint current
 endpoints=$(jq -c '.items[0].endpoints[0].conditions.terminating=true' <<< "$endpoints")
 expect_failure pg_mixed_endpoint previous
 
-initializer='{"items":[{"status":{"podIP":"192.0.2.10","initContainerStatuses":[
+initializer='{"items":[{"metadata":{"uid":"first"},"spec":{"containers":[{"name":"kaname","image":"kaname:current"}]},
+  "status":{"podIP":"192.0.2.10","initContainerStatuses":[
   {"name":"db-check","state":{"terminated":{"exitCode":0}}},
   {"name":"initialize-db","state":{"running":{}}}
 ]}}]}'
-waiting='[{"client":"192.0.2.10","user":"kaname_migrator","mode":"ExclusiveLock","granted":false}]'
+waiting='[{"pid":101,"client":"192.0.2.10","user":"kaname_migrator","key":"INIT",
+  "mode":"ExclusiveLock","granted":false,"advisory_wait":true}]'
+first='{"uid":"first","client":"192.0.2.10","pid":101}'
 current_pods=$initializer
 lock_rows=$waiting
-pg_mixed_waiting_initializer fixture false
-expect_failure pg_mixed_waiting_initializer fixture true
-lock_rows=$(jq -c '.[0].granted=true' <<< "$waiting")
-pg_mixed_waiting_initializer fixture true
+test "$(pg_mixed_initializer_phase fixture kaname:current first-init false)" = "$first"
+expect_failure pg_mixed_initializer_phase fixture kaname:current first-auth false "$first"
+expect_failure pg_mixed_initializer_phase fixture kaname:current first-init true
+expect_failure pg_mixed_initializer_phase fixture kaname:previous first-init false
 lock_rows=$(jq -c '.[0].client="192.0.2.11"' <<< "$waiting")
-expect_failure pg_mixed_waiting_initializer fixture false
+expect_failure pg_mixed_initializer_phase fixture kaname:current first-init false
+
+legacy_auth=$(jq -c '.[0] as $waiter | .[0].granted=true |
+  . + [$waiter | .pid=102 | .key="AUTH"]' <<< "$waiting")
+lock_rows=$legacy_auth
+test "$(pg_mixed_initializer_phase fixture kaname:current first-auth false "$first")" = "$first"
+expect_failure pg_mixed_initializer_phase fixture kaname:current first-init false
+lock_rows=$(jq -c '.[1].client="192.0.2.11"' <<< "$legacy_auth")
+expect_failure pg_mixed_initializer_phase fixture kaname:current first-auth false "$first"
+
+managed_init=$(jq -c '. + [.[0] | .key="MIGR" | .granted=true]' <<< "$waiting")
+lock_rows=$managed_init
+test "$(pg_mixed_initializer_phase fixture kaname:current first-init true)" = "$first"
+expect_failure pg_mixed_initializer_phase fixture kaname:current first-auth true "$first"
+for mutation in '.[0].advisory_wait=false' '.[0].user="kaname_role_writer"' '.[1].pid=102'; do
+  lock_rows=$(jq -c "$mutation" <<< "$managed_init")
+  expect_failure pg_mixed_initializer_phase fixture kaname:current first-init true
+done
+
+managed_auth=$(jq -c '.[0] as $waiter | .[0] |= (.mode="ShareLock" | .granted=true) |
+  . + [$waiter | .key="AUTH"]' <<< "$managed_init")
+lock_rows=$managed_auth
+test "$(pg_mixed_initializer_phase fixture kaname:current first-auth true "$first")" = "$first"
+expect_failure pg_mixed_initializer_phase fixture kaname:current first-init true
+for mutation in '.[0].mode="ExclusiveLock"' '.[1].pid=102' '.[2].pid=102' '.[2].granted=true' \
+  '.[].pid=102'; do
+  lock_rows=$(jq -c "$mutation" <<< "$managed_auth")
+  expect_failure pg_mixed_initializer_phase fixture kaname:current first-auth true "$first"
+done
+
+current_pods=$(jq -c '.items |= [
+  (.[0] | .status.initContainerStatuses[1].state={terminated:{exitCode:0}}),
+  (.[0] | .metadata.uid="second" | .status.podIP="192.0.2.11")
+]' <<< "$initializer")
+legacy_next=$(jq -c '.[0] |= (.pid=103 | .client="192.0.2.11")' <<< "$waiting")
+second='{"uid":"second","client":"192.0.2.11","pid":103}'
+lock_rows=$legacy_next
+test "$(pg_mixed_initializer_phase fixture kaname:current second-init false "$first")" = "$second"
+expect_failure pg_mixed_initializer_phase fixture kaname:current second-init true "$first"
+managed_next=$(jq -c '.[0].key="MIGR"' <<< "$legacy_next")
+lock_rows=$managed_next
+test "$(pg_mixed_initializer_phase fixture kaname:current second-init true "$first")" = "$second"
+expect_failure pg_mixed_initializer_phase fixture kaname:current second-init false "$first"
+expect_failure pg_mixed_initializer_phase fixture kaname:current second-init true "$second"
+for mutation in '.[0].pid=101' '.[0].granted=true' '.[0].advisory_wait=false' \
+  '. + [.[0] | .key="INIT" | .granted=true]'; do
+  lock_rows=$(jq -c "$mutation" <<< "$managed_next")
+  expect_failure pg_mixed_initializer_phase fixture kaname:current second-init true "$first"
+done
 
 db_checked=$(jq -c '.items[0].status.initContainerStatuses[0].state.terminated.message=
   ({user:"kaname_runtime",hasSchema:true} | tojson)' <<< "$initializer")
@@ -78,7 +129,9 @@ wrong_role=$(jq -c '.items[0].status.initContainerStatuses[0].state.terminated.m
 expect_failure pg_mixed_assert_pods kaname:current 1 "$wrong_role" image-id revision
 lock_rows=$waiting
 current_pods=$(jq -c '.items[0].status.initContainerStatuses[0].state.terminated.exitCode=1' <<< "$initializer")
-expect_failure pg_mixed_waiting_initializer fixture false
+expect_failure pg_mixed_initializer_phase fixture kaname:current first-init false
+current_pods=$(jq -c '.items[0].metadata.deletionTimestamp="2026-12-26T00:00:00Z"' <<< "$initializer")
+expect_failure pg_mixed_initializer_phase fixture kaname:current first-init false
 
 generation=12345678-1234-1234-1234-123456789abc
 installation='{"status":{"deliveryReceipt":"saved","conditions":[
@@ -96,6 +149,62 @@ installation=$(jq -c 'del(.status.deliveryGeneration, .status.deliveryReceipt)' 
 expect_failure pg_mixed_delivery_leased "$generation" false
 deployment=$(jq -c 'del(.spec.template.spec.initContainers[1].env)' <<< "$deployment")
 pg_mixed_delivery_leased "$generation" false
+
+(
+  active='{"rowVersion":"291","samePrimary":true,"protocol":{
+    "singleton":true,"generation":"12345678-1234-1234-1234-123456789abc","leased":true,"pending":false,
+    "response_review_pending":false,"operation_instance":"12345678-1234-1234-1234-123456789abd",
+    "operation_timeline":"00000001","operation_epoch":"12345678-1234-1234-1234-123456789abe",
+    "operation_approved_epoch":"12345678-1234-1234-1234-123456789abe","operation_seal":null,
+    "operation_attachment":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}}'
+  cr='{"kind":"KanameInstallation","metadata":{"name":"kaname"},"status":{}}'
+  deploy='{"kind":"Deployment","metadata":{"name":"kaname-api"},"spec":{"template":{"spec":{
+    "initContainers":[{"name":"initialize-db"}],"containers":[{"name":"kaname",
+    "env":[{"name":"KANAME_DELIVERY_POD_UID"}]}]}}}}'
+  fixture_protocol=$active
+  installation=$cr deployment=$deploy
+  pg_admin() {
+    [[ $1 == 'SELECT jsonb_build_object('*'p.xmin::text'*'FROM ONLY kaname.delivery_protocol p WHERE p.singleton;' ]] || return 1
+    printf '%s\n' "$fixture_protocol"
+  }
+  kn() {
+    [[ $* == 'get kanameinstallation/kaname deploy/kaname-api -o json' ]] || return 1
+    jq -cn --argjson cr "$installation" --argjson deploy "$deployment" '{items:[$cr,$deploy]}'
+  }
+
+  snapshot=$(pg_mixed_active_delivery)
+  test "$snapshot" = "$(jq -cS . <<< "$active")"
+  pg_mixed_active_delivery "$snapshot"
+  for mutation in '.protocol.leased=false' '.protocol.pending=true' '.protocol.response_review_pending=true' \
+    '.protocol.operation_approved_epoch=null' '.protocol.operation_seal="seal"' \
+    '.protocol.operation_attachment=null' '.samePrimary=false' 'del(.rowVersion)'; do
+    fixture_protocol=$(jq -c "$mutation" <<< "$active")
+    expect_failure pg_mixed_active_delivery
+  done
+  for mutation in '.rowVersion="292"' '.protocol.generation="12345678-1234-1234-1234-123456789ab0"' \
+    '.protocol.operation_epoch="12345678-1234-1234-1234-123456789ab0" |
+     .protocol.operation_approved_epoch=.protocol.operation_epoch'; do
+    fixture_protocol=$(jq -c "$mutation" <<< "$active")
+    pg_mixed_active_delivery >/dev/null
+    expect_failure pg_mixed_active_delivery "$snapshot"
+  done
+  fixture_protocol=$active
+  for mutation in '.metadata.annotations["install.kaname.cloud/previous-processes-isolated"]="approved"' \
+    '.status.deliveryGeneration="new"' '.status.deliveryDatabase="new"' '.status.deliveryReceipt="consumed"' \
+    '.status.deliveryHandoff={}' '.status.deliveryActivation={}' '.status.previousProcessesChallenge="new"'; do
+    installation=$(jq -c "$mutation" <<< "$cr")
+    expect_failure pg_mixed_active_delivery "$snapshot"
+  done
+  installation=$cr
+  for mutation in '.spec.template.metadata.annotations["install.kaname.cloud/delivery-base-revision"]="handoff"' \
+    '.spec.template.spec.volumes=[{name:"delivery-api"}]' \
+    '.spec.template.spec.initContainers[0].env=[{name:"KANAME_DELIVERY_BINDING"}]' \
+    '.spec.template.spec.containers[0].env += [{name:"KANAME_DELIVERY_GENERATION"}]'; do
+    deployment=$(jq -c "$mutation" <<< "$deploy")
+    expect_failure pg_mixed_active_delivery "$snapshot"
+  done
+)
+
 pg_mixed_review_pair 11111111-1111-1111-1111-111111111111 22222222-2222-2222-2222-222222222222
 expect_failure pg_mixed_review_pair "$generation" "$generation"
 admin_result=f

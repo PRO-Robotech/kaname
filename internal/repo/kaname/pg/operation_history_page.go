@@ -175,6 +175,10 @@ func (p operationPage) decode(raw string) (*pagetoken.Cursor, error) {
 
 // Visibility predicates run before keyset pagination. The page scan never
 // reads raw descriptions, identities, error strings, details or Any payloads.
+// The second branch serves only the cluster administrator's internal feed.
+// These four commands are global by contract. A machine invocation has no
+// public admission and must not acquire an owner, resource or account view.
+// Bound each branch independently before merging the same keyset cursor.
 const operationPageSQL = `
 WITH permitted AS MATERIALIZED (
  SELECT true AS valid WHERE
@@ -191,7 +195,7 @@ WITH permitted AS MATERIALIZED (
 )
 SELECT x.id,x.issued_at,x.modified_at,x.done,x.error_code,x.metadata_type,x.response_type
  FROM permitted p LEFT JOIN LATERAL (
-  SELECT o.id,a.issued_at,o.modified_at,o.done,o.error_code,a.metadata_type,o.response_type
+  (SELECT o.id,a.issued_at,o.modified_at,o.done,o.error_code,a.metadata_type,o.response_type
    FROM ONLY kaname.operation_admissions a
    JOIN ONLY kaname.operations o ON o.id=a.operation_id AND o.created_at=a.issued_at
       AND o.principal_id=a.principal_id AND o.principal_type=a.principal_type AND o.metadata_type=a.metadata_type
@@ -204,7 +208,20 @@ SELECT x.id,x.issued_at,x.modified_at,x.done,x.error_code,x.metadata_type,x.resp
         AND a.project_generation IS NOT DISTINCT FROM nullif(@pg,'')::uuid))
    AND (@mode<>'cluster' OR ` + operationAccountVisible + `)
    AND (@after_id='' OR (a.issued_at,a.operation_id)<(@after_time,@after_id))
-  ORDER BY a.issued_at DESC,a.operation_id DESC LIMIT @limit
+  ORDER BY a.issued_at DESC,a.operation_id DESC LIMIT @limit)
+  UNION ALL
+  (SELECT o.id,o.created_at,o.modified_at,o.done,o.error_code,o.metadata_type,o.response_type
+   FROM ONLY kaname.operations o
+   WHERE p.valid AND @mode='cluster' AND o.account_id IS NULL AND o.execution_due_at IS NOT NULL
+    AND o.metadata_type IN (
+          'type.googleapis.com/kaname.cloud.iam.v1.RevokeMetadata',
+          'type.googleapis.com/kaname.cloud.iam.v1.CreateInteractiveClientMetadata',
+          'type.googleapis.com/kaname.cloud.iam.v1.UpdateInteractiveClientMetadata',
+          'type.googleapis.com/kaname.cloud.iam.v1.DeleteInteractiveClientMetadata')
+    AND NOT EXISTS (SELECT FROM ONLY kaname.operation_admissions a WHERE a.operation_id=o.id)
+    AND (@after_id='' OR (o.created_at,o.id)<(@after_time,@after_id))
+   ORDER BY o.created_at DESC,o.id DESC LIMIT @limit)
+  ORDER BY 2 DESC,1 DESC LIMIT @limit
  ) x ON true
  ORDER BY x.issued_at DESC,x.id DESC`
 

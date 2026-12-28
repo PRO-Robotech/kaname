@@ -202,6 +202,9 @@ const registrationWriterLockSQL = `SELECT pg_advisory_xact_lock(hashtextextended
 // catalogWriter — `modulecatalog.CatalogWriter` над одной транзакцией.
 type catalogWriter struct{ tx pgx.Tx }
 
+// CatalogOperationTx exposes the current transaction for the catalog verb receipt.
+func (w catalogWriter) CatalogOperationTx() service.Tx { return w.tx }
+
 // LockCatalog берёт транзакционный консультативный замок: он снимается коммитом
 // И откатом, поэтому оборванный применитель не оставляет каталог запертым.
 func (w catalogWriter) LockCatalog(ctx context.Context) error {

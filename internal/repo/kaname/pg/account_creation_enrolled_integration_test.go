@@ -11,6 +11,7 @@ import (
 	"github.com/PRO-Robotech/corelib/ids"
 	"github.com/PRO-Robotech/corelib/operations"
 	accountapp "github.com/PRO-Robotech/kaname/internal/apps/kaname/api/account"
+	"github.com/PRO-Robotech/kaname/internal/apps/kaname/shared"
 	"github.com/PRO-Robotech/kaname/internal/authzcascade"
 	"github.com/PRO-Robotech/kaname/internal/authzmodel"
 	"github.com/PRO-Robotech/kaname/internal/domain"
@@ -57,7 +58,8 @@ func TestAccountCreationEnrolledPublicOperation(t *testing.T) {
 	inactive, err := kanamepg.NewStagedAccountCreation(r.ctx, r.repo, seat, r.bundle)
 	require.NoError(t, err)
 	require.Nil(t, inactive)
-	ops := operations.NewRepo(r.runtime, "kaname")
+	ops, err := kanamepg.NewOperationRepo(r.runtime, shared.NewTerminalRefusalRepo(operations.NewRepo(r.runtime, "kaname")))
+	require.NoError(t, err)
 	w := sevenCRUDPublicWorld{r: r, ctx: r.ctx}
 	beforeInstall := accountCreationGrantSnapshot(t, w)
 	unavailable := accountapp.NewHandler(accountapp.NewCreateAccountUseCase(r.repo, ops).
@@ -65,6 +67,7 @@ func TestAccountCreationEnrolledPublicOperation(t *testing.T) {
 	op, err := unavailable.Create(declarerCtx(r.ctx, caller), &iamv1.CreateAccountRequest{Name: "account-unenrolled"})
 	require.NoError(t, err)
 	done := awaitOperation(t, r.ctx, ops, op.GetId())
+	requireResourceOperationEffect(t, r, done.ID, false)
 	require.NotNil(t, done.Error)
 	require.Equal(t, codes.Unavailable, status.FromProto(done.Error).Code(), done.Error.Message)
 	require.Equal(t, beforeInstall, accountCreationGrantSnapshot(t, w))
@@ -145,6 +148,7 @@ func TestAccountCreationEnrolledPublicOperation(t *testing.T) {
 				require.NoError(t, err)
 				require.NotEmpty(t, op.GetId())
 				done := awaitOperation(t, r.ctx, ops, op.GetId())
+				requireResourceOperationEffect(t, r, done.ID, done.Error == nil)
 				require.Equal(t, actor, done.CreatedBy)
 				require.Equal(t, actor, done.Principal.ID)
 				require.Equal(t, "user", done.Principal.Type)

@@ -1160,6 +1160,42 @@ def required_role_output_step(job):
     return step
 
 
+def test_operation_upgrade_uses_the_actual_199_release():
+    workflows = ROOT / ".github/workflows"
+    images = yaml.safe_load((workflows / "kaname-operator-images.yml").read_text())
+    kind = yaml.safe_load((workflows / "kaname-operator-e2e.yml").read_text())
+    sha = "42b23e35a86ea86b594431ea9619ac19914ece1f"
+    assert images["env"]["KANAME_OPERATION_PRODUCT_SHA"] == sha
+    assert images["env"]["KANAME_PREVIOUS_PRODUCT_SHA"] != sha
+    steps = images["jobs"]["build"]["steps"]
+    cnpg = kind["jobs"]["kubernetes"]["steps"]
+    artifact = "kaname-operation-product-${{ github.sha }}"
+    path = "${{ runner.temp }}/kaname-operation-product/"
+    [checkout] = [s for s in steps if s.get("with", {}).get("path") == ".kind-operation-product"]
+    [build] = [s for s in steps if s.get("run") == "bash operator/test/kind/previous-image.sh build operation"]
+    [upload] = [s for s in steps if s.get("with", {}).get("name") == artifact]
+    assert checkout["uses"].startswith("actions/checkout@")
+    assert checkout["with"]["ref"] == "${{ env.KANAME_OPERATION_PRODUCT_SHA }}"
+    assert checkout["with"]["persist-credentials"] is False
+    assert upload["uses"].startswith("actions/upload-artifact@")
+    assert upload["with"]["path"] == path and upload["with"]["if-no-files-found"] == "error"
+    assert all("if" not in s and not s.get("continue-on-error") for s in (checkout, build, upload))
+    assert steps.index(checkout) < steps.index(build) < steps.index(upload)
+    [download] = [s for s in cnpg if s.get("with", {}).get("name") == artifact]
+    assert download["uses"].startswith("actions/download-artifact@") and download["with"]["path"] == path
+    [load] = [s for s in cnpg if "previous-image.sh load operation" in s.get("run", "")]
+    assert load["env"]["KANAME_OPERATION_PRODUCT_SHA"] == sha
+    assert load["run"].splitlines() == [
+        "bash operator/test/kind/previous-image.sh load operation",
+        'kind load docker-image --name "$KANAME_KIND_CLUSTER" "kaname:$KANAME_OPERATION_PRODUCT_SHA"',
+        'echo "KANAME_OPERATION_PRODUCT_SHA=$KANAME_OPERATION_PRODUCT_SHA" >> "$GITHUB_ENV"',
+    ]
+    assert all(s["if"] == "matrix.profile == 'cnpg'" and not s.get("continue-on-error") for s in (download, load))
+    for phase in ("invitation-upgrade", "role-output-upgrade"):
+        [transition] = [s for s in cnpg if f"operator/test/kind/product.sh {phase}" in s.get("run", "")]
+        assert cnpg.index(download) < cnpg.index(load) < cnpg.index(transition)
+
+
 def test_role_outputs_use_real_images_in_existing_jobs(own_job):
     required_role_output_step(own_job)
     workflows = ROOT / ".github/workflows"
@@ -1731,6 +1767,15 @@ def test_kind_requires_each_checked_transition_once(profile, action, required, t
         assert not check(future)
         with manifest.open("a") as tree:
             tree.write(f"100644 blob {'7' * 40}\t20261227070000_operation_execution.sql\n")
+        if profile == "external":
+            assert not check(future)
+            proofs = "".join(
+                f"2026-12-26T09:20:00Z [{profile} {sha}] L06 Kind writer restored revision={sha} "
+                f"method={method} new_role_oids={'true' if method == 'fresh-cluster-logical' else 'false'} "
+                "source_fenced=true evidence_verified=true previous_epoch_closed=true active=true\n"
+                for method in methods)
+            future = proofs + future
+            assert not check(future.replace("previous_epoch_closed=true", "previous_epoch_closed=false", 1))
         assert check(future)
         assert not check(complete)
 

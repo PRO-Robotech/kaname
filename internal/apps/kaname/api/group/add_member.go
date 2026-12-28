@@ -133,7 +133,7 @@ func (u *AddMemberUseCase) Execute(ctx context.Context, in AddMemberInput) (*ope
 		return nil, err
 	}
 	principal := operations.PrincipalFromContext(ctx)
-	operations.Run(ctx, u.opsRepo, op.ID, func(ctx context.Context) (*anypb.Any, error) {
+	shared.RunOperation(ctx, u.opsRepo, op.ID, func(ctx context.Context) (*anypb.Any, error) {
 		ctx = operations.WithPrincipal(ctx, principal)
 		return u.doAdd(ctx, in)
 	})
@@ -178,12 +178,15 @@ func (u *AddMemberUseCase) doAdd(ctx context.Context, in AddMemberInput) (*anypb
 			// The subject is the MEMBER: the edge keys cached verdicts by whoever
 			// presented the token, and the member is who gains or loses access through
 			// the `group:<gid>#member` userset.
-			return w.AccessBindingsW().EmitSubjectChangeEvent(ctx, abrepo.SubjectChangeEvent{
+			if err := w.AccessBindingsW().EmitSubjectChangeEvent(ctx, abrepo.SubjectChangeEvent{
 				SubjectID:   string(in.MemberID),
 				SubjectType: string(in.MemberType),
 				EventType:   "group_member_change",
 				Op:          "group_member_change",
-			})
+			}); err != nil {
+				return err
+			}
+			return shared.RecordOperationEffect(ctx, w)
 		}); err != nil {
 		return nil, err
 	}

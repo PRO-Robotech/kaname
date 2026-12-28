@@ -10,15 +10,15 @@ import (
 	"time"
 
 	"github.com/PRO-Robotech/corelib/pgtest"
-	"github.com/PRO-Robotech/kaname/internal/migrations"
 	"github.com/PRO-Robotech/kaname/internal/repo/kaname/pg/invite_mail_outbox"
+	"github.com/PRO-Robotech/kaname/internal/testsupport/iamtemplate"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/stretchr/testify/require"
 )
 
 func TestMain(m *testing.M) {
-	os.Exit(pgtest.Run(m, pgtest.Config{Name: "iam", Migrate: pgtest.Goose(migrations.FS)}))
+	os.Exit(pgtest.Run(m, pgtest.Config{Name: "iam", Migrate: iamtemplate.Migrate}))
 }
 
 type recipientEmitter func(context.Context, pgx.Tx, string, string) error

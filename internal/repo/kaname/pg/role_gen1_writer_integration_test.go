@@ -203,6 +203,7 @@ FROM ONLY kaname.roles WHERE id=$1`, md.GetRoleId()).Scan(&description, &verbs, 
 		require.NoError(t, err)
 		completed := awaitOperation(t, r.ctx, ops, operation.GetId())
 		require.Nil(t, completed.Error)
+		requireResourceOperationEffect(t, r, completed.ID, true)
 		var md iamv1.CreateRoleMetadata
 		require.NoError(t, completed.Metadata.UnmarshalTo(&md))
 		list := shared.NewResourceOperationsUseCase(ops, "iam.role", &operationListCheck{})
@@ -214,6 +215,19 @@ FROM ONLY kaname.roles WHERE id=$1`, md.GetRoleId()).Scan(&description, &verbs, 
 		page, _, err = list.Execute(other, md.RoleId, 1, "")
 		require.NoError(t, err)
 		require.Empty(t, page, "a different author cannot see the creator's operation")
+
+		const description = "updated with a fenced attempt"
+		updated, err := public.Update(caller, &iamv1.UpdateRoleRequest{
+			RoleId: md.RoleId, Description: description,
+			UpdateMask: &fieldmaskpb.FieldMask{Paths: []string{"description"}},
+		})
+		require.NoError(t, err)
+		result := awaitOperation(t, r.ctx, ops, updated.GetId())
+		require.Nil(t, result.Error)
+		requireResourceOperationEffect(t, r, result.ID, true)
+		var role iamv1.Role
+		require.NoError(t, result.Response.UnmarshalTo(&role))
+		require.Equal(t, description, role.GetDescription())
 	})
 }
 

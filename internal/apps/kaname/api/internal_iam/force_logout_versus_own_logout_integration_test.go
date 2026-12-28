@@ -430,10 +430,6 @@ func (w serForceWriter) EmitAudit(ctx context.Context, ev outboxtypes.AuditEvent
 	return err
 }
 
-func (w serForceWriter) FinishForceLogout(ctx context.Context, op operations.Operation) error {
-	return w.inner.FinishForceLogout(ctx, op)
-}
-
 func (w serForceWriter) Commit(ctx context.Context) error {
 	err := w.inner.Commit(ctx)
 	w.steps.note("фиксация", err)

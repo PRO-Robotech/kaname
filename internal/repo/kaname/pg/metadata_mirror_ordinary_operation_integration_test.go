@@ -8,10 +8,10 @@ import (
 	"encoding/json"
 	"testing"
 
-	"github.com/PRO-Robotech/corelib/grpcsrv"
 	"github.com/PRO-Robotech/corelib/operations"
 	"github.com/PRO-Robotech/corelib/operations/operationspb"
 	resourceapi "github.com/PRO-Robotech/kaname/internal/apps/kaname/api/resource_metadata"
+	"github.com/PRO-Robotech/kaname/internal/apps/kaname/shared"
 	"github.com/PRO-Robotech/kaname/internal/domain"
 	kanamepg "github.com/PRO-Robotech/kaname/internal/repo/kaname/pg"
 	iamv1 "github.com/PRO-Robotech/kaname/pkg/api/kaname/cloud/iam/v1"
@@ -24,7 +24,8 @@ import (
 
 func exerciseOrdinaryMirrorOperation(t *testing.T, r protocolRig, factory *kanamepg.MetadataMutationWriters, root domain.ResourceRef, ctx context.Context, principal operations.Principal) {
 	t.Helper()
-	ops := operations.NewRepo(r.runtime, "kaname")
+	ops, err := kanamepg.NewOperationRepo(r.runtime, shared.NewTerminalRefusalRepo(operations.NewRepo(r.runtime, "kaname")))
+	require.NoError(t, err)
 	uc, err := resourceapi.NewUpdateUseCase(factory.ExternalMetadataOperationForTest(), ops)
 	require.NoError(t, err)
 	type state struct {
@@ -63,6 +64,7 @@ func exerciseOrdinaryMirrorOperation(t *testing.T, r protocolRig, factory *kanam
 		t.Helper()
 		require.NotNil(t, op)
 		require.True(t, op.Done)
+		require.NotNil(t, readOperationExecution(t, r.ctx, r.admin, op.ID).token)
 		stored, err := ops.GetOwned(ctx, op.ID, operations.OwnerFromPrincipal(principal))
 		require.NoError(t, err)
 		require.True(t, proto.Equal(operationspb.ToProto(op), operationspb.ToProto(stored)))
@@ -100,7 +102,7 @@ func exerciseOrdinaryMirrorOperation(t *testing.T, r protocolRig, factory *kanam
 		var other operations.Principal
 		other.Type = "user"
 		require.NoError(t, r.admin.QueryRow(ctx, `SELECT owner_user_id FROM ONLY kaname.accounts WHERE id=$1`, r.b).Scan(&other.ID))
-		denied := grpcsrv.WithTrustedACR(grpcsrv.WithTrustedPrincipal(operations.WithPrincipal(r.ctx, other), other, true), "1", true)
+		denied := signedUserTestLogin(t, r, other)
 		before := read()
 		_, err := uc.Execute(denied, resourceapi.UpdateInput{ResourceType: root.Type, ResourceID: root.ID})
 		require.Equal(t, codes.PermissionDenied, status.Code(err))

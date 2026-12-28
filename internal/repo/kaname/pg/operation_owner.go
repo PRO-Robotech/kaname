@@ -5,6 +5,7 @@ package pg
 
 import (
 	"context"
+	"crypto/sha256"
 	"errors"
 
 	"github.com/PRO-Robotech/corelib/operations"
@@ -88,16 +89,19 @@ const operationOwnerAdmission = `
 
 const operationOwnerPredicate = operationOwnerAdmission + ` AND ` + operationAccountVisible
 
-// Account.Delete commits before the worker records its terminal result.
-// In that interval a global login can still poll its own minimal receipt.
-// Keep this case out of cancellation, history and typed result queries.
-const pendingAccountDeletionReceipt = `(
- @global AND NOT o.done AND NOT a.proposed AND NOT a.mirror
+// Match the deleted account instance of the original admission.
+const removedAccountDeletion = `(
+ @global AND NOT a.proposed AND NOT a.mirror
  AND a.metadata_type='type.googleapis.com/kaname.cloud.iam.v1.DeleteAccountMetadata'
  AND a.target_type='iam.account' AND a.target_id=a.account_id
  AND a.target_generation=a.account_generation
  AND NOT EXISTS (SELECT FROM ONLY kaname.accounts live WHERE live.id=a.account_id)
 )`
+
+// A global login can poll its minimal receipt between the delete commit and
+// the terminal write. The mutation and detailed result still require the
+// ordinary scope predicates.
+const pendingAccountDeletionReceipt = `(NOT o.done AND ` + removedAccountDeletion + `)`
 
 // Compare the single retryable outcome in storage. Neither the stored
 // free text nor details are read into this receipt.
@@ -166,15 +170,76 @@ const holdOperationScopeSQL = `SELECT o.done OR a.account_id IS NULL
  FROM ONLY kaname.operations o JOIN ONLY kaname.operation_admissions a ON a.operation_id=o.id
  WHERE ` + operationOwnerPredicate
 
-// Match the Corelib terminal CAS, including idempotence, with admission
-// and scope in the UPDATE itself. A preliminary Get cannot authorize it.
+const cancelableOwnerState = `
+ @kind='user' AND NOT o.done AND NOT (a.proposed AND a.target_generation IS NOT NULL)
+ AND o.execution_due_at IS NOT NULL AND o.execution_review IS NULL AND o.execution_effect IS NULL`
+
+const cancelOwnerEligibility = cancelableOwnerState + ` AND ` + operationOwnerPredicate
+
+const cancelOwnerProtocol = `SELECT FROM ONLY kaname.delivery_protocol p
+ WHERE p.singleton AND NOT p.response_review_pending
+ AND p.operation_approved_epoch=p.operation_epoch
+ AND (p.operation_instance,p.operation_timeline)=(SELECT instance_id,primary_timeline FROM kaname.operation_execution_instance)
+ AND (p.operation_instance,p.operation_epoch)=(o.execution_instance,o.execution_epoch)`
+
+// The UPDATE checks scope and admission and pins the current protocol through
+// COMMIT. A preliminary read cannot authorize cancellation.
 const cancelOwnerSQL = `UPDATE ONLY kaname.operations AS o
  SET done=true,modified_at=statement_timestamp(),error_code=1,error_message='operation cancelled'
  FROM ONLY kaname.operation_admissions a
- WHERE @kind = 'user' AND NOT o.done AND NOT (a.proposed AND a.target_generation IS NOT NULL)
- AND ` + operationOwnerPredicate
+ WHERE ` + cancelOwnerEligibility + `
+ AND EXISTS (` + cancelOwnerProtocol + ` FOR SHARE OF p SKIP LOCKED)`
+
+// A skipped protocol row and a change of primary can both yield zero
+// updates. Neither proves an effect. If the locked operation is still
+// eligible, return a transient failure without waiting on the protocol.
+// The code Canceled alone is also a legitimate terminal worker error.
+// A replay must observe exactly the terminal record written by Cancel.
+// An existing terminal is read-only. Its visibility depends on an approved
+// primary at the snapshot, without waiting for a lock on the protocol or
+// requiring a historical receipt to belong to the current lease epoch.
+const retryOwnerCancelSQL = `SELECT (` + cancelableOwnerState + `) IS TRUE,
+ (` + operationCancellationTerminal + `) IS TRUE,
+ EXISTS (SELECT FROM ONLY kaname.delivery_protocol p
+         WHERE p.singleton AND NOT p.response_review_pending
+         AND p.operation_approved_epoch=p.operation_epoch
+         AND (p.operation_instance,p.operation_timeline)=(SELECT instance_id,primary_timeline FROM kaname.operation_execution_instance))
+ FROM ONLY kaname.operations o JOIN ONLY kaname.operation_admissions a ON a.operation_id=o.id
+ WHERE ` + operationOwnerPredicate
+
+// The account can disappear while Cancel waits for the operation lock.
+// Read the exact admission and its committed effect in a fresh statement.
+// A concurrent terminal write can leave the same applied witness.
+func removedAccountDeletionCancelError(ctx context.Context, tx pgx.Tx, args pgx.NamedArgs) error {
+	if args["global"] != true {
+		return operations.ErrNotFound
+	}
+	const proof = `SELECT true FROM ONLY kaname.operations o
+ JOIN ONLY kaname.operation_admissions a ON a.operation_id=o.id
+ WHERE ` + operationOwnerAdmission + ` AND ` + removedAccountDeletion + ` AND o.execution_effect='applied'`
+	var applied bool
+	err := tx.QueryRow(ctx, proof, args).Scan(&applied)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return operations.ErrNotFound
+	}
+	if err != nil {
+		return unavailableOperationProof()
+	}
+	return operations.ErrAlreadyDone
+}
 
 func (r *operationOwnerReads) CancelOwned(ctx context.Context, id string, owner operations.Owner) (*operations.Operation, error) {
+	// Session resolution also uses the pool. Queue local contenders for the
+	// same operation before that checkout and let PostgreSQL order replicas.
+	release, err := r.cancelWriters.Acquire(ctx, sha256.Sum256([]byte(id)))
+	if err != nil {
+		return nil, unavailableOperationProof()
+	}
+	defer release()
+	if ctx.Err() != nil {
+		return nil, unavailableOperationProof()
+	}
+
 	args, err := r.owner(ctx, id, owner)
 	if err != nil {
 		return nil, err
@@ -184,22 +249,34 @@ func (r *operationOwnerReads) CancelOwned(ctx context.Context, id string, owner 
 	if args["kind"] != "user" {
 		return nil, operations.ErrNotFound
 	}
-	tx, err := r.pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted})
+	conn, err := r.pool.Acquire(ctx)
 	if err != nil {
 		return nil, unavailableOperationProof()
 	}
-	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
+	defer conn.Release()
+	tx, err := conn.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted})
+	if err != nil {
+		return nil, unavailableOperationProof()
+	}
+	defer func() {
+		cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), operationCancelCommitTimeout)
+		defer cancel()
+		_ = tx.Rollback(cleanup)
+	}()
+	if err := limitOperationCancelLockWait(ctx, tx); err != nil {
+		return nil, unavailableOperationProof()
+	}
 	var found bool
 	err = tx.QueryRow(ctx, lockOwnerSQL, args).Scan(&found)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return nil, operations.ErrNotFound
+		return nil, removedAccountDeletionCancelError(ctx, tx, args)
 	}
 	if err != nil || !found {
 		return nil, unavailableOperationProof()
 	}
 	err = tx.QueryRow(ctx, holdOperationScopeSQL, args).Scan(&found)
 	if errors.Is(err, pgx.ErrNoRows) || (err == nil && !found) {
-		return nil, operations.ErrNotFound
+		return nil, removedAccountDeletionCancelError(ctx, tx, args)
 	}
 	if err != nil {
 		return nil, unavailableOperationProof()
@@ -208,18 +285,32 @@ func (r *operationOwnerReads) CancelOwned(ctx context.Context, id string, owner 
 	if err != nil {
 		return nil, unavailableOperationProof()
 	}
+	changed := tag.RowsAffected() == 1
+	var replay bool
+	var witness operationCommitWitness
+	if changed {
+		args["commit_xid"] = nil
+		witness, err = scanOperationCommitWitness(tx.QueryRow(ctx, operationCancelCommitEvidence, args))
+		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+			return nil, unavailableOperationProof()
+		}
+	} else {
+		var retryable, approved bool
+		err := tx.QueryRow(ctx, retryOwnerCancelSQL, args).Scan(&retryable, &replay, &approved)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil, operations.ErrNotFound
+		}
+		if err != nil || retryable || (replay && !approved) {
+			return nil, unavailableOperationProof()
+		}
+	}
 	if err := tx.Commit(ctx); err != nil {
-		return nil, unavailableOperationProof()
+		if !changed || revocationCommitRolledBack(err) || !r.confirmOperationCancelCommit(ctx, conn, args, witness) {
+			return nil, unavailableOperationProof()
+		}
 	}
-	if tag.RowsAffected() == 1 {
+	if changed || replay {
 		return &operations.Operation{ID: id, Done: true, Error: &rpcstatus.Status{Code: int32(codes.Canceled)}}, nil
-	}
-	existing, err := r.receipt(ctx, id, args)
-	if err != nil {
-		return nil, err
-	}
-	if existing.Done && existing.Error.GetCode() == int32(codes.Canceled) {
-		return existing, nil
 	}
 	return nil, operations.ErrAlreadyDone
 }

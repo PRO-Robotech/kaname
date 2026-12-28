@@ -14,6 +14,7 @@ import (
 	"github.com/PRO-Robotech/kaname/internal/domain"
 	iamerr "github.com/PRO-Robotech/kaname/internal/errors"
 	kaname "github.com/PRO-Robotech/kaname/internal/repo/kaname"
+	"google.golang.org/protobuf/types/known/anypb"
 )
 
 type delegationWriterFactory = kaname.GrantDelegationWriterFactory
@@ -75,15 +76,24 @@ func refreshDelegationDecision(ctx context.Context, w Writer) error {
 // Только настроенный participant повторяет весь worker: новая RR discovery,
 // новая RC TX, те же checks, mutation/audit/operation-history одной попыткой.
 // До Commit нет внешних эффектов; legacy путь сохраняет прежний один запуск.
-func doDelegationWriteTx(ctx context.Context, repo delegationWriteRepo, action func(context.Context, Writer) (domain.GrantDelegation, error)) (domain.GrantDelegation, error) {
-	if !repo.configured {
-		return shared.DoWithWriteTx(ctx, repo, action)
+func doDelegationWriteTx(ctx context.Context, repo delegationWriteRepo, action func(context.Context, Writer) (domain.GrantDelegation, error)) (*anypb.Any, error) {
+	if !repo.configured && repo.mutation != delegationUpdate {
+		out, err := shared.DoWithOperationTx(ctx, repo, action)
+		if err != nil {
+			return nil, err
+		}
+		return marshalGD(out)
 	}
-	var zero domain.GrantDelegation
 	for attempt := 1; attempt <= revokeAttempts; attempt++ {
-		out, err := delegationWriteOnce(ctx, repo, action)
+		reply, err := delegationWriteOnce(ctx, repo, action)
 		if err == nil {
-			return out, nil
+			return reply, nil
+		}
+		if reply != nil && shared.ConfirmOperationResult(ctx, nil, reply) == nil {
+			return reply, nil
+		}
+		if !repo.configured || shared.OperationCleanupFailed(err) {
+			return nil, shared.MapRepoErrAt(ctx, err)
 		}
 		// Старые pair-lock methods возвращают PgError напрямую; их deadlock
 		// требует такого же полного rollback/restart, как mapped repo ErrAborted.
@@ -92,48 +102,62 @@ func doDelegationWriteTx(ctx context.Context, repo delegationWriteRepo, action f
 			err = errors.Join(iamerr.ErrAborted, err)
 		}
 		if !errors.Is(err, iamerr.ErrAborted) || attempt == revokeAttempts {
-			return zero, shared.MapRepoErrAt(ctx, err)
+			return nil, shared.MapRepoErrAt(ctx, err)
 		}
 		timer := time.NewTimer(time.Duration(attempt) * revokeRetryBackoff)
 		select {
 		case <-ctx.Done():
 			timer.Stop()
-			return zero, shared.MapRepoErrAt(ctx, ctx.Err())
+			return nil, shared.MapRepoErrAt(ctx, ctx.Err())
 		case <-timer.C:
 		}
 	}
-	return zero, shared.MapRepoErrAt(ctx, iamerr.ErrAborted)
+	return nil, shared.MapRepoErrAt(ctx, iamerr.ErrAborted)
 }
-func delegationWriteOnce(ctx context.Context, repo delegationWriteRepo, action func(context.Context, Writer) (domain.GrantDelegation, error)) (domain.GrantDelegation, error) {
-	var zero domain.GrantDelegation
+func delegationWriteOnce(ctx context.Context, repo delegationWriteRepo, action func(context.Context, Writer) (domain.GrantDelegation, error)) (_ *anypb.Any, resultErr error) {
 	if err := ctx.Err(); err != nil {
-		return zero, err
+		return nil, err
 	}
 	w, err := repo.Writer(ctx)
 	if err != nil {
-		return zero, err
+		return nil, err
 	}
 	if w == nil {
-		return zero, authzguard.AuthzBackendUnavailable()
+		return nil, authzguard.AuthzBackendUnavailable()
 	}
 	committed := false
 	defer func() {
 		if !committed {
-			cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
-			defer cancel()
-			_ = w.Rollback(cleanup)
+			resultErr = shared.RollbackOperationAttempt(ctx, w, resultErr)
 		}
 	}()
 	out, err := action(ctx, w)
 	if err != nil {
-		return zero, err
+		return nil, err
 	}
 	if err = ctx.Err(); err != nil {
-		return zero, err
+		return nil, err
+	}
+	var reply *anypb.Any
+	if repo.mutation == delegationUpdate {
+		// The mutation and a successful no-op are both decisions of this
+		// transaction. Keep the exact response with the admitted operation.
+		reply, err = marshalGD(out)
+		if err != nil {
+			return nil, err
+		}
+		if err = shared.RecordOperationResult(ctx, w, nil, reply); err != nil {
+			return nil, err
+		}
+	} else if err = shared.RecordOperationEffect(ctx, w); err != nil {
+		return nil, err
 	}
 	if err = w.Commit(ctx); err != nil {
-		return zero, err
+		return reply, err
 	}
 	committed = true
-	return out, nil
+	if reply != nil {
+		return reply, nil
+	}
+	return marshalGD(out)
 }

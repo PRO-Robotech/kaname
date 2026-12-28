@@ -47,6 +47,7 @@ import (
 
 	"github.com/PRO-Robotech/kaname/internal/apps/kaname/api/bootstrap_token"
 	interactiveclientapp "github.com/PRO-Robotech/kaname/internal/apps/kaname/api/interactive_client"
+	"github.com/PRO-Robotech/kaname/internal/apps/kaname/shared"
 	"github.com/PRO-Robotech/kaname/internal/authzcascade"
 	"github.com/PRO-Robotech/kaname/internal/domain"
 	"github.com/PRO-Robotech/kaname/internal/handler/ceremonyhttp"
@@ -69,7 +70,10 @@ func (w *ceremonyWorld) createClient(name string) *ceremonyClient {
 	cfg := loginLaneCfg()
 	provider := mustOwnExecutor(w.t, cfg, kanamepg.NewOAuthCeremonyRepo(w.pool))
 	repo := kanamepg.NewInteractiveClientRepo(w.pool)
-	ops := operations.NewRepo(w.pool, "kaname")
+	ops, err := kanamepg.NewOperationRepo(w.pool, shared.NewTerminalRefusalRepo(operations.NewRepo(w.pool, "kaname")))
+	if err != nil {
+		w.fixture("операции реестра клиентов недоступны: %v", err)
+	}
 	logger := slog.New(slog.NewJSONHandler(w.logs, &slog.HandlerOptions{Level: slog.LevelDebug}))
 	handler := interactiveclientapp.NewHandler(
 		interactiveclientapp.NewGetUseCase(repo),

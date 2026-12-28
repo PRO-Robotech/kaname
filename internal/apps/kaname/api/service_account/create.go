@@ -148,7 +148,7 @@ func (u *CreateServiceAccountUseCase) Execute(ctx context.Context, sa domain.Ser
 	principal := operations.PrincipalFromContext(ctx)
 	sa.CreatedBy = creatorOf(principal)
 	snapshot, hasSnapshot := authzsnapshot.FromContext(ctx)
-	operations.Run(ctx, u.opsRepo, op.ID, func(ctx context.Context) (*anypb.Any, error) {
+	shared.RunOperation(ctx, u.opsRepo, op.ID, func(ctx context.Context) (*anypb.Any, error) {
 		ctx = attachOperation(ctx)
 		ctx = operations.WithPrincipal(ctx, principal)
 		if u.createCommandSelected && hasSnapshot {
@@ -185,7 +185,7 @@ func (u *CreateServiceAccountUseCase) doCreate(ctx context.Context, sa domain.Se
 }
 
 func (u *CreateServiceAccountUseCase) createWithWriter(ctx context.Context, sa domain.ServiceAccount, actor string) (domain.ServiceAccount, error) {
-	return shared.DoWithWriteTx(ctx, u.crudRepo(sa),
+	return shared.DoWithOperationTx(ctx, u.crudRepo(sa),
 		func(ctx context.Context, w Writer) (domain.ServiceAccount, error) {
 			inserted, ierr := w.ServiceAccountsW().Insert(ctx, sa)
 			if ierr != nil {

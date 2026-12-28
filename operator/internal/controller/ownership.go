@@ -37,6 +37,15 @@ func owns(i *KanameInstallation, object client.Object, retained bool) bool {
 }
 
 func (r *Reconciler) ensure(ctx context.Context, i *KanameInstallation, desired client.Object, retained bool) error {
+	return r.ensureWithCurrent(ctx, i, desired, retained, ensureHooks{})
+}
+
+type ensureHooks struct {
+	create       func() error
+	prepareApply func(*unstructured.Unstructured) error
+}
+
+func (r *Reconciler) ensureWithCurrent(ctx context.Context, i *KanameInstallation, desired client.Object, retained bool, hooks ensureHooks) error {
 	key := client.ObjectKeyFromObject(desired)
 	if key.Namespace != i.Namespace || !strings.HasPrefix(key.Name, i.Name+"-") {
 		return fmt.Errorf("resource %s is outside the installation name or namespace", key)
@@ -64,6 +73,9 @@ func (r *Reconciler) ensure(ctx context.Context, i *KanameInstallation, desired 
 	current.SetGroupVersionKind(desired.GetObjectKind().GroupVersionKind())
 	if err := r.Reader.Get(ctx, key, current); err != nil {
 		if apierrors.IsNotFound(err) && desired.GetResourceVersion() == "" {
+			if hooks.create != nil {
+				return hooks.create()
+			}
 			return r.Create(ctx, desired, fieldManager)
 		}
 		return err
@@ -96,6 +108,11 @@ func (r *Reconciler) ensure(ctx context.Context, i *KanameInstallation, desired 
 	}
 	if len(patch) != 0 {
 		if err := r.Patch(ctx, current, client.RawPatch(types.JSONPatchType, patch)); err != nil {
+			return err
+		}
+	}
+	if hooks.prepareApply != nil {
+		if err := hooks.prepareApply(current); err != nil {
 			return err
 		}
 	}

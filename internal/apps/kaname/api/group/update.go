@@ -184,7 +184,7 @@ func (u *UpdateGroupUseCase) Execute(ctx context.Context, in UpdateGroupInput) (
 	})
 	changedCopy := append([]string{}, changed...)
 	principal := operations.PrincipalFromContext(ctx)
-	operations.Run(ctx, u.opsRepo, op.ID, func(ctx context.Context) (*anypb.Any, error) {
+	shared.RunOperation(ctx, u.opsRepo, op.ID, func(ctx context.Context) (*anypb.Any, error) {
 		ctx = operations.WithPrincipal(ctx, principal)
 		return u.doUpdate(ctx, target, maskCopy, actor, changedCopy)
 	})
@@ -271,7 +271,7 @@ func (u *UpdateGroupUseCase) doUpdate(ctx context.Context, g domain.Group, mask 
 			}
 		}
 		updated, committedFields = upd, effective
-		return nil
+		return shared.RecordOperationEffect(ctx, w)
 	}
 
 	var err error

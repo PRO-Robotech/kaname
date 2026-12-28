@@ -16,12 +16,14 @@ package module_test
 
 import (
 	"context"
+	"errors"
 	"testing"
 
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/stretchr/testify/require"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
+	"google.golang.org/protobuf/proto"
 
 	coredb "github.com/PRO-Robotech/corelib/db"
 	"github.com/PRO-Robotech/corelib/operations"
@@ -75,7 +77,8 @@ func newVerbStand(t *testing.T) *verbStand {
 	allow := &fakeRelationChecker{allow: true}
 	delivery := &fixedDelivery{}
 	rows := kanamepg.NewCatalogRepo(pool)
-	ops := shared.NewTerminalRefusalRepo(operations.NewRepo(pool, "kaname"))
+	ops, err := kanamepg.NewOperationRepo(pool, shared.NewTerminalRefusalRepo(operations.NewRepo(pool, "kaname")))
+	require.NoError(t, err)
 	return &verbStand{
 		t: t, ctx: ctx, pool: pool, delivery: delivery, ops: ops,
 		plan: moduleapp.NewPlanUseCase(delivery, rows, kanamepg.NewCatalogPlanRepo(pool)).
@@ -153,6 +156,20 @@ func (s *verbStand) applyWith(expected string) (*iamv1.ApplyModuleResponse, erro
 	require.Nil(s.t, op.GetError())
 	var resp iamv1.ApplyModuleResponse
 	require.NoError(s.t, op.GetResponse().UnmarshalTo(&resp))
+	receipt, err := s.ops.Get(s.ctx, op.GetId())
+	require.NoError(s.t, err)
+	require.True(s.t, receipt.Done)
+	require.Nil(s.t, receipt.Error)
+	require.True(s.t, proto.Equal(op.GetMetadata(), receipt.Metadata))
+	require.True(s.t, proto.Equal(op.GetResponse(), receipt.Response))
+	var applied, catalogWrite bool
+	require.NoError(s.t, s.pool.QueryRow(s.ctx, `SELECT coalesce(o.execution_effect='applied',false) AND o.execution_token IS NOT NULL,
+		EXISTS (SELECT FROM ONLY kaname.catalog_module m WHERE m.module=$2 AND m.xmin=o.xmin)
+		FROM ONLY kaname.operations o WHERE o.id=$1`, op.GetId(), verbRevModule).Scan(&applied, &catalogWrite))
+	require.True(s.t, applied)
+	if replyRevision, hasRevision := resp.GetAppliedRevision(), resp.AppliedRevision != nil; hasRevision && replyRevision != resp.GetPreviousAppliedRevision() {
+		require.True(s.t, catalogWrite, "revision advance and operation receipt must share a transaction")
+	}
 	return &resp, nil
 }
 
@@ -251,6 +268,34 @@ func Test865_14_ApplyOfANewerRevision(t *testing.T) {
 	require.Equal(t, p64(5), resp.PreviousAppliedRevision)
 	require.True(t, resp.GetChanged())
 	require.False(t, s.container())
+}
+
+type moduleApplyLostCommitReply struct {
+	modulecatalog.TxRunner
+	lost bool
+}
+
+func (r *moduleApplyLostCommitReply) RunInWriteTx(ctx context.Context, work func(context.Context, modulecatalog.CatalogWriter) error) error {
+	if err := r.TxRunner.RunInWriteTx(ctx, work); err != nil {
+		return err
+	}
+	r.lost = true
+	return errors.New("synthetic loss of module apply COMMIT reply")
+}
+
+func TestModuleApplyOperationReceiptSurvivesCommitReplyLoss(t *testing.T) {
+	s := newVerbStand(t)
+	s.applied(s.r(5, true))
+	s.deliver(s.r(6, false))
+	runner := &moduleApplyLostCommitReply{TxRunner: kanamepg.NewCatalogWriteRepo(s.pool)}
+	s.apply = moduleapp.NewApplyUseCase(s.delivery, modulecatalog.NewVerbApplier(runner), s.ops, nil).
+		WithAdminChecker(&fakeRelationChecker{allow: true})
+	resp, err := s.applyWith(s.planOf().GetExpectedState())
+	require.NoError(t, err)
+	require.True(t, runner.lost)
+	require.Equal(t, p64(6), resp.AppliedRevision)
+	require.Equal(t, p64(5), resp.PreviousAppliedRevision)
+	require.True(t, resp.GetChanged())
 }
 
 // Test865_15_ApplyOfTheSameRevision — равная редакция.

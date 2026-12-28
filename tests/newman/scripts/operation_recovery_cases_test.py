@@ -1,0 +1,99 @@
+# Copyright (c) PRO-Robotech
+# SPDX-License-Identifier: AGPL-3.0-or-later
+
+import json
+import re
+import runpy
+import unittest
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[3]
+CHECK = runpy.run_path(str(ROOT / ".github/scripts/operation-recovery-cases.py"))
+VERIFY = CHECK["verify_go_results"]
+VerificationError = CHECK["VerificationError"]
+PACKAGE = f"{CHECK['MODULE']}/one"
+OTHER_PACKAGE = f"{CHECK['MODULE']}/two"
+TESTS = {"one": {"TestParent": ("child", "child/negative")}, "two": {"TestOther": ()}}
+PARENT = "TestParent"
+CHILD = f"{PARENT}/child"
+NEGATIVE = f"{CHILD}/negative"
+
+
+def event(action, test=None, package=PACKAGE, **fields):
+    record = {"Action": action, "Package": package, **fields}
+    if test is not None:
+        record["Test"] = test
+    return json.dumps(record)
+
+
+def complete_run():
+    return [
+        event("start"), event("run", PARENT), event("run", CHILD),
+        event("start", package=OTHER_PACKAGE), event("run", "TestOther", package=OTHER_PACKAGE),
+        event("run", NEGATIVE), event("output", NEGATIVE, Output="fixture output"),
+        event("pass", "TestOther", package=OTHER_PACKAGE), event("pass", package=OTHER_PACKAGE),
+        event("pass", NEGATIVE), event("pass", CHILD), event("pass", PARENT), event("pass"),
+    ]
+
+
+class OperationRecoveryCasesTest(unittest.TestCase):
+    def test_both_halves_select_only_their_required_tests(self):
+        for half, packages in CHECK["HALVES"].items():
+            with self.subTest(half=half):
+                pattern, *paths = CHECK["selection"](packages)
+                self.assertEqual(paths, ["./" + package for package in packages])
+                for tests in packages.values():
+                    for test in tests:
+                        self.assertIsNotNone(re.fullmatch(pattern, test))
+                        self.assertIsNone(re.fullmatch(pattern, test + "Similar"))
+                for diagnostic in ("TestDistPopulationPendingGen1", "TestDistBindingInventoryAuthorityDefinitions",
+                                   CHECK["CREDENTIAL_DELIVERY"]):
+                    self.assertIsNone(re.fullmatch(pattern, diagnostic))
+
+    def test_interleaved_complete_packages_pass(self):
+        self.assertEqual(VERIFY(complete_run(), TESTS), 4)
+
+    def test_incomplete_or_invalid_results_fail(self):
+        complete = complete_run()
+        bad_runs = {
+            "empty": [],
+            "truncated": complete[:-1],
+            "missing package": [line for line in complete if OTHER_PACKAGE not in line],
+            "missing test": [line for line in complete if "TestOther" not in line],
+            "missing nested scenario": [line for line in complete if NEGATIVE not in line],
+            "test skip": [*complete[:9], event("skip", NEGATIVE), *complete[10:]],
+            "package skip": [*complete[:-1], event("skip")],
+            "unexpected child skip": [*complete[:2], event("skip", f"{PARENT}/new"), *complete[2:]],
+            "child before parent": [complete[0], complete[2], complete[1], *complete[3:]],
+            "duplicate run": [*complete[:6], complete[5], *complete[6:]],
+            "duplicate pass": [*complete[:10], complete[9], *complete[10:]],
+            "duplicate package pass": [*complete, complete[-1]],
+            "unexpected test": [*complete[:2], event("run", "TestUnexpected"), *complete[2:]],
+            "unexpected package": [event("start", package=PACKAGE + "/other"), *complete],
+            "invalid JSON": [*complete[:2], "invalid", *complete[2:]],
+            "duplicate JSON fields": [
+                complete[0].replace('"start"', '"start", "Action": "start"'), *complete[1:],
+            ],
+        }
+        for name, stream in bad_runs.items():
+            with self.subTest(name=name), self.assertRaises(VerificationError):
+                VERIFY(stream, TESTS)
+
+    def test_failure_omits_raw_output(self):
+        stream = [*complete_run()[:7], event("fail", NEGATIVE)]
+        with self.assertRaisesRegex(VerificationError, f"{NEGATIVE} reported fail") as raised:
+            VERIFY(stream, TESTS)
+        self.assertNotIn("fixture output", str(raised.exception))
+
+    def test_credential_delivery_requires_existing_test_and_each_variant(self):
+        parent = CHECK["CREDENTIAL_DELIVERY"]
+        cases = [parent, *(f"{parent}/{case}" for case in CHECK["CREDENTIAL_DELIVERY_CASES"])]
+        log = [f"   --- PASS: {case} (0.00s)\n" for case in cases]
+        verify_credential = CHECK["verify_credential_log"]
+        self.assertEqual(verify_credential(log), 5)
+        with self.assertRaises(VerificationError):
+            verify_credential(log[:-1])
+        with self.assertRaises(VerificationError):
+            verify_credential([*log[:-1], log[-1].replace("PASS", "SKIP")])
+        with self.assertRaises(VerificationError):
+            verify_credential([*log, log[-1]])

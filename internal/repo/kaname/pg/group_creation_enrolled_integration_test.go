@@ -13,6 +13,7 @@ import (
 	"github.com/PRO-Robotech/corelib/operations"
 	"github.com/PRO-Robotech/kaname/internal/apps/kaname/api/access_binding/reconcile"
 	groupapp "github.com/PRO-Robotech/kaname/internal/apps/kaname/api/group"
+	appshared "github.com/PRO-Robotech/kaname/internal/apps/kaname/shared"
 	"github.com/PRO-Robotech/kaname/internal/domain"
 	iamerr "github.com/PRO-Robotech/kaname/internal/errors"
 	kaname "github.com/PRO-Robotech/kaname/internal/repo/kaname"
@@ -62,6 +63,14 @@ func declareGroupCreationLabel(t *testing.T, r protocolRig, owner *kanamepg.Repo
 	return definition.ID
 }
 
+func requireResourceOperationEffect(t *testing.T, r protocolRig, id string, want bool) {
+	t.Helper()
+	var recorded bool
+	require.NoError(t, r.admin.QueryRow(r.ctx, `SELECT COALESCE(execution_effect='applied', false)
+		FROM ONLY kaname.operations WHERE id=$1`, id).Scan(&recorded))
+	require.Equal(t, want, recorded)
+}
+
 func TestGroupCreationEnrolledPublicOperation(t *testing.T) {
 	r, owner := writerProtocolRigBeforePreparation(t)
 	uid := groupCreationOwner(t, r, owner)
@@ -91,7 +100,8 @@ func TestGroupCreationEnrolledPublicOperation(t *testing.T) {
 	writer, err := roles.InstalledGroupCreation(r.ctx)
 	require.NoError(t, err)
 	require.Nil(t, writer)
-	ops := operations.NewRepo(r.runtime, "kaname")
+	ops, err := kanamepg.NewOperationRepo(r.runtime, appshared.NewTerminalRefusalRepo(operations.NewRepo(r.runtime, "kaname")))
+	require.NoError(t, err)
 	makeHandler := func(writer kaname.GroupCreationWriter) *groupapp.Handler {
 		return groupapp.NewHandler(groupapp.NewCreateGroupUseCase(r.repo, ops), nil, nil, nil, nil, nil, nil, nil).WithGroupCreationWriter(writer)
 	}
@@ -101,6 +111,7 @@ func TestGroupCreationEnrolledPublicOperation(t *testing.T) {
 		op, err := h.Create(declarerCtx(r.ctx, actor), req)
 		require.NoError(t, err)
 		done := awaitOperation(t, r.ctx, ops, op.GetId())
+		requireResourceOperationEffect(t, r, done.ID, code == codes.OK)
 		require.Equal(t, actor, done.CreatedBy)
 		m := new(iamv1.CreateGroupMetadata)
 		require.NoError(t, done.Metadata.UnmarshalTo(m))

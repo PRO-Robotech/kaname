@@ -25,8 +25,8 @@ import (
 
 	"github.com/PRO-Robotech/kaname/internal/authzmodel"
 	"github.com/PRO-Robotech/kaname/internal/manifest"
-	"github.com/PRO-Robotech/kaname/internal/migrations"
 	"github.com/PRO-Robotech/kaname/internal/modelcompose"
+	"github.com/PRO-Robotech/kaname/internal/testsupport/iamtemplate"
 	"github.com/PRO-Robotech/kaname/internal/testsupport/publicreadfixture"
 )
 
@@ -38,7 +38,7 @@ func TestMain(m *testing.M) {
 	os.Exit(pgtest.Run(m, pgtest.Config{
 		SearchPath: "kaname,public",
 		Name:       "iam",
-		Migrate:    pgtest.Goose(migrations.FS),
+		Migrate:    iamtemplate.Migrate,
 	}))
 }
 

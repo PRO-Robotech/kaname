@@ -21,6 +21,7 @@ import (
 	"sigs.k8s.io/yaml"
 
 	"github.com/PRO-Robotech/kaname/operator/internal/deliveryhandoff"
+	"github.com/PRO-Robotech/kaname/operator/internal/initialization"
 )
 
 const (
@@ -39,6 +40,7 @@ const (
 	migrationVolume               = "migration-database"
 	workloadLabel                 = "install.kaname.cloud/workload"
 	revisionAnnotation            = "install.kaname.cloud/revision"
+	initializerRevisionAnnotation = "install.kaname.cloud/initializer-revision"
 	bootstrapSigningKeyEnv        = "KANAME_BOOTSTRAP_SA_PRIVATE_KEY_PEM"
 	bootstrapVerifierSHAEnv       = "KANAME_BOOTSTRAP_PEM_SHA256"
 	defaultClientTokenBodyCeiling = 65536
@@ -296,6 +298,19 @@ func (w workloadPlan) deployment(config *corev1.ConfigMap) *appsv1.Deployment {
 	check.VolumeMounts = append(check.VolumeMounts, corev1.VolumeMount{Name: databaseCheckName, MountPath: databaseCheckPath})
 
 	initialize := w.workloadContainer(databaseInitName, migrationVolume, "initialize")
+	initialize.Env = append(initialize.Env,
+		corev1.EnvVar{Name: "KANAME_INSTALLATION_UID", Value: string(w.i.UID)},
+		corev1.EnvVar{Name: initialization.WriterBindingEnv, Value: w.database.writerBinding(w.i)},
+		corev1.EnvVar{Name: "KANAME_INITIALIZER_REVISION", ValueFrom: &corev1.EnvVarSource{
+			FieldRef: &corev1.ObjectFieldSelector{FieldPath: "metadata.annotations['" + initializerRevisionAnnotation + "']"},
+		}},
+	)
+	if w.database.CreationID != "" {
+		initialize.Env = append(initialize.Env, corev1.EnvVar{Name: initialization.CreationIDEnv, Value: w.database.CreationID})
+	}
+	if w.i.Spec.Postgres.Provider == "CloudNativePG" {
+		initialize.Env = append(initialize.Env, corev1.EnvVar{Name: "KANAME_INITIALIZER_CNPG", Value: "true"})
+	}
 	initialize.VolumeMounts = append(initialize.VolumeMounts, readOnlyMount("role-writer", roleWriterMount),
 		readOnlyMount(databaseCheckName, databaseCheckPath))
 	container := w.workloadContainer("kaname", "database", "serve", "/usr/local/bin/kaname", "serve")
@@ -303,7 +318,10 @@ func (w workloadPlan) deployment(config *corev1.ConfigMap) *appsv1.Deployment {
 		FieldRef: &corev1.ObjectFieldSelector{FieldPath: "metadata.uid"},
 	}}
 	check.Env = append(check.Env, podUID)
-	container.Env = append(container.Env, podUID)
+	// A rolling update must prove the same writer in init and in the
+	// long-lived readiness probe, including the read-only handoff phase.
+	container.Env = append(container.Env, podUID,
+		corev1.EnvVar{Name: initialization.WriterBindingEnv, Value: w.database.writerBinding(w.i)})
 	if secret := w.authn.Secret; secret != nil && ptr.Deref(secret.Optional, false) {
 		// Kubelet must be able to start db-check before the first key rings
 		// exist. Only the non-secret marker is projected into the migrator.
@@ -404,11 +422,12 @@ func (w workloadPlan) deployment(config *corev1.ConfigMap) *appsv1.Deployment {
 	}
 	revision := shortHash(pod, config.Data, w.tls.Revision, w.i.Spec.RestartToken)
 	annotations := map[string]string{
-		revisionAnnotation:     revision,
-		"prometheus.io/scrape": "true",
-		"prometheus.io/port":   strconv.Itoa(int(metricsListener.port)),
-		"prometheus.io/path":   "/metrics",
-		"prometheus.io/scheme": "https",
+		revisionAnnotation:            revision,
+		initializerRevisionAnnotation: revision,
+		"prometheus.io/scrape":        "true",
+		"prometheus.io/port":          strconv.Itoa(int(metricsListener.port)),
+		"prometheus.io/path":          "/metrics",
+		"prometheus.io/scheme":        "https",
 	}
 	return &appsv1.Deployment{
 		TypeMeta:   metav1.TypeMeta{APIVersion: "apps/v1", Kind: "Deployment"},

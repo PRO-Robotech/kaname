@@ -9,11 +9,13 @@ import (
 	"log/slog"
 	"testing"
 
+	"github.com/PRO-Robotech/corelib/operations"
 	bindingapp "github.com/PRO-Robotech/kaname/internal/apps/kaname/api/access_binding"
 	"github.com/PRO-Robotech/kaname/internal/apps/kaname/api/access_binding/reconcile"
 	projectapp "github.com/PRO-Robotech/kaname/internal/apps/kaname/api/project"
 	roleapp "github.com/PRO-Robotech/kaname/internal/apps/kaname/api/role"
 	"github.com/PRO-Robotech/kaname/internal/apps/kaname/seed"
+	"github.com/PRO-Robotech/kaname/internal/apps/kaname/shared"
 	"github.com/PRO-Robotech/kaname/internal/domain"
 	kaname "github.com/PRO-Robotech/kaname/internal/repo/kaname"
 	kanamepg "github.com/PRO-Robotech/kaname/internal/repo/kaname/pg"
@@ -146,7 +148,9 @@ func TestFullProjectCreatePublicInitialAccessLabels(t *testing.T) {
 		}
 	})
 	engine := projectCreationGrantReconciler(t, w)
-	usecase := projectapp.NewCreateProjectUseCase(w.full, w.ops).
+	ops, err := kanamepg.NewOperationRepo(w.r.runtime, shared.NewTerminalRefusalRepo(operations.NewRepo(w.r.runtime, "kaname")))
+	require.NoError(t, err)
+	usecase := projectapp.NewCreateProjectUseCase(w.full, ops).
 		WithProjectCreateWriter(tracedProjectCreation{ProjectCreateWriterFactory: w.factory, test: t}).
 		WithObjectReconciler(engine)
 	get := projectapp.NewGetProjectUseCase(w.full).WithRelationStore(w.door)
@@ -157,7 +161,7 @@ func TestFullProjectCreatePublicInitialAccessLabels(t *testing.T) {
 		op, err := h.Create(declarerCtx(w.ctx, actor), request)
 		require.NoError(t, err)
 		require.NotNil(t, op)
-		done := awaitOperation(t, w.ctx, w.ops, op.GetId())
+		done := awaitOperation(t, w.ctx, ops, op.GetId())
 		var metadata iamv1.CreateProjectMetadata
 		require.NoError(t, done.Metadata.UnmarshalTo(&metadata))
 		require.NotEmpty(t, metadata.GetProjectId())
@@ -171,6 +175,9 @@ func TestFullProjectCreatePublicInitialAccessLabels(t *testing.T) {
 		}
 		require.Nil(t, done.Error)
 		require.NotNil(t, done.Response)
+		execution := readOperationExecution(t, w.ctx, w.r.admin, done.ID)
+		require.NotNil(t, execution.effect)
+		require.Equal(t, "applied", *execution.effect)
 		var project iamv1.Project
 		require.NoError(t, done.Response.UnmarshalTo(&project))
 		require.Equal(t, metadata.GetProjectId(), project.GetId())

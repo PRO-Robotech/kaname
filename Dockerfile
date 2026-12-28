@@ -111,6 +111,22 @@ ARG OCI_IMAGE_VERSION=""
 RUN --mount=type=cache,target=/root/.cache/go-build --mount=type=cache,target=/go/pkg/mod CGO_ENABLED=0 GOOS=${TARGETOS} GOARCH=${TARGETARCH} go build -ldflags "-X main.buildVersion=$OCI_IMAGE_VERSION -X main.buildRevision=$OCI_IMAGE_REVISION" -o /kaname ./cmd/kaname \
  && CGO_ENABLED=0 GOOS=${TARGETOS} GOARCH=${TARGETARCH} go build -o /kaname-migrator ./cmd/migrator
 
+# The migrator uses the root SQL files in migrations.FS. Nested historical
+# fixtures are embedded separately. Record all release versions in Goose order.
+RUN --mount=type=cache,target=/go/pkg/mod \
+    set -o pipefail \
+ && CGO_ENABLED=0 GOOS=${TARGETOS} GOARCH=${TARGETARCH} go list -f '{{range .EmbedFiles}}{{println .}}{{end}}' ./internal/migrations \
+    | awk -F_ 'index($0, "/") == 0 && /\.sql$/ { \
+        version = $1; \
+        if (version !~ /^[0-9]+$/) exit 1; \
+        sub(/^0+/, "", version); \
+        if (version == "") exit 1; \
+        print version; \
+      }' \
+    | LC_ALL=C sort -n > /operation-execution-v1 \
+ && test -z "$(uniq -d /operation-execution-v1)" \
+ && grep -Fxq 20261227070000 /operation-execution-v1
+
 FROM mirror.gcr.io/library/alpine:3.24
 # Update apk with the other packages in a single upgrade transaction.
 RUN apk upgrade --no-preupgrade --no-cache && apk add --no-cache ca-certificates
@@ -133,6 +149,7 @@ LABEL org.opencontainers.image.revision="$OCI_IMAGE_REVISION" \
 RUN mkdir -p /etc/kacho && printf '%s\n' "$OCI_IMAGE_REVISION" > /etc/kacho/image-revision
 RUN mkdir -p /usr/local/share/kaname && printf '1\n' > /usr/local/share/kaname/delivery-protocol-v1 \
  && printf '1\n' > /usr/local/share/kaname/response-review-v1
+COPY --from=builder /operation-execution-v1 /usr/local/share/kaname/operation-execution-v1
 
 USER 65532
 ENTRYPOINT ["/usr/local/bin/kaname"]

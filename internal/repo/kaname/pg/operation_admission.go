@@ -7,15 +7,18 @@ import (
 	"context"
 	"errors"
 	"strings"
+	"sync/atomic"
 
 	"github.com/PRO-Robotech/corelib/operations"
 	"github.com/PRO-Robotech/kaname/internal/apps/kaname/shared"
 	"github.com/PRO-Robotech/kaname/internal/authzguard"
 	"github.com/PRO-Robotech/kaname/internal/callerorigin"
 	"github.com/PRO-Robotech/kaname/internal/domain"
+	"github.com/PRO-Robotech/kaname/internal/localadmission"
 	kanamerepo "github.com/PRO-Robotech/kaname/internal/repo/kaname"
 	iamv1 "github.com/PRO-Robotech/kaname/pkg/api/kaname/cloud/iam/v1"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
@@ -27,10 +30,13 @@ import (
 // owner, terminal, recovery and retention ports remain on the same pool.
 type OperationRepo struct {
 	operations.FullRepo
-	pool       *pgxpool.Pool
-	sessions   *HumanSessionRepo
-	suspension *AccountSuspensionControl
-	claimer    interface {
+	pool          *pgxpool.Pool
+	sessions      *HumanSessionRepo
+	suspension    *AccountSuspensionControl
+	gateway       revocationAuthority
+	recovery      *atomic.Pointer[operationRecoveryCursor]
+	cancelWriters *localadmission.Writers
+	claimer       interface {
 		ClaimForExecution(context.Context, string) (bool, error)
 	}
 }
@@ -44,7 +50,10 @@ func NewOperationRepo(pool *pgxpool.Pool, inner operations.FullRepo) (*Operation
 	if pool == nil || !ok {
 		return nil, errors.New("operation admission requires primary and worker claim")
 	}
-	return &OperationRepo{FullRepo: inner, pool: pool, sessions: NewHumanSessionRepo(pool), claimer: claimer}, nil
+	return &OperationRepo{
+		FullRepo: inner, pool: pool, sessions: NewHumanSessionRepo(pool), claimer: claimer,
+		recovery: new(atomic.Pointer[operationRecoveryCursor]), cancelWriters: new(localadmission.Writers),
+	}, nil
 }
 
 func (r *OperationRepo) ClaimForExecution(ctx context.Context, id string) (bool, error) {
@@ -76,15 +85,15 @@ func (r *OperationRepo) create(ctx context.Context, op operations.Operation, p o
 			return authzguard.PermissionDenied()
 		}
 		if explicit {
-			return r.FullRepo.CreateWithPrincipal(ctx, op, p)
+			return mapOperationAdmissionErr(r.FullRepo.CreateWithPrincipal(ctx, op, p))
 		}
-		return r.FullRepo.Create(ctx, op)
+		return mapOperationAdmissionErr(r.FullRepo.Create(ctx, op))
 	}
 	if p.ID != caller.ID || p.Type != caller.Type || op.ID == "" || op.Done {
 		return authzguard.PermissionDenied()
 	}
 	if caller.Type == "service_account" && privateMachineCommand(ctx, op.Metadata) {
-		return r.FullRepo.CreateWithPrincipal(ctx, op, p)
+		return mapOperationAdmissionErr(r.FullRepo.CreateWithPrincipal(ctx, op, p))
 	}
 	login, ok, err := authzguard.ResolveOperationLogin(ctx, r.sessions)
 	if err != nil {
@@ -141,7 +150,7 @@ func (r *OperationRepo) create(ctx context.Context, op operations.Operation, p o
 	args["held"] = held
 	tag, err := tx.Exec(ctx, admitOperationSQL, args)
 	if err != nil {
-		return mapErr(err, "Operation.Admit", op.ID)
+		return mapErr(mapOperationAdmissionErr(err), "Operation.Admit", op.ID)
 	}
 	if tag.RowsAffected() != 1 {
 		return authzguard.PermissionDenied()
@@ -150,6 +159,16 @@ func (r *OperationRepo) create(ctx context.Context, op operations.Operation, p o
 		return mapErr(err, "Operation.Commit", op.ID)
 	}
 	return nil
+}
+
+// Operations RPCs can return Create errors directly. Translate the admission
+// trigger's named refusal at this boundary without retaining SQL diagnostics.
+func mapOperationAdmissionErr(err error) error {
+	var cause *pgconn.PgError
+	if errors.As(err, &cause) && cause.Code == "55000" && cause.ConstraintName == "operation_admission_closed" {
+		return status.Error(codes.Unavailable, shared.UnavailableMessage)
+	}
+	return err
 }
 
 // Private administrative calls can carry a trusted machine principal
@@ -223,8 +242,10 @@ WITH source AS (
  SELECT NULL::uuid,NULL::text,NULL::uuid,NULL::text,NULL::uuid
   WHERE NOT @mirror AND @source_type='iam.cluster' AND @source_id='cluster_root'
  UNION ALL
- SELECT NULL::uuid, t.account_id,t.account_generation,t.project_id,t.project_generation
+ SELECT g.generation,t.account_id,t.account_generation,t.project_id,t.project_generation
    FROM ONLY kaname.resource_mirror m
+   JOIN ONLY kaname.operation_live_instances g
+     ON (g.object_type,g.object_id)=(m.object_type,m.object_id)
    JOIN LATERAL kaname.operation_live_target(
       CASE WHEN m.parent_project_id='' THEN 'iam.account' ELSE 'iam.project' END,
       coalesce(nullif(m.parent_project_id,''),m.parent_account_id)) t
@@ -256,8 +277,8 @@ const admitOperationSQL = operationSourceSQL + `, allowed AS (
 )
 INSERT INTO kaname.operation_admissions
  (operation_id,issued_at,principal_type,principal_id,metadata_type,target_type,target_id,
-  target_generation,account_id,account_generation,project_id,project_generation,proposed,mirror,write_proof)
+  target_generation,account_id,account_generation,project_id,project_generation,proposed,mirror,write_proof,mirror_generation)
 SELECT p.id,p.created_at,p.principal_type,p.principal_id,p.metadata_type,@object_type,@object_id,
-       CASE WHEN NOT @proposed THEN a.generation END,a.account_id,a.account_generation,
-       a.project_id,a.project_generation,@proposed,@mirror,@write_proof
+       CASE WHEN NOT @proposed AND NOT @mirror THEN a.generation END,a.account_id,a.account_generation,
+       a.project_id,a.project_generation,@proposed,@mirror,@write_proof,CASE WHEN @mirror THEN a.generation END
   FROM pending p CROSS JOIN allowed a`

@@ -306,6 +306,11 @@ var closedLabelSetFamilies = map[string]closedLabelSet{
 		Build: func(r *Registry) { r.ReadinessRecorder([]string{"database"}) },
 		Why:   "все ряды в нуле — ТРЕТЬЕ состояние: готовность не оценивали ни разу",
 	},
+	LROExecutionReviewAddedMetric: {
+		Cells: len(LROExecutionReviewReasons()),
+		Build: func(r *Registry) { r.NewLRORecorder() },
+		Why:   "нулевые серии отличают отсутствие новых операций на разборе от пропажи счётчика",
+	},
 	ExpiredCredentialReclaimPassesMetric: {
 		Cells: 2,
 		Build: func(r *Registry) { r.ExpiredCredentialSweepRecorder([]string{"ok", "error"}) },

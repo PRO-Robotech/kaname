@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/PRO-Robotech/corelib/operations"
+	"github.com/PRO-Robotech/kaname/internal/apps/kaname/shared"
 	iamerr "github.com/PRO-Robotech/kaname/internal/errors"
 	"github.com/PRO-Robotech/kaname/internal/granteffect"
 	kaname "github.com/PRO-Robotech/kaname/internal/repo/kaname"
@@ -88,8 +89,8 @@ func (w *ResetSecondFactorWriter) CreateOperation(ctx context.Context, pending o
 	return resetSecondFactorRuntimeError(err)
 }
 
-// ApplyOperation holds the exact pending command, rechecks live platform
-// authority, and commits the effect and its receipt in one statement.
+// ApplyOperation holds the exact pending command and rechecks live platform
+// authority. The effect, typed response and attempt proof commit together.
 func (w *ResetSecondFactorWriter) ApplyOperation(ctx context.Context, pending operations.Operation) (time.Time, *anypb.Any, error) {
 	caller, metadata, err := resetSecondFactorCaller(ctx, pending)
 	if err != nil {
@@ -117,7 +118,10 @@ func (w *ResetSecondFactorWriter) ApplyOperation(ctx context.Context, pending op
 		args = append(args, w.full.Revision, w.full.Digest)
 	}
 	err = pgx.BeginTxFunc(ctx, w.seat.master, pgx.TxOptions{IsoLevel: pgx.ReadCommitted}, func(tx pgx.Tx) error {
-		return tx.QueryRow(ctx, query, args...).Scan(&at)
+		if err := tx.QueryRow(ctx, query, args...).Scan(&at); err != nil {
+			return err
+		}
+		return shared.RecordOperationEffect(ctx, tx)
 	})
 	if err != nil {
 		// A competing attempt or a lost commit acknowledgement can leave the

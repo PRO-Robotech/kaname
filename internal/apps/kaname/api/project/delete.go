@@ -91,7 +91,7 @@ func (u *DeleteProjectUseCase) Execute(ctx context.Context, id domain.ProjectID)
 	actor := authzguard.PrincipalUserID(ctx)
 	accountID := string(proj.AccountID)
 	crudPrincipal := operations.PrincipalFromContext(ctx)
-	operations.Run(ctx, worker, op.ID, func(ctx context.Context) (*anypb.Any, error) {
+	shared.RunOperation(ctx, worker, op.ID, func(ctx context.Context) (*anypb.Any, error) {
 		ctx = operations.WithPrincipal(ctx, crudPrincipal)
 		return u.doDelete(ctx, id, actor, accountID, change)
 	})
@@ -152,7 +152,7 @@ func (u *DeleteProjectUseCase) doDelete(ctx context.Context, id domain.ProjectID
 	if err != nil {
 		return nil, err
 	}
-	if err := shared.DoWithWriteTxVoid(ctx, u.crudRepo(id),
+	if err := shared.DoWithOperationTxVoid(ctx, u.crudRepo(id),
 		func(ctx context.Context, w Writer) error {
 			// Снятие ВЫДАЧ идёт ПЕРЕД удалением строки: ведомость выпущенных
 			// кортежей читается, пока строки выдач ещё на месте. Отказ дренажа

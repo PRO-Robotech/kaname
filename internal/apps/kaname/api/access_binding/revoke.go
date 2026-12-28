@@ -147,7 +147,7 @@ func (u *RevokeAccessBindingUseCase) Execute(ctx context.Context, id domain.Acce
 		return nil, err
 	}
 	principal := operations.PrincipalFromContext(ctx)
-	operations.Run(ctx, u.opsRepo, op.ID, func(ctx context.Context) (*anypb.Any, error) {
+	shared.RunOperation(ctx, u.opsRepo, op.ID, func(ctx context.Context) (*anypb.Any, error) {
 		ctx = operations.WithPrincipal(ctx, principal)
 		return u.doRevoke(ctx, id, actor)
 	})
@@ -252,6 +252,9 @@ func (u *RevokeAccessBindingUseCase) doRevoke(ctx context.Context, id domain.Acc
 	// субъекта, симметрично аудиту создания.
 	if err := revokedAuditFor(ctx, w, subjects, revokeActor, binding); err != nil {
 		return nil, shared.MapRepoErr(err)
+	}
+	if err := shared.RecordOperationEffect(ctx, w); err != nil {
+		return nil, shared.MapRepoErrAt(ctx, err)
 	}
 	if err := w.Commit(ctx); err != nil {
 		return nil, shared.MapRepoErr(err)

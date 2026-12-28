@@ -5,21 +5,26 @@ package pg_test
 
 import (
 	"context"
+	"errors"
 	"testing"
 	"time"
 
 	"github.com/PRO-Robotech/corelib/operations"
+	userapp "github.com/PRO-Robotech/kaname/internal/apps/kaname/api/user"
 	"github.com/PRO-Robotech/kaname/internal/apps/kaname/operationresolver"
+	"github.com/PRO-Robotech/kaname/internal/apps/kaname/shared"
 	"github.com/PRO-Robotech/kaname/internal/callerorigin"
 	"github.com/PRO-Robotech/kaname/internal/domain"
 	kaname "github.com/PRO-Robotech/kaname/internal/repo/kaname"
 	kanamepg "github.com/PRO-Robotech/kaname/internal/repo/kaname/pg"
 	iamv1 "github.com/PRO-Robotech/kaname/pkg/api/kaname/cloud/iam/v1"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/stretchr/testify/require"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/proto"
+	"google.golang.org/protobuf/types/known/anypb"
 )
 
 func TestStagedResetSecondFactorCustody(t *testing.T) {
@@ -98,6 +103,37 @@ func TestStagedResetSecondFactorCustody(t *testing.T) {
 				op.ResourceID = f.target
 				checkSignedUserAdmission(t, r, login, op, writer.CreateOperation)
 			})
+			t.Run("operation admission pending", func(t *testing.T) {
+				login := signedUserTestLogin(t, r, actor)
+				fenced := operationRecoveryRepo(t, r.runtime)
+				reset := userapp.NewSignedResetSecondFactorUseCase(r.repo, fenced, func(context.Context) (kaname.SignedSecondFactorResetWriter, error) {
+					return writer, nil
+				})
+				handler := userapp.NewHandler(nil, nil, nil, nil, nil, nil, nil).WithResetSecondFactor(reset)
+				request := &iamv1.ResetSecondFactorRequest{UserId: f.target}
+				admissionCounts := signedUserAdmissionCounts(t, r, f.target)
+				before := resetEffectSnapshot(t, r, f.target, "")
+				t.Run("refused before execution", func(t *testing.T) {
+					setOperationRecoveryGate(t, r.ctx, r.admin, true)
+					defer setOperationRecoveryGate(t, r.ctx, r.admin, false)
+					refused, err := handler.ResetSecondFactor(login, request)
+					require.Nil(t, refused)
+					require.Equal(t, codes.Unavailable, status.Code(err), "%v", err)
+					require.Equal(t, shared.UnavailableMessage, status.Convert(err).Message())
+					require.Equal(t, admissionCounts, signedUserAdmissionCounts(t, r, f.target))
+					require.Equal(t, before, resetEffectSnapshot(t, r, f.target, ""))
+				})
+				admitted, err := handler.ResetSecondFactor(login, request)
+				require.NoError(t, err)
+				committed := awaitOperation(t, r.ctx, fenced, admitted.GetId())
+				require.Nil(t, committed.Error)
+				require.Equal(t, actor.ID, committed.Principal.ID)
+				var remainingFactors int
+				require.NoError(t, r.admin.QueryRow(r.ctx, `SELECT count(*) FROM ONLY kaname.user_login_methods
+					WHERE user_id=$1 AND kind IN ('totp','lookup_secret')`, f.target).Scan(&remainingFactors))
+				require.Zero(t, remainingFactors)
+				seedResetEffectFactor(t, r, f.target)
+			})
 			var completed operations.Operation
 			t.Run("exact-success-survives-reenrollment-and-audit-retention", func(t *testing.T) {
 				completed = create(t)
@@ -171,6 +207,38 @@ func TestStagedResetSecondFactorCustody(t *testing.T) {
 				require.Equal(t, before, resetEffectSnapshot(t, r, f.target, completed.ID))
 			})
 
+			t.Run("fenced-worker", func(t *testing.T) {
+				login := signedUserTestLogin(t, r, actor)
+				before := resetEffectSnapshot(t, r, f.target, completed.ID)
+				fenced, err := kanamepg.NewOperationRepo(r.runtime, shared.NewTerminalRefusalRepo(ops))
+				require.NoError(t, err)
+				workerRepo := observedOperationErrorRepo{OperationRepo: fenced, rejected: make(chan error, 1)}
+				expiring := userapp.NewSignedResetSecondFactorUseCase(r.repo, workerRepo, func(context.Context) (kaname.SignedSecondFactorResetWriter, error) {
+					return expiredSecondFactorWriter{SignedSecondFactorResetWriter: writer, db: r.admin}, nil
+				})
+				pending, err := expiring.Execute(login, domain.UserID(f.target))
+				require.NoError(t, err)
+				workerRepo.requireRejected(t)
+				require.Equal(t, before, resetEffectSnapshot(t, r, f.target, completed.ID))
+				state := readOperationExecution(t, r.ctx, r.admin, pending.ID)
+				require.NotNil(t, state.token)
+				var expired bool
+				require.NoError(t, r.admin.QueryRow(r.ctx, `SELECT execution_due_at < clock_timestamp()
+					FROM ONLY kaname.operations WHERE id=$1`, pending.ID).Scan(&expired))
+				require.True(t, expired)
+				require.False(t, state.done)
+				require.Nil(t, state.responseType)
+				recovered, err := fenced.RecoverOperation(r.ctx)
+				require.NoError(t, err)
+				require.Equal(t, kanamepg.OperationRecoveryInterrupted, recovered.Outcome)
+				wait, cancel := context.WithTimeout(r.ctx, 10*time.Second)
+				defer cancel()
+				require.NoError(t, operations.Wait(wait))
+
+				assertSignedResetWorker(t, r, login, f.target, writer)
+				seedResetEffectFactor(t, r, f.target)
+			})
+
 			t.Run("disabled-seat-keeps-pending-closed", func(t *testing.T) {
 				pending := create(t)
 				before := resetEffectSnapshot(t, r, f.target, pending.ID)
@@ -183,6 +251,49 @@ func TestStagedResetSecondFactorCustody(t *testing.T) {
 			})
 		})
 	}
+}
+
+type expiredSecondFactorWriter struct {
+	kaname.SignedSecondFactorResetWriter
+	db *pgxpool.Pool
+}
+
+func (w expiredSecondFactorWriter) ApplyOperation(ctx context.Context, op operations.Operation) (time.Time, *anypb.Any, error) {
+	tag, err := w.db.Exec(ctx, `UPDATE ONLY kaname.operations
+		SET execution_started_at=statement_timestamp()-interval '31 seconds',
+		    execution_due_at=statement_timestamp()-interval '1 second'
+		WHERE id=$1 AND execution_token IS NOT NULL`, op.ID)
+	if err != nil {
+		return time.Time{}, nil, err
+	}
+	if tag.RowsAffected() != 1 {
+		return time.Time{}, nil, errors.New("test reset was not claimed")
+	}
+	return w.SignedSecondFactorResetWriter.ApplyOperation(ctx, op)
+}
+
+func assertSignedResetWorker(t *testing.T, r protocolRig, login context.Context, target string, writer kaname.SignedSecondFactorResetWriter) {
+	t.Helper()
+	ops, err := kanamepg.NewOperationRepo(r.runtime, shared.NewTerminalRefusalRepo(operations.NewRepo(r.runtime, "kaname")))
+	require.NoError(t, err)
+	reset := userapp.NewSignedResetSecondFactorUseCase(r.repo, ops, func(context.Context) (kaname.SignedSecondFactorResetWriter, error) {
+		return writer, nil
+	})
+	pending, err := reset.Execute(login, domain.UserID(target))
+	require.NoError(t, err)
+	stored := awaitOperation(t, r.ctx, ops, pending.ID)
+	require.Nil(t, stored.Error)
+	var response iamv1.User
+	require.NoError(t, stored.Response.UnmarshalTo(&response))
+	require.Equal(t, target, response.GetId())
+	var exact bool
+	require.NoError(t, r.admin.QueryRow(r.ctx, `SELECT o.done AND o.execution_token IS NOT NULL
+		AND o.xmin=a.xmin AND o.xmin=c.xmin AND o.xmin=m.xmin
+		FROM ONLY kaname.operations o JOIN ONLY kaname.audit_outbox a ON a.id=o.second_factor_reset_audit_id
+		JOIN ONLY kaname.user_token_revocations c ON c.user_id=o.resource_id
+		JOIN ONLY kaname.minted_token_revocations m ON m.subject=o.resource_id
+		WHERE o.id=$1`, pending.ID).Scan(&exact))
+	require.True(t, exact)
 }
 
 func stagedResetPending(t *testing.T, ctx context.Context, target, account string) operations.Operation {

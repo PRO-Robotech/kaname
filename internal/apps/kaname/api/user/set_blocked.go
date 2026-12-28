@@ -213,7 +213,7 @@ func (u *setInviteStatusUseCase) Execute(ctx context.Context, id domain.UserID) 
 	}
 
 	actor := authzguard.PrincipalUserID(ctx)
-	operations.Run(ctx, u.opsRepo, op.ID, func(ctx context.Context) (*anypb.Any, error) {
+	shared.RunOperation(ctx, u.opsRepo, op.ID, func(ctx context.Context) (*anypb.Any, error) {
 		return u.doSetInviteStatus(ctx, id, actor, eventType)
 	})
 	return &op, nil
@@ -248,7 +248,7 @@ func (u *setInviteStatusUseCase) doSetInviteStatus(ctx context.Context, id domai
 	if u.target == domain.InviteStatusBlocked {
 		kind = kaname.IdentityBlock
 	}
-	updated, err := shared.DoWithWriteTx(ctx, u.identityWriter.repository(u.repo, kind, id),
+	updated, err := shared.DoWithOperationTx(ctx, u.identityWriter.repository(u.repo, kind, id),
 		func(ctx context.Context, w Writer) (domain.User, error) {
 			row, serr := w.UsersW().SetInviteStatus(ctx, id, u.target)
 			if serr != nil {

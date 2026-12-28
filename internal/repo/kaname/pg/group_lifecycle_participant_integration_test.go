@@ -192,7 +192,8 @@ func TestGroupLifecycleParticipantActualCRUDAndObjectEndpoints(t *testing.T) {
 	p := membershipParticipant(t, r)
 	engine, queue := groupLifecycleEngine(t, r, p)
 	observed := &observedGroupObject{engine, make(chan error, 1)}
-	ops := operations.NewRepo(r.runtime, "kaname")
+	ops, err := kanamepg.NewOperationRepo(r.runtime, shared.NewTerminalRefusalRepo(operations.NewRepo(r.runtime, "kaname")))
+	require.NoError(t, err)
 	create := groupapp.NewCreateGroupUseCase(r.repo, ops).WithLifecycleWriter(p).WithObjectReconciler(engine)
 	update := groupapp.NewUpdateGroupUseCase(r.repo, ops).WithLifecycleWriter(p).WithObjectReconciler(observed, slog.Default())
 	groupapp.NewHandler(nil, update, nil, nil, nil, nil, nil, nil).WithEnrolledGroupMetadata(enrolledGroupMetadata(t, r))
@@ -206,6 +207,7 @@ func TestGroupLifecycleParticipantActualCRUDAndObjectEndpoints(t *testing.T) {
 			op, err := create.Execute(ctx, domain.Group{AccountID: domain.AccountID(r.a), Name: domain.GroupName("lifecycle-" + phase), Labels: domain.Labels{"tier": "blue"}})
 			require.NoError(t, err)
 			require.Nil(t, awaitOperation(t, r.ctx, ops, op.ID).Error)
+			requireResourceOperationEffect(t, r, op.ID, true)
 			var gid string
 			require.NoError(t, r.runtime.QueryRow(r.ctx, `SELECT id FROM kaname.groups WHERE account_id=$1 AND name=$2`, r.a, "lifecycle-"+phase).Scan(&gid))
 			groupLifecycleAccess(t, r, gid, blueUID, true)
@@ -218,6 +220,7 @@ func TestGroupLifecycleParticipantActualCRUDAndObjectEndpoints(t *testing.T) {
 			op, err = update.Execute(declarerCtx(r.ctx, editorUID), groupapp.UpdateGroupInput{ID: domain.GroupID(gid), Labels: domain.Labels{"tier": "red"}, UpdateMask: []string{"labels"}})
 			require.NoError(t, err)
 			require.Nil(t, awaitOperation(t, r.ctx, ops, op.ID).Error)
+			requireResourceOperationEffect(t, r, op.ID, true)
 			select {
 			case err = <-observed.done:
 				require.NoError(t, err)
@@ -231,6 +234,7 @@ func TestGroupLifecycleParticipantActualCRUDAndObjectEndpoints(t *testing.T) {
 			op, err = remove.Execute(ctx, domain.GroupID(gid))
 			require.NoError(t, err)
 			require.Nil(t, awaitOperation(t, r.ctx, ops, op.ID).Error)
+			requireResourceOperationEffect(t, r, op.ID, true)
 			// Те же production queue endpoints, что вызывает worker.drain; периодический
 			// full-binding sweep здесь не маскируется под подключённого participant.
 			events, err := queue.ClaimReconcileEvents(r.ctx, 256)

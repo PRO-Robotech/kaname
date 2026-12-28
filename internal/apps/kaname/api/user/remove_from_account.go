@@ -117,7 +117,7 @@ func (uc *RemoveFromAccountUseCase) Execute(ctx context.Context, userID domain.U
 	}
 
 	actor := authzguard.PrincipalUserID(ctx)
-	operations.Run(ctx, uc.opsRepo, op.ID, func(ctx context.Context) (*anypb.Any, error) {
+	shared.RunOperation(ctx, uc.opsRepo, op.ID, func(ctx context.Context) (*anypb.Any, error) {
 		return uc.doRemove(ctx, userID, accountID, actor)
 	})
 	return &op, nil
@@ -138,7 +138,7 @@ func membershipScopeTuple(userID domain.UserID, accountID domain.AccountID) serv
 }
 
 func (uc *RemoveFromAccountUseCase) doRemove(ctx context.Context, userID domain.UserID, accountID domain.AccountID, actor string) (*anypb.Any, error) {
-	if err := shared.DoWithWriteTxVoid(ctx, uc.identityWriter.repository(uc.repo, kaname.IdentityRemoveFromAccount, userID),
+	if err := shared.DoWithOperationTxVoid(ctx, uc.identityWriter.repository(uc.repo, kaname.IdentityRemoveFromAccount, userID),
 		func(ctx context.Context, w Writer) error {
 			removed, derr := w.UsersW().RemoveMembership(ctx, userID, accountID)
 			if derr != nil {

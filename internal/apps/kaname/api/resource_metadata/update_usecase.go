@@ -67,6 +67,11 @@ func (u *updateUseCase) Execute(ctx context.Context, in UpdateInput) (*operation
 	if err = u.ops.Create(ctx, pending); err != nil {
 		return nil, shared.MapRepoErrAt(ctx, err)
 	}
+	ctx, stop, err := shared.StartOperation(ctx, u.ops, pending.ID)
+	if err != nil {
+		return nil, unconfirmedOperation(pending.ID)
+	}
+	defer stop()
 	// ID операции один для всех повторов RR → RC внутри writer.
 	op, err := u.writer.UpdateResourceMetadata(ctx, root, in.Labels, in.AccessLabels, in.UpdateMask, pending)
 	if err == nil {
@@ -76,8 +81,8 @@ func (u *updateUseCase) Execute(ctx context.Context, in UpdateInput) (*operation
 	if status.Code(cause) == codes.Internal && (errors.Is(err, kaname.ErrSourceUnconfirmed) || errors.Is(err, kaname.ErrSourceReadLimit) || errors.Is(err, kaname.ErrSemanticIdentityUnavailable) || errors.Is(err, kaname.ErrAuthorityClassificationChanged)) {
 		cause = status.Error(codes.Unavailable, shared.UnavailableMessage)
 	}
-	// MarkError применяет CAS WHERE NOT done. В частности, завершившийся
-	// COMMIT и победивший Cancel сохраняют записанный ими результат.
+	// MarkError проверяет ту же попытку на primary. После потерянного
+	// подтверждения COMMIT читаем сохранённый результат исходного допуска.
 	cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 	markErr := u.ops.MarkError(cleanup, pending.ID, status.Convert(cause).Proto())
 	cancel()

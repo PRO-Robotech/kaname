@@ -4,16 +4,61 @@
 package controller
 
 import (
+	"context"
 	"reflect"
 	"strings"
 	"testing"
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/types"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 )
+
+func TestWriterBindingUsesTheClusterRatherThanItsCurrentPrimary(t *testing.T) {
+	i := newDatabaseTestInstallation()
+	i.UID = "first-installation"
+	p, err := planDatabase(i, "", "", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if p.writerBinding(i) != "" {
+		t.Fatal("an unobserved Cluster cannot identify a writer")
+	}
+	p.ClusterUID = "first-cluster"
+	original := p.writerBinding(i)
+	i.Spec.RestartToken = "restart"
+	i.Annotations = map[string]string{"install.kaname.cloud/postgres-lineage": "ignored-for-cnpg"}
+	if len(original) != 64 || p.writerBinding(i) != original {
+		t.Fatal("ordinary rollout changed the identity of a managed writer")
+	}
+	p.ClusterUID = "new-cluster"
+	if p.writerBinding(i) == original {
+		t.Fatal("cluster name reuse preserved the identity of the previous database")
+	}
+	i.Spec.Postgres.Provider = "External"
+	p.ClusterUID = ""
+	original = p.writerBinding(i)
+	i.Annotations["install.kaname.cloud/postgres-lineage"] = "external-copy"
+	if len(original) != 64 || p.writerBinding(i) == original {
+		t.Fatal("explicit external restore reused the previous attachment")
+	}
+	original = p.writerBinding(i)
+	i.UID = "second-installation"
+	if p.writerBinding(i) == original {
+		t.Fatal("a new installation reused a previous writer binding")
+	}
+	i.UID = "first-installation"
+	p.Database = "another"
+	if p.writerBinding(i) == original {
+		t.Fatal("a different database reused an existing writer binding")
+	}
+}
 
 func TestPlanNewCloudNativePG(t *testing.T) {
 	i := newDatabaseTestInstallation()
+	i.UID = "installation-uid"
 	plan, err := planDatabase(i, "trust", "pg-server", "pg-replication")
 	if err != nil {
 		t.Fatal(err)
@@ -21,7 +66,7 @@ func TestPlanNewCloudNativePG(t *testing.T) {
 	if plan.ClusterName != "iam-pg" || plan.Host != "iam-pg-rw.kaname.svc" || plan.Port != 5432 || plan.Database != "kaname" {
 		t.Fatalf("unexpected database coordinates: %+v", plan)
 	}
-	cluster := plan.Cluster.(*unstructured.Unstructured)
+	cluster := plan.Cluster
 	if cluster.GroupVersionKind() != cnpgGroupVersion.WithKind("Cluster") || cluster.GetNamespace() != "kaname" {
 		t.Fatalf("unexpected cluster identity: %v %s", cluster.GroupVersionKind(), cluster.GetNamespace())
 	}
@@ -31,6 +76,7 @@ func TestPlanNewCloudNativePG(t *testing.T) {
 	assertCNPGField(t, cluster, defaultCNPGImage, "spec", "imageName")
 	assertCNPGField(t, cluster, "kaname", "spec", "bootstrap", "initdb", "database")
 	assertCNPGField(t, cluster, "kaname_owner", "spec", "bootstrap", "initdb", "owner")
+	assertCNPGField(t, cluster, nil, "spec", "bootstrap", "initdb", "postInitApplicationSQL")
 	assertCNPGField(t, cluster, map[string]any{
 		"serverCASecret": "trust", "serverTLSSecret": "pg-server",
 		"clientCASecret": "trust", "replicationTLSSecret": "pg-replication",
@@ -86,6 +132,71 @@ func TestPlanNewCloudNativePG(t *testing.T) {
 	}}, "spec", "schemas")
 }
 
+func TestManagedCNPGClusterKeepsRetainedBootstrap(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		bootstrap map[string]any
+	}{
+		{name: "absent"},
+		{name: "legacy initdb", bootstrap: map[string]any{
+			"initdb": map[string]any{"database": "kaname", "owner": "kaname_owner"},
+		}},
+		{name: "custom initdb", bootstrap: map[string]any{
+			"initdb": map[string]any{
+				"database": "kaname", "owner": "kaname_owner",
+				"postInitApplicationSQL": []any{"SELECT 'existing command'"},
+				"localeCollate":          "C",
+			},
+		}},
+		{name: "recovery", bootstrap: map[string]any{
+			"recovery": map[string]any{"source": "external-backup"},
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			i := newDatabaseTestInstallation()
+			i.UID = "installation-uid"
+			plan, err := planDatabase(i, "", "", "")
+			if err != nil {
+				t.Fatal(err)
+			}
+			spec := map[string]any{"instances": int64(2)}
+			if tc.bootstrap != nil {
+				spec["bootstrap"] = tc.bootstrap
+			}
+			current := newCNPGObject(i, "Cluster", plan.ClusterName, spec)
+			current.SetAnnotations(map[string]string{retainedByAnnotation: string(i.UID)})
+			current.SetResourceVersion("19")
+			c := databaseReconcileClient(t, current)
+			applied := false
+			tracked := interceptor.NewClient(c, interceptor.Funcs{
+				Patch: func(ctx context.Context, c client.WithWatch, o client.Object, patch client.Patch, opts ...client.PatchOption) error {
+					if patch.Type() == types.ApplyPatchType {
+						applied = true
+						cluster := o.(*unstructured.Unstructured)
+						var want any
+						if tc.bootstrap != nil {
+							want = tc.bootstrap
+						}
+						assertCNPGField(t, cluster, want, "spec", "bootstrap")
+						assertCNPGField(t, cluster, int64(1), "spec", "instances")
+						if cluster.GetResourceVersion() != current.GetResourceVersion() {
+							t.Fatal("managed Cluster apply must be based on the observed resource version")
+						}
+					}
+					return c.Patch(ctx, o, patch, opts...)
+				},
+			})
+			s := &installationRun{Reconciler: &Reconciler{Client: tracked, Reader: tracked}, i: i}
+			if err := s.ensureCNPGCluster(t.Context(), plan.Cluster); err != nil {
+				t.Fatal(err)
+			}
+			if !applied {
+				t.Fatal("managed Cluster update was not applied")
+			}
+		})
+	}
+}
+
 func TestManagedCapacityIsStableThroughScalingAndRollout(t *testing.T) {
 	i := newDatabaseTestInstallation()
 	pg := &i.Spec.Postgres.CloudNativePG.Cluster.PostgreSQL
@@ -93,7 +204,7 @@ func TestManagedCapacityIsStableThroughScalingAndRollout(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	assertCNPGField(t, plan.Cluster.(*unstructured.Unstructured), nil, "spec", "postgresql", "parameters")
+	assertCNPGField(t, plan.Cluster, nil, "spec", "postgresql", "parameters")
 	pg.MaxConnections = 128
 	pg.Synchronous = &CNPGSynchronousSpec{Method: "any", Number: 1}
 	i.Spec.Postgres.CloudNativePG.Cluster.Instances = 3
@@ -104,7 +215,7 @@ func TestManagedCapacityIsStableThroughScalingAndRollout(t *testing.T) {
 		if err != nil {
 			t.Fatalf("replicas=%d: %v", n, err)
 		}
-		cluster := plan.Cluster.(*unstructured.Unstructured)
+		cluster := plan.Cluster
 		assertCNPGField(t, cluster, "128", "spec", "postgresql", "parameters", "max_connections")
 		assertCNPGField(t, cluster, "any", "spec", "postgresql", "synchronous", "method")
 		if previous != nil && !reflect.DeepEqual(previous, cluster.Object["spec"]) {
@@ -138,7 +249,7 @@ func TestPlanHighlyAvailableCloudNativePG(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	cluster := plan.Cluster.(*unstructured.Unstructured)
+	cluster := plan.Cluster
 	assertCNPGField(t, cluster, int64(3), "spec", "instances")
 	assertCNPGField(t, cluster, "required", "spec", "affinity", "podAntiAffinityType")
 	assertCNPGField(t, cluster, "ssd", "spec", "storage", "storageClass")

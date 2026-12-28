@@ -120,7 +120,7 @@ func (uc *ResendInviteUseCase) Execute(ctx context.Context, userID domain.UserID
 		return nil, err
 	}
 
-	operations.Run(ctx, uc.opsRepo, op.ID, func(ctx context.Context) (*anypb.Any, error) {
+	shared.RunOperation(ctx, uc.opsRepo, op.ID, func(ctx context.Context) (*anypb.Any, error) {
 		return uc.doResend(ctx, row, accountID)
 	})
 	return &op, nil
@@ -169,7 +169,7 @@ func (uc *ResendInviteUseCase) resendableInvite(ctx context.Context, userID doma
 // doResend — асинхронная часть: намерение в очередь ОДНОЙ транзакцией, с
 // ограничением частоты у писателя.
 func (uc *ResendInviteUseCase) doResend(ctx context.Context, row domain.User, accountID domain.AccountID) (*anypb.Any, error) {
-	queued, err := shared.DoWithWriteTx(ctx, uc.repo,
+	queued, err := shared.DoWithOperationTx(ctx, uc.repo,
 		func(ctx context.Context, w Writer) (bool, error) {
 			return w.EmitInviteMail(ctx, outboxtypes.InviteMailIntent{
 				UserID:    string(row.ID),

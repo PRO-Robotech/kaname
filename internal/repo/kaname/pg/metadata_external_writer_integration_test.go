@@ -13,6 +13,7 @@ import (
 	"github.com/PRO-Robotech/corelib/operations"
 	"github.com/PRO-Robotech/corelib/operations/operationspb"
 	resourceapi "github.com/PRO-Robotech/kaname/internal/apps/kaname/api/resource_metadata"
+	"github.com/PRO-Robotech/kaname/internal/apps/kaname/shared"
 	"github.com/PRO-Robotech/kaname/internal/domain"
 	iamerr "github.com/PRO-Robotech/kaname/internal/errors"
 	kaname "github.com/PRO-Robotech/kaname/internal/repo/kaname"
@@ -126,17 +127,18 @@ func testExternalMetadataOwnerWriteCompletesAtomically(t *testing.T, mode string
 	require.NoError(t, err)
 	// Проверки используют текущую LOGIN-роль и настоящую таблицу операций.
 	principal := operations.Principal{Type: "user", ID: actorID}
-	ctx := grpcsrv.WithTrustedACR(grpcsrv.WithTrustedPrincipal(operations.WithPrincipal(r.ctx, principal), principal, true), "1", true)
-	ops := operations.NewRepo(r.runtime, "kaname")
+	ctx := signedUserTestLogin(t, r, principal)
+	ops, err := kanamepg.NewOperationRepo(r.runtime, shared.NewTerminalRefusalRepo(operations.NewRepo(r.runtime, "kaname")))
+	require.NoError(t, err)
 	adapter := w.factory.ExternalMetadataOperationForTest()
-	inspect := &metadataOperationProbe{writer: adapter, ops: ops, mode: "cancel"}
+	inspect := &metadataOperationProbe{writer: adapter, ops: ops.PublicReads().(operations.FullRepo), mode: "cancel"}
 	uc, err := resourceapi.NewUpdateUseCase(inspect, ops)
 	require.NoError(t, err)
 	input := resourceapi.UpdateInput{ResourceType: dotted, ResourceID: id, Labels: ordinary, AccessLabels: access, UpdateMask: []string{"labels", "access_labels"}}
 	for _, rejected := range []context.Context{
 		operations.WithPrincipal(r.ctx, principal),
-		grpcsrv.WithTrustedACR(ctx, "", true),
-		operations.WithPrincipal(ctx, operations.Principal{Type: "user", ID: actorID + "-other"}),
+		grpcsrv.WithTrustedPrincipal(operations.WithPrincipal(r.ctx, principal), principal, true),
+		grpcsrv.WithTrustedPrincipal(operations.WithPrincipal(r.ctx, operations.Principal{Type: "user", ID: actorID + "-other"}), principal, true),
 	} {
 		_, err = uc.Execute(rejected, input)
 		require.Equal(t, codes.PermissionDenied, status.Code(err))
@@ -182,6 +184,7 @@ func testExternalMetadataOwnerWriteCompletesAtomically(t *testing.T, mode string
 	require.NoError(t, err)
 	require.True(t, done.Done)
 	require.Equal(t, inspect.id, done.ID)
+	require.NotNil(t, readOperationExecution(t, r.ctx, r.admin, done.ID).token)
 	require.NotNil(t, inspect.direct)
 	require.True(t, proto.Equal(operationspb.ToProto(inspect.direct), operationspb.ToProto(done)))
 	require.Equal(t, 3, inspect.calls)
@@ -225,6 +228,33 @@ func testExternalMetadataOwnerWriteCompletesAtomically(t *testing.T, mode string
 	require.NoError(t, json.Unmarshal(final.Mirror[1][2], &stored))
 	require.Equal(t, actual.Labels, stored.Labels)
 	require.Equal(t, actual.AccessLabels, stored.AccessLabels)
+	t.Run("expired-attempt-rolls-back", func(t *testing.T) {
+		before := readState()
+		inspect.mode = ""
+		inspect.beforeWrite = func(ctx context.Context, id string) error {
+			tag, err := r.admin.Exec(ctx, `UPDATE ONLY kaname.operations
+				SET execution_started_at=statement_timestamp()-interval '31 seconds',
+				    execution_due_at=statement_timestamp()-interval '1 second'
+				WHERE id=$1 AND execution_token IS NOT NULL`, id)
+			if err == nil && tag.RowsAffected() != 1 {
+				return errors.New("test mirror operation was not claimed")
+			}
+			return err
+		}
+		defer func() { inspect.beforeWrite = nil }()
+		op, err := uc.Execute(ctx, resourceapi.UpdateInput{ResourceType: dotted, ResourceID: id,
+			Labels: domain.Labels{"owner": "expired-worker"}, UpdateMask: []string{"labels"}})
+		require.Equal(t, codes.Unavailable, status.Code(err), "%v", err)
+		require.Nil(t, op)
+		require.JSONEq(t, string(before), string(readState()))
+		state := readOperationExecution(t, r.ctx, r.admin, inspect.id)
+		require.NotNil(t, state.token)
+		require.False(t, state.done)
+		require.Nil(t, state.responseType)
+		recovered, err := ops.RecoverOperation(r.ctx)
+		require.NoError(t, err)
+		require.Equal(t, kanamepg.OperationRecoveryInterrupted, recovered.Outcome)
+	})
 	t.Run("ordinary-and-noop-after-protected", func(t *testing.T) {
 		exerciseOrdinaryMirrorOperation(t, r, w.factory, root, ctx, principal)
 	})
@@ -288,16 +318,22 @@ func testExternalMetadataOwnerWriteCompletesAtomically(t *testing.T, mode string
 }
 
 type metadataOperationProbe struct {
-	direct   *operations.Operation
-	writer   kaname.ResourceMetadataUpdateWriter
-	ops      operations.FullRepo
-	mode, id string
-	calls    int
+	direct      *operations.Operation
+	writer      kaname.ResourceMetadataUpdateWriter
+	ops         operations.FullRepo
+	mode, id    string
+	calls       int
+	beforeWrite func(context.Context, string) error
 }
 
 func (p *metadataOperationProbe) UpdateResourceMetadata(ctx context.Context, root domain.ResourceRef, labels, access domain.Labels, mask []string, pending operations.Operation) (*operations.Operation, error) {
 	p.calls++
 	p.id = pending.ID
+	if p.beforeWrite != nil {
+		if err := p.beforeWrite(ctx, p.id); err != nil {
+			return nil, err
+		}
+	}
 	if p.mode == "cancel" {
 		if _, err := p.ops.CancelOwned(ctx, p.id, operations.OwnerFromPrincipal(pending.Principal)); err != nil {
 			return nil, err

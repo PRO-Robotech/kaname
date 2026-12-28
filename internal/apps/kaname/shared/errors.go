@@ -78,6 +78,9 @@ func MapRepoErr(err error) error {
 	if err == nil {
 		return nil
 	}
+	if OperationCleanupFailed(err) {
+		return operationCleanupFailure{}
+	}
 	if st, ok := status.FromError(err); ok && st.Code() != codes.Unknown {
 		return err
 	}

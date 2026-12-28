@@ -160,7 +160,7 @@ func identityTuplesForRemoval(id domain.UserID, memberOf []domain.AccountID) []s
 }
 
 func (uc *DeleteUserUseCase) doDelete(ctx context.Context, id domain.UserID, actor, accountID string) (*anypb.Any, error) {
-	if err := shared.DoWithWriteTxVoid(ctx, uc.identityWriter.repository(uc.repo, kaname.IdentityDelete, id),
+	if err := shared.DoWithOperationTxVoid(ctx, uc.identityWriter.repository(uc.repo, kaname.IdentityDelete, id),
 		func(ctx context.Context, w Writer) error {
 			// ПЕРВЫЙ ОПЕРАТОР — замок строки человека и перечень его членств
 			// (Р6): новое членство ссылается на строку внешним ключом и потому

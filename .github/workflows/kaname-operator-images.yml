@@ -11,12 +11,14 @@ env:
   KANAME_OPERATOR_IMAGE: kaname-installation-operator:${{ github.sha }}
   # The CNPG mixed-version scenario uses this pinned previous revision on the
   # same schema. A change to the migration set requires a new compatible pin.
-  KANAME_PREVIOUS_PRODUCT_SHA: 3949d336fe759811b0528b7f809b4ef5a7cd0838
+  KANAME_PREVIOUS_PRODUCT_SHA: f40f0254c0371a6e24393161926ea29b2c8501ac
   # The legacy-upgrade scenario must begin before the delivery protocol.
   KANAME_LEGACY_PRODUCT_SHA: 11f85319450cc1cf8231a2a40008a89f33550221
   KANAME_ROLE_OUTPUT_PRODUCT_SHA: ee5a48e2b9587b1365a5b15260df8d1362811109
   # The last product before the invitation delivery transition (190 SQL files).
   KANAME_INVITATION_PRODUCT_SHA: 02ccd5962df76ed0f7eb0f361ff7cef507199eea
+  # Real API with 199 migrations, before operation admission became mandatory.
+  KANAME_OPERATION_PRODUCT_SHA: 42b23e35a86ea86b594431ea9619ac19914ece1f
 
 jobs:
   build:
@@ -37,6 +39,8 @@ jobs:
           python3 -m venv "$RUNNER_TEMP/own-workflow-tests"
           "$RUNNER_TEMP/own-workflow-tests/bin/python" -B -m pip install --quiet pytest==9.1.1 pyyaml==6.0.3
           "$RUNNER_TEMP/own-workflow-tests/bin/python" -B -m pytest -q -p no:cacheprovider \
+            tests/newman/scripts/operation_recovery_workflow_test.py
+          "$RUNNER_TEMP/own-workflow-tests/bin/python" -B -m pytest -q -p no:cacheprovider \
             tests/newman/scripts/own_collections_test.py tests/newman/scripts/binding_session_test.py
       - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e  # v7
         with:
@@ -50,6 +54,10 @@ jobs:
           bash operator/test/kind/product-environment-test.sh
           bash operator/test/kind/pg-mixed-test.sh
           bash operator/test/kind/pg-legacy-test.sh
+          bash operator/test/kind/own-identities-test.sh
+          bash operator/test/kind/pg-operation-owner-test.sh
+          bash operator/test/kind/pg-operation-restore-test.sh
+          bash operator/test/kind/pg-operation-ha-test.sh
           bash operator/test/kind/pg-invitation-test.sh
           bash operator/test/kind/invitation-image-test.sh
       - name: Build, stamp, and export images
@@ -98,6 +106,21 @@ jobs:
         with:
           name: kaname-legacy-product-${{ github.sha }}
           path: ${{ runner.temp }}/kaname-legacy-product/
+          compression-level: 0
+          retention-days: 1
+          if-no-files-found: error
+      - name: Check out the last product before operation execution
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
+        with:
+          ref: ${{ env.KANAME_OPERATION_PRODUCT_SHA }}
+          path: .kind-operation-product
+          persist-credentials: false
+      - name: Verify and build the operation predecessor
+        run: bash operator/test/kind/previous-image.sh build operation
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a  # v7
+        with:
+          name: kaname-operation-product-${{ github.sha }}
+          path: ${{ runner.temp }}/kaname-operation-product/
           compression-level: 0
           retention-days: 1
           if-no-files-found: error

@@ -9,26 +9,24 @@ package cluster
 //  1. Sync validations: subject_type (USER | SERVICE_ACCOUNT), per-type
 //     subject_id format, subject exists in kaname.{users,service_accounts}.
 //  2. Persist Operation (done=false) so the returned id is always queryable.
-//  3. Begin TX → Grant → if !created && !active → Reactivate →
-//     EmitWriteTx (FGA outbox) → commit. On failure → MarkError the op.
-//  4. Complete the Operation (done=true) with the FULL metadata (the grant id is
-//     knowable only now) and the declared response (ClusterAdminGrant), then
-//     return the same terminal envelope to the caller.
+//  3. Grant or reactivate, emit the outbox and audit, and commit the exact
+//     operation result with the mutation.
+//  4. Return the same terminal envelope to the caller. An uncertain commit
+//     requires primary confirmation of the operation result.
 //
 // Idempotency:
 //   - Grant returns (row, false, nil) if ON CONFLICT fires.
-//   - If the existing row IsActive → no further write, return it.
+//   - If the existing row IsActive → return it without changing the grant.
 //   - If the existing row !IsActive (revoked history) → Reactivate within
 //     the same TX (re-activates in-place, same id).
 //
-// Operation: persisted done=false BEFORE the mutation (mirroring the async
-// mutations) then flipped to done=true — the caller receives a terminal (done)
-// envelope, and the op row is durable even if the terminal write is retried.
+// Admission is durable before the mutation starts.
 
 import (
 	"context"
 	"fmt"
 	"log/slog"
+	"time"
 
 	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/types/known/anypb"
@@ -156,11 +154,8 @@ func (uc *GrantAdminUseCase) Execute(
 	// ALWAYS durably queryable. The previous order (mutate → persist op, persist
 	// failure non-fatal) left the committed grant with NO pollable Operation row →
 	// OperationService.Get(id) returned NotFound forever (CWE-662). The grant.ID
-	// is not yet known here, so the initial metadata carries only subject_id; the
-	// full metadata (with grant.ID) is written by the terminal transition below —
-	// which is why this use-case needs MarkDoneWithMetadata and not MarkDone
-	// (MarkDone's third parameter is the RESPONSE; it does not touch metadata, so
-	// with it the contract's cluster_admin_grant_id stayed empty forever).
+	// is not yet known here, so the initial metadata carries only subject_id.
+	// The transaction attaches grant.ID to the exact metadata before commit.
 	op, oerr := operations.NewFromContext(ctx,
 		domain.PrefixOperationIAM,
 		fmt.Sprintf("Grant cluster admin to %s %s", styp, subjectID),
@@ -173,9 +168,14 @@ func (uc *GrantAdminUseCase) Execute(
 		return nil, fmt.Errorf("persist operation: %w", err)
 	}
 
-	// Perform domain mutation synchronously.
-	grant, err := uc.doGrant(ctx, styp, sid, principal)
+	ctx, stop, err := shared.StartOperation(ctx, uc.opsRepo, op.ID)
 	if err != nil {
+		return nil, err
+	}
+	defer stop()
+
+	result, err := uc.doGrant(ctx, styp, sid, principal)
+	if err != nil && !result.confirmed(ctx) {
 		// Record the terminal failure on the already-persisted op so a poll sees a
 		// real error, not NotFound; still surface the gRPC error to the caller.
 		gerr := shared.MapRepoErr(err)
@@ -183,23 +183,13 @@ func (uc *GrantAdminUseCase) Execute(
 		return nil, gerr
 	}
 
-	// Complete the Operation: done=true, metadata replaced by the full one (the
-	// grant id exists only now), response = the declared ClusterAdminGrant.
-	meta, resp, merr := grantOperationPayload(subjectID, grant)
-	if merr != nil {
-		return nil, merr
-	}
-	if err := uc.opsRepo.MarkDoneWithMetadata(ctx, op.ID, meta, resp); err != nil {
-		// Non-fatal for the caller: the grant committed and the row exists, so a
-		// poll answers (done=false) and never NotFound. It is NOT self-healing —
-		// the IAM orphan-resolver has no arm for cluster-admin metadata and skips
-		// such rows — so this is logged loudly, never swallowed (CWE-390).
+	if err := uc.opsRepo.MarkDoneWithMetadata(ctx, op.ID, result.metadata, result.response); err != nil {
 		slog.ErrorContext(ctx, "cluster GrantAdmin: operation complete failed",
 			"operation_id", op.ID, "err", err.Error())
 	}
 	op.Done = true
-	op.Metadata = meta
-	op.Response = resp
+	op.Metadata = result.metadata
+	op.Response = result.response
 
 	return shared.OperationToProto(&op), nil
 }
@@ -290,31 +280,75 @@ func (uc *GrantAdminUseCase) doGrant(
 	subjectType domain.GrantSubjectType,
 	subject domain.SubjectID,
 	grantedBy string,
-) (domain.ClusterAdminGrant, error) {
-	if runner, ok := uc.txb.(AdminDecisionRunner); ok {
-		intent, err := adminMutationIntent(ctx, AdminActionGrant, subjectType, subject)
+) (adminOperationResult, error) {
+	return runAdminOperation(ctx, uc.txb, AdminActionGrant, subjectType, subject,
+		func(ctx context.Context, tx service.Tx) (domain.ClusterAdminGrant, error) {
+			return uc.grantInTx(ctx, tx, subjectType, subject, grantedBy)
+		}, grantOperationPayload)
+}
+
+type adminOperationResult struct {
+	metadata, response *anypb.Any
+}
+
+func (r adminOperationResult) confirmed(ctx context.Context) bool {
+	if r.metadata == nil || r.response == nil {
+		return false
+	}
+	// A request deadline may also interrupt the COMMIT acknowledgement.
+	check, cancel := context.WithTimeout(context.WithoutCancel(ctx), 3*time.Second)
+	defer cancel()
+	return shared.ConfirmOperationResult(check, r.metadata, r.response) == nil
+}
+
+func runAdminOperation(
+	ctx context.Context,
+	txb service.TxBeginner,
+	action AdminAction,
+	subjectType domain.GrantSubjectType,
+	subject domain.SubjectID,
+	apply func(context.Context, service.Tx) (domain.ClusterAdminGrant, error),
+	payload func(string, domain.ClusterAdminGrant) (*anypb.Any, *anypb.Any, error),
+) (adminOperationResult, error) {
+	var result adminOperationResult
+	body := func(ctx context.Context, tx service.Tx) (domain.ClusterAdminGrant, error) {
+		result = adminOperationResult{}
+		grant, err := apply(ctx, tx)
 		if err != nil {
 			return domain.ClusterAdminGrant{}, err
 		}
-		return runner.RunAdminDecision(ctx, intent, func(ctx context.Context, tx service.Tx) (domain.ClusterAdminGrant, error) {
-			return uc.grantInTx(ctx, tx, subjectType, subject, grantedBy)
-		})
+		meta, response, err := payload(string(subject), grant)
+		if err != nil {
+			return domain.ClusterAdminGrant{}, err
+		}
+		if err := shared.RecordOperationResult(ctx, tx, meta, response); err != nil {
+			return domain.ClusterAdminGrant{}, err
+		}
+		result = adminOperationResult{metadata: meta, response: response}
+		return grant, nil
 	}
-	tx, err := uc.txb.Begin(ctx)
+
+	if runner, ok := txb.(AdminDecisionRunner); ok {
+		intent, err := adminMutationIntent(ctx, action, subjectType, subject)
+		if err != nil {
+			return adminOperationResult{}, err
+		}
+		_, err = runner.RunAdminDecision(ctx, intent, body)
+		return result, err
+	}
+	tx, err := txb.Begin(ctx)
 	if err != nil {
-		return domain.ClusterAdminGrant{}, fmt.Errorf("begin tx: %w", err)
+		return adminOperationResult{}, fmt.Errorf("begin tx: %w", err)
 	}
 	defer func() { _ = tx.Rollback(ctx) }() // no-op after Commit
 
-	grant, err := uc.grantInTx(ctx, tx, subjectType, subject, grantedBy)
-	if err != nil {
-		return domain.ClusterAdminGrant{}, err
+	if _, err := body(ctx, tx); err != nil {
+		return adminOperationResult{}, err
 	}
-
 	if err := tx.Commit(ctx); err != nil {
-		return domain.ClusterAdminGrant{}, fmt.Errorf("commit: %w", err)
+		return result, fmt.Errorf("commit: %w", err)
 	}
-	return grant, nil
+	return result, nil
 }
 
 // grantInTx не завершает TX: configured runner повторяет всю попытку вместе с Commit.

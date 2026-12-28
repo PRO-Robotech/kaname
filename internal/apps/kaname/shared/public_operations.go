@@ -6,12 +6,14 @@ package shared
 import (
 	"context"
 
+	operationpb "github.com/PRO-Robotech/corelib/api/corelib/operation"
 	"github.com/PRO-Robotech/corelib/operations"
 	"github.com/PRO-Robotech/corelib/operations/operationspb"
 	iamerr "github.com/PRO-Robotech/kaname/internal/errors"
 	iamv1 "github.com/PRO-Robotech/kaname/pkg/api/kaname/cloud/iam/v1"
 	rpcstatus "google.golang.org/genproto/googleapis/rpc/status"
 	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/types/known/anypb"
 )
@@ -19,13 +21,48 @@ import (
 // PublicOperationHandler keeps Corelib's owner predicate inside Get and
 // Cancel. Only the public transport sees the projected records. Workers and
 // transaction confirmation still use the original repository.
-func PublicOperationHandler(repo operations.Repo) *operationspb.Handler {
+func PublicOperationHandler(repo operations.Repo) *PublicOperationServer {
 	owned, ok := operations.AsOwned(repo)
 	if !ok {
 		// Corelib refuses Get and Cancel without the scoped port.
-		return operationspb.NewHandler(repo)
+		return &PublicOperationServer{Handler: operationspb.NewHandler(repo)}
 	}
-	return operationspb.NewHandler(&publicOperationReads{Repo: repo, OwnedOperationRepo: owned})
+	reads := &publicOperationReads{Repo: repo, OwnedOperationRepo: owned}
+	return &PublicOperationServer{Handler: operationspb.NewHandler(reads), reads: reads}
+}
+
+// PublicOperationServer serves the public projection using Corelib's owner checks.
+type PublicOperationServer struct {
+	*operationspb.Handler
+	reads *publicOperationReads
+}
+
+var _ operationpb.OperationServiceServer = (*PublicOperationServer)(nil)
+
+// Corelib v1.17 maps all unexpected repository errors to Internal. Keep
+// owner resolution and the single scoped call in its handler. Observe the
+// typed transient result on this request only, without forwarding DB details.
+type publicCancelAttempt struct {
+	*publicOperationReads
+	unavailable bool
+}
+
+func (a *publicCancelAttempt) CancelOwned(ctx context.Context, id string, owner operations.Owner) (*operations.Operation, error) {
+	reply, err := a.publicOperationReads.CancelOwned(ctx, id, owner)
+	a.unavailable = status.Code(err) == codes.Unavailable
+	return reply, err
+}
+
+func (s *PublicOperationServer) Cancel(ctx context.Context, req *operationpb.CancelOperationRequest) (*operationpb.Operation, error) {
+	if s.reads == nil {
+		return s.Handler.Cancel(ctx, req)
+	}
+	attempt := &publicCancelAttempt{publicOperationReads: s.reads}
+	reply, err := operationspb.NewHandler(attempt).Cancel(ctx, req)
+	if attempt.unavailable && status.Code(err) == codes.Internal {
+		return nil, status.Error(codes.Unavailable, "operation cancellation unavailable")
+	}
+	return reply, err
 }
 
 type publicOperationReads struct {

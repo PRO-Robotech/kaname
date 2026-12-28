@@ -206,7 +206,7 @@ func (u *CreateRoleUseCase) Execute(ctx context.Context, r domain.Role) (*operat
 	// kaname#1034: worker отделяет request context; сохраняем именно typed
 	// principal, допущенный до принятия операции, для same-TX проверки ссылок.
 	principal := operations.PrincipalFromContext(ctx)
-	operations.Run(ctx, u.opsRepo, op.ID, func(ctx context.Context) (*anypb.Any, error) {
+	shared.RunOperation(ctx, u.opsRepo, op.ID, func(ctx context.Context) (*anypb.Any, error) {
 		ctx = attachOperation(ctx)
 		ctx = operations.WithPrincipal(ctx, principal)
 		return u.doCreate(ctx, r, actor)

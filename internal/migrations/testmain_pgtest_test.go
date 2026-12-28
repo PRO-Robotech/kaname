@@ -14,6 +14,7 @@ import (
 
 	"github.com/PRO-Robotech/corelib/pgtest"
 	"github.com/PRO-Robotech/kaname/internal/migrations"
+	"github.com/PRO-Robotech/kaname/internal/testsupport/iamtemplate"
 )
 
 // TestMain runs one Postgres per test binary. Tests that inspect the current
@@ -23,7 +24,7 @@ import (
 func TestMain(m *testing.M) {
 	os.Exit(pgtest.Run(m, pgtest.Config{
 		Name:    "iamdrop",
-		Migrate: migrateIAMTemplate,
+		Migrate: iamtemplate.WithOperationProtocol(migrateIAMTemplate),
 	}))
 }
 

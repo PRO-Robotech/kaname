@@ -82,7 +82,7 @@ func (u *SignedResetSecondFactorUseCase) Execute(ctx context.Context, id domain.
 	workerOps := &atomicUserOperationRepo{Repo: u.opsRepo, opID: op.ID}
 	// Run preserves context values when detaching from the RPC. Apply uses
 	// the same selected writer and publication pin after the request returns.
-	operations.Run(ctx, workerOps, op.ID, func(ctx context.Context) (*anypb.Any, error) {
+	shared.RunOperation(ctx, workerOps, op.ID, func(ctx context.Context) (*anypb.Any, error) {
 		committedAt, response, err := writer.ApplyOperation(ctx, op)
 		if err != nil {
 			return nil, mapSignedResetSecondFactorErr(ctx, id, err)

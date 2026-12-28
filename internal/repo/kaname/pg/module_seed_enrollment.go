@@ -9,6 +9,7 @@ import (
 	"fmt"
 
 	kaname "github.com/PRO-Robotech/kaname/internal/repo/kaname"
+	"github.com/PRO-Robotech/kaname/internal/repo/kaname/pg/initializationtx"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
@@ -44,7 +45,7 @@ func (r *Repository) EnrollModuleSeedExecutor(ctx context.Context, executor *Rep
 		if target.Full {
 			contract = 2
 		}
-		if err := pgx.BeginTxFunc(ctx, owner, pgx.TxOptions{IsoLevel: pgx.ReadCommitted}, func(tx pgx.Tx) error {
+		if err := initializationtx.BeginTxFunc(ctx, owner, pgx.TxOptions{IsoLevel: pgx.ReadCommitted}, func(tx pgx.Tx) error {
 			const enroll = `SELECT kaname.authority_module_seed_execute_enroll_v1(
 				$1::oid::regrole,$2::oid::regrole,$3::integer,$4::text,$5::text,$6::text,$7::bigint,$8::text)`
 			if _, err := tx.Exec(ctx, enroll, pair.runtime, pair.executor, contract,

@@ -8,6 +8,7 @@ import (
 	"errors"
 	"maps"
 
+	"github.com/PRO-Robotech/kaname/internal/apps/kaname/shared"
 	"github.com/PRO-Robotech/kaname/internal/domain"
 	iamerr "github.com/PRO-Robotech/kaname/internal/errors"
 	"github.com/PRO-Robotech/kaname/internal/grantpolicy"
@@ -74,7 +75,7 @@ func (w *enrolledGroupCreation) CreateGroup(ctx context.Context, g domain.Group,
 			return err
 		}
 		result = a.command.created
-		return nil
+		return shared.RecordOperationEffect(ctx, a.Tx)
 	})
 	if err != nil {
 		if errors.Is(err, iamerr.ErrAborted) {

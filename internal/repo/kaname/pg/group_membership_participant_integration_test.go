@@ -14,6 +14,7 @@ import (
 	"github.com/PRO-Robotech/corelib/operations"
 	accessbindingapp "github.com/PRO-Robotech/kaname/internal/apps/kaname/api/access_binding"
 	groupapp "github.com/PRO-Robotech/kaname/internal/apps/kaname/api/group"
+	"github.com/PRO-Robotech/kaname/internal/apps/kaname/shared"
 	"github.com/PRO-Robotech/kaname/internal/domain"
 	iamerr "github.com/PRO-Robotech/kaname/internal/errors"
 	"github.com/PRO-Robotech/kaname/internal/granteffect"
@@ -85,7 +86,8 @@ resources:
 	require.Error(t, err)
 	require.Nil(t, absent)
 	p := membershipParticipant(t, r)
-	ops := operations.NewRepo(r.runtime, "kaname")
+	ops, err := kanamepg.NewOperationRepo(r.runtime, shared.NewTerminalRefusalRepo(operations.NewRepo(r.runtime, "kaname")))
+	require.NoError(t, err)
 	add := groupapp.NewAddMemberUseCase(r.repo, ops).WithGrantAuthority(accessbindingapp.NewScopeGrantAuthority(r.repo, nil)).WithMembershipWriter(p)
 	remove := groupapp.NewRemoveMemberUseCase(r.repo, ops).WithMembershipWriter(p)
 	for _, phase := range []string{"prepared", "active"} {
@@ -101,6 +103,7 @@ resources:
 				op, err := add.Execute(ctx, groupapp.AddMemberInput{GroupID: g.ID, MemberType: member.typ, MemberID: domain.SubjectID(member.id)})
 				require.NoError(t, err)
 				require.Nil(t, awaitOperation(t, r.ctx, ops, op.ID).Error)
+				requireResourceOperationEffect(t, r, op.ID, true)
 				membershipCounts(t, r, string(g.ID), string(member.typ)+":"+member.id, 1)
 
 				if member.typ == domain.SubjectTypeUser {
@@ -113,6 +116,7 @@ resources:
 					require.NotEmpty(t, again.GetId())
 					require.NotEqual(t, op.ID, again.GetId())
 					done := awaitOperation(t, r.ctx, ops, again.GetId())
+					requireResourceOperationEffect(t, r, done.ID, true)
 					require.True(t, done.Done)
 					require.Nil(t, done.Error)
 					rd, err := r.repo.Reader(ctx)
@@ -132,6 +136,7 @@ resources:
 				op, err = remove.Execute(ctx, groupapp.RemoveMemberInput{GroupID: g.ID, MemberType: member.typ, MemberID: domain.SubjectID(member.id)})
 				require.NoError(t, err)
 				require.Nil(t, awaitOperation(t, r.ctx, ops, op.ID).Error)
+				requireResourceOperationEffect(t, r, op.ID, true)
 				membershipCounts(t, r, string(g.ID), string(member.typ)+":"+member.id, 0)
 			}
 		})

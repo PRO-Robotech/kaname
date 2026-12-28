@@ -3,7 +3,6 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 # shellcheck disable=SC2154 # product.sh and pg-lock.sh supply the isolated Kind context.
 
-# initialize-db waits on AUTH after running Goose, while it still holds INIT.
 # shellcheck source=operator/test/kind/pg-project-reader.sh
 source "$fixtures/pg-project-reader.sh"
 # shellcheck source=operator/test/kind/pg-signing-retirement.sh
@@ -11,7 +10,7 @@ source "$fixtures/pg-signing-retirement.sh"
 # shellcheck source=operator/test/kind/pg-mixed-account-create.sh
 source "$fixtures/pg-mixed-account-create.sh"
 
-readonly pg_mixed_authority_key=$((0x41555448))
+readonly pg_mixed_authority_key=$((0x41555448)) pg_mixed_migration_key=$((0x4d494752))
 
 pg_mixed_lock_start() {
   local holder=$1 key=$2 primary
@@ -28,7 +27,8 @@ pg_mixed_lock_start() {
 pg_mixed_lock_state() {
   local holder=$1 key=$2 granted=$3
   [[ $holder =~ ^kaname-ci-mixed-[0-9a-f]{12}-(init|auth|next)$ &&
-    ( $key == "$pg_lock_key" || $key == "$pg_mixed_authority_key" ) && $granted =~ ^(true|false)$ ]] || return 1
+    ( $key == "$pg_lock_key" || $key == "$pg_mixed_authority_key" || $key == "$pg_mixed_migration_key" ) &&
+    $granted =~ ^(true|false)$ ]] || return 1
   test "$(pg_admin "SELECT EXISTS (
       SELECT FROM pg_locks l JOIN pg_stat_activity a USING(pid)
       WHERE l.locktype='advisory' AND l.database=a.datid AND a.datname=current_database()
@@ -46,18 +46,54 @@ pg_mixed_lock_release() {
   [[ $released == t || -z $released ]]
 }
 
-pg_mixed_waiting_initializer() {
-  local uid=$1 granted=$2 pods locks
+pg_mixed_initializer_locks() {
+  pg_admin "SELECT coalesce(json_agg(json_build_object(
+      'pid', l.pid, 'client', host(a.client_addr), 'user', a.usename,
+      'key', CASE l.objid WHEN $pg_lock_key::oid THEN 'INIT'
+        WHEN $pg_mixed_authority_key::oid THEN 'AUTH' WHEN $pg_mixed_migration_key::oid THEN 'MIGR' END,
+      'mode', l.mode, 'granted', l.granted,
+      'advisory_wait', a.wait_event_type='Lock' AND a.wait_event='advisory') ORDER BY l.pid), '[]')
+    FROM pg_locks l JOIN pg_stat_activity a USING(pid)
+    WHERE l.locktype='advisory' AND l.database=a.datid AND a.datname=current_database()
+      AND l.classid=$pg_lock_namespace::oid AND l.objsubid=2
+      AND l.objid IN ($pg_lock_key::oid,$pg_mixed_authority_key::oid,$pg_mixed_migration_key::oid);"
+}
+
+pg_mixed_initializer_phase() {
+  local uid=$1 image=$2 phase=$3 managed=$4 first=${5:-null} pods locks
   pods=$(api_pods_for_current_revision "$uid") || return
-  locks=$(pg_lock_snapshot) || return
-  jq -e --argjson locks "$locks" --argjson granted "$granted" '
-    any(.items[];
-      .status.podIP as $ip |
-      any(.status.initContainerStatuses[]?; .name == "db-check" and
-        .state.terminated.exitCode == 0) and
-      any(.status.initContainerStatuses[]?; .name == "initialize-db" and .state.running != null) and
-      any($locks[]; .client == $ip and .user == "kaname_migrator" and
-        .mode == "ExclusiveLock" and .granted == $granted))' <<< "$pods" >/dev/null
+  locks=$(pg_mixed_initializer_locks) || return
+  jq -ce --arg image "$image" --arg phase "$phase" --argjson managed "$managed" \
+    --argjson locks "$locks" --argjson first "$first" '
+    def held($key; $mode): any(.[]; .key == $key and .mode == $mode and .granted == true);
+    def waiting($key): any(.[]; .key == $key and .mode == "ExclusiveLock" and
+      .granted == false and .advisory_wait == true);
+    [.items[] | select(.metadata.deletionTimestamp == null and (.metadata.uid | strings | length > 0) and
+        (.status.podIP | strings | length > 0) and
+        any(.spec.containers[]; .name == "kaname" and .image == $image) and
+        any(.status.initContainerStatuses[]?; .name == "db-check" and .state.terminated.exitCode == 0) and
+        any(.status.initContainerStatuses[]?; .name == "initialize-db" and .state.running != null)) |
+      . as $pod |
+      [$locks[] | select(.client == $pod.status.podIP and .user == "kaname_migrator" and
+        (.pid | numbers | . > 0))] as $pod_locks |
+      ($pod_locks | group_by(.pid)[]) |
+      select(if $phase == "first-init" then
+        waiting("INIT") and (if $managed then held("MIGR"; "ExclusiveLock") else true end)
+      elif $phase == "first-auth" then
+        if $managed then
+          held("MIGR"; "ExclusiveLock") and held("INIT"; "ShareLock") and waiting("AUTH")
+        else
+          held("INIT"; "ExclusiveLock") and ($pod_locks | waiting("AUTH"))
+        end
+      elif $phase == "second-init" then
+        if $managed then waiting("MIGR") and all(.[]; .key == "MIGR") else waiting("INIT") end
+      else false end) |
+      {uid:$pod.metadata.uid, client:$pod.status.podIP, pid:.[0].pid}] |
+    select(length == 1) | .[0] |
+    select(if $phase == "first-auth" then . == $first
+      elif $phase == "second-init" then
+        $first != null and .uid != $first.uid and .client != $first.client and .pid != $first.pid
+      else true end)' <<< "$pods"
 }
 
 pg_mixed_image_pods() {
@@ -191,6 +227,39 @@ pg_mixed_delivery_leased() {
      else length == 0 end)' >/dev/null
 }
 
+pg_mixed_active_delivery() {
+  local expected=${1:-} snapshot
+  # A compatible reinitialization reuses this active row. Retain xmin to
+  # detect rewrites between probes while this test keeps the same primary.
+  snapshot=$(pg_admin "SELECT jsonb_build_object('rowVersion', p.xmin::text, 'protocol', to_jsonb(p),
+      'samePrimary', (p.operation_instance,p.operation_timeline) =
+        (SELECT instance_id,primary_timeline FROM kaname.operation_execution_instance))
+    FROM ONLY kaname.delivery_protocol p WHERE p.singleton;" | jq -ceS '
+    select(.samePrimary == true and (.rowVersion | strings | test("^[0-9]+$"))) |
+    select(.protocol | .singleton == true and .leased == true and .pending == false and
+      .response_review_pending == false and .operation_seal == null and
+      (.operation_attachment | strings | test("^[0-9a-f]{64}$")) and
+      (.operation_epoch | strings | length > 0) and .operation_approved_epoch == .operation_epoch)') || return
+  if [[ -n $expected && $snapshot != "$expected" ]]; then
+    printf 'The active delivery and operation authorization changed during the image transition\n' >&2
+    return 1
+  fi
+  kn get kanameinstallation/kaname deploy/kaname-api -o json | jq -e '
+    .items | select(length == 2) |
+    any(.[]; .kind == "KanameInstallation" and .metadata.name == "kaname" and
+      (.metadata.annotations["install.kaname.cloud/previous-processes-isolated"] // "") == "" and
+      (.status | .deliveryHandoff == null and .deliveryActivation == null and
+        all(.deliveryGeneration, .deliveryDatabase, .deliveryReceipt, .previousProcessesChallenge;
+          (. // "") == ""))) and
+    any(.[]; .kind == "Deployment" and .metadata.name == "kaname-api" and (.spec.template |
+      (.metadata.annotations["install.kaname.cloud/delivery-base-revision"] // "") == "" and
+      all(.spec.volumes[]?; .name != "delivery-api") and
+      all((.spec.initContainers[], .spec.containers[]) | (.env // [])[];
+        (.name | IN("KANAME_DELIVERY_GENERATION", "KANAME_DELIVERY_DATABASE",
+                    "KANAME_DELIVERY_BINDING", "KANAME_DELIVERY_POD_NAME")) | not)))' >/dev/null || return
+  if [[ -z $expected ]]; then printf '%s\n' "$snapshot"; fi
+}
+
 pg_mixed_review_pair() {
   local previous=$1 current=$2
   [[ $previous =~ ^[a-f0-9-]+$ && $current =~ ^[a-f0-9-]+$ && $previous != "$current" ]] || return 1
@@ -209,9 +278,10 @@ pg_verify_mixed_version() (
   public_bundle > "$work/pki/ca.crt"
   local uid previous_sha previous_image previous_id current_id before run pending old_pod new_pod
   local signing_start=$SECONDS signing_active signing_previous signing_current signing_early
-  local delivery_generation='' first_current_revision recovery_before endpoint account_creates
+  local delivery_generation='' active_delivery='' first_current_revision recovery_before endpoint account_creates
   local previous_register current_register expected_readers selector_emails shared_schema certificate_catalog
-  local init_holder auth_holder next_holder artifact="${RUNNER_TEMP:?}/kaname-previous-product"
+  local init_holder auth_holder next_holder first_initializer next_key managed=false
+  local artifact="${RUNNER_TEMP:?}/kaname-previous-product"
   local -a pair mixed_lock_pids=()
   mapfile -t pair < "$artifact/pair.txt"
   [[ ${#pair[@]} == 3 && ${pair[0]} == "$revision" && ${pair[1]} =~ ^[a-f0-9]{40}$ && ${pair[1]} != "$revision" ]]
@@ -220,6 +290,12 @@ pg_verify_mixed_version() (
   uid=$(kn get kanameinstallation/kaname -o 'jsonpath={.metadata.uid}')
   current_id=$(kn get kanameinstallation/kaname -o 'jsonpath={.status.image}')
   shared_schema=$(pg_invitation_shared_schema)
+  next_key=$pg_lock_key
+  if [[ $shared_schema == "$pg_invitation_operation" ]]; then
+    managed=true
+    next_key=$pg_mixed_migration_key
+    active_delivery=$(pg_mixed_active_delivery)
+  fi
   before=$(pg_mixed_database_identity)
   if [[ -f $repo/internal/migrations/20261226215000_delivery_protocol.sql ]]; then
     test "$(pg_admin 'SELECT leased AND NOT pending FROM kaname.delivery_protocol WHERE singleton;')" = t
@@ -235,6 +311,7 @@ pg_verify_mixed_version() (
   [[ -n $previous_id && $previous_id != "$current_id" ]]
   pg_mixed_rollout "$uid" "$previous_image" "$previous_sha" "$previous_id"
   pg_wait 75 'the starting release to replace the current image' pg_mixed_image_retired "$uid" "$product_image"
+  if [[ $managed == true ]]; then pg_mixed_active_delivery "$active_delivery"; fi
   pg_verify_migrations
   test "$(pg_mixed_database_identity)" = "$before"
 
@@ -248,9 +325,10 @@ pg_verify_mixed_version() (
   endpoint=$(pg_mixed_ready_pod "$uid" "$previous_image" | jq -er '.items[0].metadata.name')
   pg_recovery_stage "$run" "pod/$endpoint" pg_admin
   recovery_before=$(pg_recovery_snapshot pg_admin)
-  if [[ -f $repo/internal/migrations/20261226215000_delivery_protocol.sql ]]; then
-    # Both images know the same schema. Stage the legacy handoff state in the
-    # disposable database to exercise the operator's retirement and approval.
+  if [[ $managed == false && -f $repo/internal/migrations/20261226215000_delivery_protocol.sql ]]; then
+    # Keep the pre-200 handoff on the disposable database. On 200 this scenario
+    # uses the already approved operation epoch. The real cutover from legacy
+    # delivery to a pending protocol is exercised by legacy-upgrade.
     delivery_generation=$(pg_admin "BEGIN;
       DO \$hold\$ BEGIN PERFORM pg_advisory_xact_lock($pg_lock_namespace, $pg_lock_key); END; \$hold\$;
       SET LOCAL ROLE kaname_migrator;
@@ -272,21 +350,29 @@ pg_verify_mixed_version() (
   pg_wait 25 'the two migration-stage controls' pg_mixed_lock_state "$init_holder" "$pg_lock_key" true
   pg_wait 25 'the post-migration authority control' pg_mixed_lock_state "$auth_holder" "$pg_mixed_authority_key" true
   kn patch kanameinstallation/kaname --type=json --patch '[{"op":"remove","path":"/spec/image"}]'
-  pg_wait 75 'db-check and the first current initializer waiting for INIT' pg_mixed_waiting_initializer "$uid" false
+  first_initializer=$(pg_wait 75 'db-check and the first current initializer waiting for INIT' \
+    pg_mixed_initializer_phase "$uid" "$product_image" first-init "$managed")
   pg_mixed_lock_release "$init_holder"
-  pg_wait 40 'the first current initializer holding INIT' pg_mixed_waiting_initializer "$uid" true
-  # Queue the next hold while the first pod still holds INIT and waits for
-  # AUTH. Once the first pod is available, the next pod waits in its real
-  # initialize-db. The rolling Deployment keeps a ready previous pod.
-  pg_mixed_lock_start "$next_holder" "$pg_lock_key"
-  pg_wait 25 'the second INIT hold queued after the first current pod' pg_mixed_lock_state "$next_holder" "$pg_lock_key" false
+  pg_wait 40 'the same initializer holding INIT and waiting for AUTH' \
+    pg_mixed_initializer_phase "$uid" "$product_image" first-auth "$managed" "$first_initializer" >/dev/null
+  if [[ $managed == true ]]; then pg_mixed_active_delivery "$active_delivery"; fi
+  # Queue on MIGR for managed initialization. Authority subprocesses still
+  # need shared INIT at COMMIT after AUTH is released. The legacy launcher
+  # holds INIT exclusively and its children do not take that lock.
+  pg_mixed_lock_start "$next_holder" "$next_key"
+  pg_wait 25 'the second fixture gate queued behind the first current initializer' \
+    pg_mixed_lock_state "$next_holder" "$next_key" false
   pg_mixed_lock_release "$auth_holder"
   pg_wait 85 'both image revisions ready in the same Deployment' pg_mixed_ready_pair "$uid" "$previous_image" "$product_image"
-  pg_wait 70 'the second current pod waiting after db-check' pg_mixed_waiting_initializer "$uid" false
+  pg_wait 70 'the second current pod waiting after db-check' \
+    pg_mixed_initializer_phase "$uid" "$product_image" second-init "$managed" "$first_initializer" >/dev/null
+  pg_mixed_lock_state "$next_holder" "$next_key" true
   old_pod=$(pg_mixed_ready_pod "$uid" "$previous_image")
   new_pod=$(pg_mixed_ready_pod "$uid" "$product_image")
+  test "$(jq -er '.items[0].metadata.uid' <<< "$new_pod")" = "$(jq -er '.uid' <<< "$first_initializer")"
   pg_mixed_assert_pods "$previous_image" 1 "$old_pod" "$previous_id" "$previous_sha"
   pg_mixed_assert_pods "$product_image" 1 "$new_pod" "$current_id" "$revision"
+  if [[ $managed == true ]]; then pg_mixed_active_delivery "$active_delivery"; fi
   assert_no_installation_jobs "$uid"
   previous_register=$(openssl rand -hex 6)
   current_register=$(openssl rand -hex 6)
@@ -319,17 +405,22 @@ pg_verify_mixed_version() (
   test "$(pg_recovery_snapshot pg_admin)" = "$recovery_before"
   pg_mixed_recovery "$pending"
   pg_mixed_ready_pair "$uid" "$previous_image" "$product_image"
-  if [[ -n $delivery_generation ]]; then
+  if [[ $managed == true ]]; then
+    pg_mixed_active_delivery "$active_delivery"
+  elif [[ -n $delivery_generation ]]; then
     pg_mixed_delivery_pending "$delivery_generation"
     first_current_revision=$(jq -er '.items[0].metadata.annotations["install.kaname.cloud/revision"]' <<< "$new_pod")
   fi
   stamp 'Both product revisions were ready and committed public API registrations while the pre-upgrade work recovered'
+  pg_mixed_lock_state "$next_holder" "$next_key" true
   pg_mixed_lock_release "$next_holder"
   pg_mixed_rollout "$uid" "$product_image" "$revision" "$current_id"
   pg_wait 75 'the previous API pods to shut down after upgrade' pg_mixed_image_retired "$uid" "$previous_image"
   pg_mixed_account_create_preserved "$account_creates"
   pg_mixed_single_revision_reader "$uid" "$product_image" "$revision" "$current_id" v4 "$previous_register" upgrade
-  if [[ -n $delivery_generation ]]; then
+  if [[ $managed == true ]]; then
+    pg_mixed_active_delivery "$active_delivery"
+  elif [[ -n $delivery_generation ]]; then
     pg_mixed_delivery_leased "$delivery_generation" true
     test "$(kn get deploy/kaname-api -o json | jq -er '.spec.template.metadata.annotations["install.kaname.cloud/revision"]')" != "$first_current_revision"
     stamp 'Delivery stayed pending during mixed readiness and activated in the approved initialization rollout after the previous Pods exited'
@@ -363,7 +454,11 @@ pg_verify_mixed_version() (
   pg_mixed_single_revision_reader "$uid" "$previous_image" "$previous_sha" "$previous_id" v3 "$current_register" rollback
   pg_verify_logins
   test "$(pg_mixed_database_identity)" = "$before"
-  if [[ -n $delivery_generation ]]; then pg_mixed_delivery_leased "$delivery_generation" false; fi
+  if [[ $managed == true ]]; then
+    pg_mixed_active_delivery "$active_delivery"
+  elif [[ -n $delivery_generation ]]; then
+    pg_mixed_delivery_leased "$delivery_generation" false
+  fi
   stamp 'The previous product served requests and recovered the current release work after an actual image rollback'
 
   kn patch kanameinstallation/kaname --type=json --patch '[{"op":"remove","path":"/spec/image"}]'
@@ -375,7 +470,12 @@ pg_verify_mixed_version() (
   pg_active_recovered pg_admin
   test "$(pg_admin 'SELECT verified FROM kind_aa_fixture_upgrade.recovered;')" = t
   test "$(pg_mixed_database_identity)" = "$before"
-  if [[ -n $delivery_generation ]]; then pg_mixed_delivery_leased "$delivery_generation" false; fi
+  if [[ $managed == true ]]; then
+    pg_mixed_active_delivery "$active_delivery"
+    stamp 'Delivery and operation authorization stayed active through the mixed rollout, image rollback and restoration'
+  elif [[ -n $delivery_generation ]]; then
+    pg_mixed_delivery_leased "$delivery_generation" false
+  fi
   pg_verify_migrations
   assert_no_installation_jobs "$uid"
   test "$(pg_invitation_certificate_catalog "$shared_schema" pg_admin)" = "$certificate_catalog"

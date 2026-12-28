@@ -196,7 +196,7 @@ func (u *UpdateGrantDelegationUseCase) Execute(ctx context.Context, in UpdateInp
 	if err := u.opsRepo.Create(ctx, op); err != nil {
 		return nil, err
 	}
-	operations.Run(ctx, u.opsRepo, op.ID, func(ctx context.Context) (*anypb.Any, error) {
+	shared.RunOperation(ctx, u.opsRepo, op.ID, func(ctx context.Context) (*anypb.Any, error) {
 		out, err := u.doUpdate(ctx, patch, plans)
 		if err != nil && u.logger != nil {
 			u.logger.ErrorContext(ctx, "grant delegation update operation failed", "op", op.ID, "grant_delegation", string(patch.id), "err", err)
@@ -265,7 +265,7 @@ func narrowing(id domain.GrantDelegationID, axis string) error {
 }
 
 func (u *UpdateGrantDelegationUseCase) doUpdate(ctx context.Context, patch updatePatch, plans *authzmodel.Plans) (*anypb.Any, error) {
-	out, err := doDelegationWriteTx(ctx, delegationWriteRepo{Repo: u.repo, factory: u.authorityWriter, configured: u.authorityConfigured, mutation: delegationUpdate, proposed: domain.GrantDelegation{ID: patch.id, RoleIDs: patch.roles}}, func(ctx context.Context, w Writer) (domain.GrantDelegation, error) {
+	return doDelegationWriteTx(ctx, delegationWriteRepo{Repo: u.repo, factory: u.authorityWriter, configured: u.authorityConfigured, mutation: delegationUpdate, proposed: domain.GrantDelegation{ID: patch.id, RoleIDs: patch.roles}}, func(ctx context.Context, w Writer) (domain.GrantDelegation, error) {
 		gw := w.AccessBindingsW().GrantDelegationsW()
 		current, err := gw.LockForRevoke(ctx, patch.id)
 		if err != nil {
@@ -309,10 +309,6 @@ func (u *UpdateGrantDelegationUseCase) doUpdate(ctx context.Context, patch updat
 		}
 		return updated, nil
 	})
-	if err != nil {
-		return nil, err
-	}
-	return marshalGD(out)
 }
 
 func delegationAxesAudit(d domain.GrantDelegation) map[string]any {

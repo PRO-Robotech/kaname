@@ -136,7 +136,7 @@ func (u *CreateGroupUseCase) Execute(ctx context.Context, g domain.Group) (*oper
 	principal := operations.PrincipalFromContext(ctx)
 	snapshot, hasSnapshot := authzsnapshot.FromContext(ctx)
 	g.ID = domain.GroupID(grpID)
-	operations.Run(ctx, u.opsRepo, op.ID, func(ctx context.Context) (*anypb.Any, error) {
+	shared.RunOperation(ctx, u.opsRepo, op.ID, func(ctx context.Context) (*anypb.Any, error) {
 		ctx = attachOperation(ctx)
 		ctx = operations.WithPrincipal(ctx, principal)
 		if hasSnapshot {
@@ -203,7 +203,7 @@ func (u *CreateGroupUseCase) doCreate(ctx context.Context, g domain.Group, actor
 			if rerr := w.EmitReconcileEvent(ctx, shared.ReconcileEventUpsert, "iam.group", string(inserted.ID)); rerr != nil {
 				return domain.Group{}, rerr
 			}
-			return inserted, nil
+			return inserted, shared.RecordOperationEffect(ctx, w)
 		})
 	if err != nil {
 		return nil, err

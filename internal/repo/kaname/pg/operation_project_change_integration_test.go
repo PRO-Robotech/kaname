@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/stretchr/testify/require"
+	rpcstatus "google.golang.org/genproto/googleapis/rpc/status"
 	"google.golang.org/protobuf/types/known/anypb"
 	"google.golang.org/protobuf/types/known/emptypb"
 
@@ -168,6 +169,94 @@ func TestOperationTarget_ProjectChangeRejectsReplacement(t *testing.T) {
 			require.True(t, intact)
 		})
 	}
+}
+
+func TestOperationTarget_ProjectChangeExpiredBeforeEffect(t *testing.T) {
+	if testing.Short() {
+		t.Skip("integration: PostgreSQL")
+	}
+	ctx, pool := catalogPool(t)
+	l := twoOperationLogins(t, pool)
+	caller := l.presented(t, l.first)
+	repo, err := pg.NewOperationRepo(pool, shared.NewTerminalRefusalRepo(operations.NewRepo(pool, "kaname")))
+	require.NoError(t, err)
+	workerRepo := observedOperationErrorRepo{OperationRepo: repo, rejected: make(chan error, 1)}
+	id := ids.NewID(domain.PrefixProject)
+	_, err = pool.Exec(ctx, `INSERT INTO kaname.projects(id,account_id,name,description)
+		VALUES($1,$2,'expired-update','original')`, id, string(l.a))
+	require.NoError(t, err)
+	barrier := &pausedProjectWriter{Repository: pg.New(pool, nil), entered: make(chan struct{}), resume: make(chan struct{})}
+	release := sync.OnceFunc(func() { close(barrier.resume) })
+	defer release()
+	description := domain.Description("expired writer must roll back")
+	op, err := project.NewUpdateProjectUseCase(barrier, workerRepo).Execute(caller,
+		project.UpdateProjectInput{ID: domain.ProjectID(id), Description: &description, UpdateMask: []string{"description"}})
+	require.NoError(t, err)
+	select {
+	case <-barrier.entered:
+	case <-time.After(5 * time.Second):
+		t.Fatal("worker never reached the writer")
+	}
+	tag, err := pool.Exec(ctx, `UPDATE ONLY kaname.operations
+		SET execution_started_at=statement_timestamp()-interval '31 seconds',
+		    execution_due_at=statement_timestamp()-interval '1 second'
+		WHERE id=$1 AND execution_token IS NOT NULL`, op.ID)
+	require.NoError(t, err)
+	require.EqualValues(t, 1, tag.RowsAffected())
+	release()
+	workerRepo.requireRejected(t)
+	var descriptionAfter string
+	var auditCount int
+	require.NoError(t, pool.QueryRow(ctx, `SELECT p.description,
+		(SELECT count(*) FROM kaname.audit_outbox a WHERE a.event_type='iam.project.updated' AND a.event_payload->>'resource_id'=p.id)
+		FROM kaname.projects p WHERE p.id=$1`, id).Scan(&descriptionAfter, &auditCount))
+	require.Equal(t, "original", descriptionAfter)
+	require.Zero(t, auditCount)
+	state := readOperationExecution(t, ctx, pool, op.ID)
+	require.False(t, state.done)
+	require.Nil(t, state.effect)
+	require.Nil(t, state.responseType)
+	result, err := repo.RecoverOperation(ctx)
+	require.NoError(t, err)
+	require.Equal(t, pg.OperationRecoveryInterrupted, result.Outcome)
+	wait, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	require.NoError(t, operations.Wait(wait))
+}
+
+// Report the terminal refusal after the mutation has returned and before
+// the dispatcher retries. Recovery can then resolve the expired operation.
+type observedOperationErrorRepo struct {
+	*pg.OperationRepo
+	rejected chan error
+}
+
+func (r observedOperationErrorRepo) NewOperationExecution(id string) shared.OperationExecution {
+	return observedOperationError{OperationExecution: r.OperationRepo.NewOperationExecution(id), rejected: r.rejected}
+}
+
+func (r observedOperationErrorRepo) requireRejected(t *testing.T) {
+	t.Helper()
+	select {
+	case err := <-r.rejected:
+		require.ErrorIs(t, err, kaname.ErrSourceUnconfirmed)
+	case <-time.After(5 * time.Second):
+		t.Fatal("expired worker did not reach terminal refusal")
+	}
+}
+
+type observedOperationError struct {
+	shared.OperationExecution
+	rejected chan<- error
+}
+
+func (e observedOperationError) MarkError(ctx context.Context, id string, failure *rpcstatus.Status) error {
+	err := e.OperationExecution.MarkError(ctx, id, failure)
+	select {
+	case e.rejected <- err:
+	default:
+	}
+	return err
 }
 
 func TestOperationTarget_ProjectChangeCommitAndCancellation(t *testing.T) {

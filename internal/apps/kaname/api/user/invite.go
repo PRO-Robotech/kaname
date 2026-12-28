@@ -197,7 +197,7 @@ func (uc *InviteUserUseCase) CreateMembership(ctx context.Context, in membership
 		return nil, err
 	}
 
-	operations.Run(ctx, uc.opsRepo, op.ID, func(ctx context.Context) (*anypb.Any, error) {
+	shared.RunOperation(ctx, uc.opsRepo, op.ID, func(ctx context.Context) (*anypb.Any, error) {
 		membership, err := uc.run(ctx, adm, in)
 		if err != nil {
 			return nil, err
@@ -698,7 +698,7 @@ func (uc *InviteUserUseCase) run(ctx context.Context, adm admission, in membersh
 			return e
 		})
 	} else {
-		res, err = shared.DoWithWriteTx(ctx, uc.repo, func(ctx context.Context, w Writer) (inviteTxResult, error) {
+		res, err = shared.DoWithOperationTx(ctx, uc.repo, func(ctx context.Context, w Writer) (inviteTxResult, error) {
 			return body(ctx, w, nil, func(ctx context.Context, candidate domain.User) (domain.User, bool, error) {
 				return w.UsersW().InsertPending(ctx, candidate, uc.inviteDeadline())
 			})

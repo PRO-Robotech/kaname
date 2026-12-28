@@ -9,6 +9,7 @@ import (
 	"fmt"
 
 	kaname "github.com/PRO-Robotech/kaname/internal/repo/kaname"
+	"github.com/PRO-Robotech/kaname/internal/repo/kaname/pg/initializationtx"
 	"github.com/jackc/pgx/v5"
 )
 
@@ -53,7 +54,7 @@ func (r *Repository) EnrollProjectCreateGen1(ctx context.Context, executor *Repo
 			AND kaname.authority_personal_bootstrap_ready_v1()`, target.RuntimeRole)
 	})
 	var pair credentialWriterPair
-	err = pgx.BeginTxFunc(ctx, owner, pgx.TxOptions{IsoLevel: pgx.ReadCommitted}, func(tx pgx.Tx) error {
+	err = initializationtx.BeginTxFunc(ctx, owner, pgx.TxOptions{IsoLevel: pgx.ReadCommitted}, func(tx pgx.Tx) error {
 		if _, err := tx.Exec(ctx, `SET LOCAL search_path = pg_catalog, pg_temp`); err != nil {
 			return err
 		}

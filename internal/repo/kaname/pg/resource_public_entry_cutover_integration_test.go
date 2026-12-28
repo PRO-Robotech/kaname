@@ -26,7 +26,7 @@ import (
 )
 
 // Настоящий production constructor и Run на отдельном ordinary LOGIN.
-// TestMain использует только pgtest.Goose(migrations.FS), без private SQL preload.
+// TestMain поднимает схему миграциями и активирует допуск операций в свежем шаблоне.
 func TestResourcePublicEntryCutoverActualCases(t *testing.T) {
 	r := writerProtocolRig(t)
 	scenes := [2]registrationscene.Scene{registrationscene.Seed(t, r.ctx, r.admin), registrationscene.Seed(t, r.ctx, r.admin)}

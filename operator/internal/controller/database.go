@@ -4,13 +4,13 @@
 package controller
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"strconv"
 
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime/schema"
-	"sigs.k8s.io/controller-runtime/pkg/client"
 )
 
 var cnpgGroupVersion = schema.GroupVersion{Group: "postgresql.cnpg.io", Version: "v1"}
@@ -37,10 +37,12 @@ func minimumManagedConnections(replicas int32) int64 {
 }
 
 type databasePlan struct {
-	Cluster        client.Object
+	Cluster        *unstructured.Unstructured
 	Roles          []*unstructured.Unstructured
 	DatabaseObject *unstructured.Unstructured
 	ClusterName    string
+	ClusterUID     string
+	CreationID     string
 	Host           string
 	Port           int32
 	Database       string
@@ -49,6 +51,29 @@ type databasePlan struct {
 	RoleWriter     CredentialSource
 	RuntimeRole    string
 	RoleWriterRole string
+}
+
+// The identity comes from outside PGDATA. A new primary of the same CNPG
+// Cluster must retain it. A new Cluster under the old name must not.
+func (p databasePlan) writerBinding(i *KanameInstallation) string {
+	if i.UID == "" || p.Host == "" || p.Port <= 0 || p.Database == "" {
+		return ""
+	}
+	var lineage string
+	switch i.Spec.Postgres.Provider {
+	case "CloudNativePG":
+		if p.ClusterUID == "" {
+			return ""
+		}
+		lineage = p.ClusterUID
+	case "External":
+		// The writer owner changes this reference on a restore behind
+		// an unchanged endpoint. Ordinary failover keeps it stable.
+		lineage = i.Annotations["install.kaname.cloud/postgres-lineage"]
+	default:
+		return ""
+	}
+	return fullHash("operation-writer/v1", i.UID, i.Spec.Postgres.Provider, p.Host, p.Port, p.Database, lineage)
 }
 
 func planDatabase(i *KanameInstallation, bundleSecret, serverSecret, replicationSecret string) (databasePlan, error) {
@@ -187,6 +212,31 @@ func newCNPGCluster(i *KanameInstallation, name, bundleSecret, serverSecret, rep
 		spec["certificates"] = certificates
 	}
 	return newCNPGObject(i, "Cluster", name, spec)
+}
+
+func (s *installationRun) ensureCNPGCluster(ctx context.Context, desired *unstructured.Unstructured) error {
+	return s.ensureWithCurrent(ctx, s.i, desired, true, ensureHooks{
+		create: func() error { return s.createCNPGCluster(ctx, desired) },
+		prepareApply: func(current *unstructured.Unstructured) error {
+			desired.SetUID(current.GetUID())
+			if evidence, exists := current.GetAnnotations()[cnpgCreationAnnotation]; exists {
+				annotations := desired.GetAnnotations()
+				annotations[cnpgCreationAnnotation] = evidence
+				desired.SetAnnotations(annotations)
+			}
+			// Bootstrap belongs to first creation. Preserve the live spec for a
+			// retained Cluster, including one created before any origin record.
+			bootstrap, exists, err := unstructured.NestedFieldNoCopy(current.Object, "spec", "bootstrap")
+			if err != nil {
+				return err
+			}
+			if !exists {
+				unstructured.RemoveNestedField(desired.Object, "spec", "bootstrap")
+				return nil
+			}
+			return unstructured.SetNestedField(desired.Object, bootstrap, "spec", "bootstrap")
+		},
+	})
 }
 
 func newCNPGRole(i *KanameInstallation, name, cluster, role, passwordSecret string) *unstructured.Unstructured {

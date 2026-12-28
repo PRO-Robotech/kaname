@@ -10,7 +10,7 @@ source "$fixtures/pg-response-review.sh"
 source "$fixtures/pg-signing-retirement.sh"
 
 pg_ha_cluster_ready() {
-  local cluster_uid=$1 workers=$2 old_primary=$3 current primary pods primary_uid replicas wal
+  local cluster_uid=$1 workers=$2 old_primary=$3 current primary pods primary_uid primary_ip replicas wal
   current=$(kn --request-timeout=10s get cluster.postgresql.cnpg.io/kaname-pg -o json) || return
   primary=$(jq -er --arg uid "$cluster_uid" --arg old "$old_primary" '
     select(.metadata.uid == $uid and .status.readyInstances == 3 and
@@ -30,10 +30,12 @@ pg_ha_cluster_ready() {
         (if .metadata.name == $primary then "primary" else "replica" end))
   ' <<< "$pods" >/dev/null || return
   primary_uid=$(jq -er --arg primary "$primary" '.items[] | select(.metadata.name == $primary) | .metadata.uid' <<< "$pods") || return
+  primary_ip=$(jq -er --arg primary "$primary" '.items[] | select(.metadata.name == $primary) | .status.podIP' <<< "$pods") || return
   kn --request-timeout=10s get endpointslices.discovery.k8s.io -l kubernetes.io/service-name=kaname-pg-rw -o json |
-    jq -e --arg primary "$primary" --arg uid "$primary_uid" '
-      [.items[].endpoints[]? | select(.conditions.ready == true) | .targetRef] |
-      length == 1 and .[0].kind == "Pod" and .[0].name == $primary and .[0].uid == $uid
+    jq -e --arg primary "$primary" --arg uid "$primary_uid" --arg ip "$primary_ip" '
+      [.items[].endpoints[]? | select(.conditions.ready == true)] | length == 1 and
+      .[0].conditions.terminating != true and .[0].addresses == [$ip] and
+      (.[0].targetRef | .kind == "Pod" and .name == $primary and .uid == $uid)
     ' >/dev/null || return
 
   replicas=$(jq -r --arg primary "$primary" '[.items[].metadata.name | select(. != $primary)] | sort[]' <<< "$pods") || return
@@ -233,6 +235,7 @@ pg_ha_cleanup() {
   for pid in "${load_pids[@]}"; do kill "$pid" 2>/dev/null || true; done
   cleanup_forwards
   for pid in "${load_pids[@]}"; do wait "$pid" 2>/dev/null || true; done
+  pg_live_cleanup || status=1
   if ((status != 0)); then pg_ha_diagnostics >&2; fi
   exit "$status"
 }
@@ -257,6 +260,14 @@ pg_verify_ha() (
   local -a forwards=() load_pids=() api_pods=()
   local response_hold_pid='' response_hold_app=''
   local signing_hold_pid='' signing_hold_app='' signing_command_pid=''
+  # shellcheck disable=SC2034 # Shared by pg_live_* through this subshell.
+  local -A live_replays=()
+  # shellcheck disable=SC2034 # Shared by pg_live_* through this subshell.
+  local live_follow_pid='' live_parse_pid='' live_owner='' live_members live_source live_epoch
+  # shellcheck disable=SC2034 # Shared by pg_live_* through this subshell.
+  local live_binding live_seal live_boundary live_since live_dir live_stopped
+  # shellcheck disable=SC2034 # Shared by pg_live_* through this subshell.
+  local live_sealed_receipt live_active_receipt live_active_boundary live_successor_members=''
   trap 'pg_ha_cleanup "$?"' EXIT
 
   local uid current cluster_uid workers pods api primary primary_uid volumes probe
@@ -311,6 +322,7 @@ pg_verify_ha() (
   [[ $response_xmins =~ ^[0-9]+,[0-9]+$ ]]
   pg_ha_review_lose_pod
   test "$(pg_response_triple_snapshot pg_ha_fixture_sql "$run" "$primary")" = "$response_before"
+  pg_live_start
   rm -f -- "$work/pg-ha-fault" "$work/pg-ha-recovered" "$work/pg-ha-deleting" "$work/pg-ha-sent-0" "$work/pg-ha-sent-1"
   mapfile -t api_pods < <(jq -er '.items[].metadata.name' <<< "$api")
   for index in 0 1; do
@@ -322,6 +334,7 @@ pg_verify_ha() (
   pg_wait 30 'abandoned work on the current PostgreSQL writer' pg_active_stage "$run" 360 "$primary"
   pending=$(pg_active_pending pg_ha_fixture_sql "$primary")
   stamp 'Verified concurrent product writes and three unacknowledged leases on the old primary'
+  pg_live_prepare
 
   test "$(kn --request-timeout=10s get cluster.postgresql.cnpg.io/kaname-pg -o 'jsonpath={.status.currentPrimary}')" = "$primary"
   test "$(kn --request-timeout=10s get "pod/$primary" -o 'jsonpath={.metadata.uid}')" = "$primary_uid"
@@ -342,16 +355,23 @@ pg_verify_ha() (
   pg_signing_start_held "$primary" "$signing_pod" "$signing_pod_uid" "$signing_active" "$signing_hold_app"
   signing_candidate=$(pg_signing_candidate pg_ha_fixture_sql "$signing_since" "$primary")
   signing_candidate_before=$(pg_signing_snapshot pg_ha_fixture_sql "$signing_candidate" "$primary")
+  pg_live_original
+  pg_live_replicated
+  pg_live_start_witness
   date +%s%N > "$work/pg-ha-fault.tmp"
   mv -- "$work/pg-ha-fault.tmp" "$work/pg-ha-fault"
   pg_wait 20 'registration requests through both API pods at failover' pg_ha_fault_requests_started
   pg_signing_held_rotation pg_ha_fixture_sql "$signing_hold_app" "$signing_pod_uid" "$primary"
+  # Direct deletion simulates loss of the primary Pod. Its PDB blocks voluntary eviction.
+  stamp "Deleting the current CNPG primary Pod $primary to trigger failover"
+  local deletion
+  deletion=$(jq -cn --arg uid "$primary_uid" '{apiVersion:"v1",kind:"DeleteOptions",gracePeriodSeconds:30,preconditions:{uid:$uid}}')
+  pg_live_same_process "$primary"
+  pg_live_witness_open
   deleting_at=$(date +%s%N)
   printf '%s\n' "$deleting_at" > "$work/pg-ha-deleting.tmp"
   mv -- "$work/pg-ha-deleting.tmp" "$work/pg-ha-deleting"
-  # Direct deletion simulates loss of the primary Pod. Its PDB blocks voluntary eviction.
-  stamp "Deleting the current CNPG primary Pod $primary to trigger failover"
-  kn --request-timeout=15s delete "pod/$primary" --grace-period=30 --wait=false
+  k --request-timeout=15s delete --raw "/api/v1/namespaces/kaname/pods/$primary" -f - <<< "$deletion" >/dev/null
   deadline=$((SECONDS + 270))
   new_primary=$(pg_wait 270 'a different PostgreSQL primary serving the read-write endpoint' pg_ha_promoted "$primary")
   promoted_at=$(date +%s%N)
@@ -367,14 +387,13 @@ pg_verify_ha() (
   ((remaining > 0))
   recovered=$(pg_wait "$remaining" 'the promoted writer with two streaming quorum replicas' pg_ha_cluster_ready "$cluster_uid" "$workers" "$primary")
   test "$(jq -er '.items[] | select(.metadata.labels["cnpg.io/instanceRole"] == "primary") | .metadata.name' <<< "$recovered")" = "$new_primary"
-  date +%s%N > "$work/pg-ha-recovered.tmp"
-  mv -- "$work/pg-ha-recovered.tmp" "$work/pg-ha-recovered"
   jq -e --arg old "$primary" --arg old_uid "$primary_uid" --arg new "$new_primary" --argjson before "$pods" '
     any(.items[]; .metadata.name == $old and .metadata.uid != $old_uid) and
     any(.items[]; .metadata.name == $new and
       (.metadata.uid as $new_uid | any($before.items[]; .metadata.uid == $new_uid)))
   ' <<< "$recovered" >/dev/null
   test "$(pg_ha_storage "$cluster_uid")" = "$volumes"
+  pg_live_resume
   if wait "$signing_command_pid"; then return 1; fi
   signing_command_pid=''
   wait "$signing_hold_pid" 2>/dev/null || true

@@ -177,7 +177,7 @@ func (u *CreateProjectUseCase) Execute(ctx context.Context, p domain.Project) (*
 	actor := authzguard.PrincipalUserID(ctx)
 	p.ID = domain.ProjectID(projID)
 	crudPrincipal := operations.PrincipalFromContext(ctx)
-	operations.Run(ctx, u.opsRepo, op.ID, func(ctx context.Context) (*anypb.Any, error) {
+	shared.RunOperation(ctx, u.opsRepo, op.ID, func(ctx context.Context) (*anypb.Any, error) {
 		ctx = attachOperation(ctx)
 		ctx = operations.WithPrincipal(ctx, crudPrincipal)
 		return u.doCreate(ctx, p, actor, command)
@@ -225,7 +225,7 @@ func (u *CreateProjectUseCase) doCreate(ctx context.Context, p domain.Project, a
 }
 
 func (u *CreateProjectUseCase) createWithWriter(ctx context.Context, p domain.Project, actor string) (domain.Project, error) {
-	return shared.DoWithWriteTx(ctx, u.crudRepo(p),
+	return shared.DoWithOperationTx(ctx, u.crudRepo(p),
 		func(ctx context.Context, w Writer) (domain.Project, error) {
 			inserted, ierr := w.ProjectsW().Insert(ctx, p)
 			if ierr != nil {

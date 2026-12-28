@@ -58,6 +58,7 @@ import (
 	corevalidate "github.com/PRO-Robotech/corelib/validate"
 	iamv1 "github.com/PRO-Robotech/kaname/pkg/api/kaname/cloud/iam/v1"
 
+	"github.com/PRO-Robotech/kaname/internal/apps/kaname/shared"
 	"github.com/PRO-Robotech/kaname/internal/domain"
 )
 
@@ -157,7 +158,7 @@ func (uc *RevokeUseCase) Execute(ctx context.Context, in RevokeInput) (*operatio
 	}
 	actor := string(in.Actor)
 	acting := actingOf(in)
-	operations.Run(ctx, uc.ops, op.ID, func(ctx context.Context) (*anypb.Any, error) {
+	shared.RunOperation(ctx, uc.ops, op.ID, func(ctx context.Context) (*anypb.Any, error) {
 		return uc.commit(ctx, in.UserID, keyID, user.AccountID, actor, acting)
 	})
 	return &op, nil
@@ -273,6 +274,9 @@ func (uc *RevokeUseCase) commit(ctx context.Context, userID domain.UserID, keyID
 	}
 	if err := emitKeyAudit(ctx, w, AuditAccessKeyRevoked, removed, account, actor); err != nil {
 		return nil, mapStoreErr(uc.deps, "access_keys.Revoke.audit", err)
+	}
+	if err := shared.RecordOperationEffect(ctx, w); err != nil {
+		return nil, mapStoreErr(uc.deps, "access_keys.Revoke.confirm", err)
 	}
 	if err := w.Commit(ctx); err != nil {
 		return nil, mapStoreErr(uc.deps, "access_keys.Revoke.commit", err)

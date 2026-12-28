@@ -46,10 +46,12 @@ import (
 	"github.com/PRO-Robotech/kaname/internal/revocationpolicy"
 )
 
-// Создаём операцию до изменения сессий. При зафиксированном эффекте
-// результат записывает OwnSessionsWriter. Отдельная отметка нужна при отказе.
+// ForceLogout creates its operation before changing any sessions or cutoffs.
+// Execution backends commit the typed result with the effect. Other injected
+// repositories use MetadataFinalizer to store the same result.
 type forceLogoutOperationRepo interface {
 	operations.Repo
+	operations.MetadataFinalizer
 }
 
 // eventSessionForceLogout — audit_outbox taxonomy value for ForceLogout.
@@ -120,10 +122,12 @@ const eventSessionForceLogout = "iam.session.force_logout"
 // не их сумма: транзакция, ждущая по очереди нескольких держателей, может ждать
 // кратно дольше `lockWait`.
 //
-// Реализуется `*repo/kaname/pg.HumanSessionRepo`. Снятие и отзыв семейств
-// используют общий механизм писателя сессий, с отбором по моменту входа.
+// Реализуется `*repo/kaname/pg.HumanSessionRepo` — ТОЙ ЖЕ транзакцией записи,
+// которой снимает свои записи полоса входа. Два писателя одной таблицы зовут один
+// оператор (`endSessionsOfSQL`).
 type OwnSessions interface {
-	// При неподтверждённом откате открытия возвращает ForceLogoutOpenRollbackError.
+	// ForceLogoutWriter reports an unconfirmed rollback during setup as a
+	// ForceLogoutOpenRollbackError.
 	ForceLogoutWriter(ctx context.Context, subject domain.UserID, lockWait time.Duration) (OwnSessionsWriter, error)
 }
 
@@ -141,17 +145,13 @@ func (e *ForceLogoutOpenRollbackError) Unwrap() error { return e.Cause }
 // снятие наших записей, отсечка, запись события. Вызывающий обязан Commit либо
 // Rollback.
 type OwnSessionsWriter interface {
-	// EndOtherSessions снимает незакрытые записи личности с моментом входа
-	// не позже at, кроме keep, и отзывает выданное в них. Пустой keep
-	// ничего не исключает из этого набора. Отвечает числом снятых.
+	// EndOtherSessions снимает живые записи личности, кроме keep, и отзывает
+	// выданное в них; пустой keep снимает ВСЕ. Отвечает числом снятых.
 	EndOtherSessions(ctx context.Context, userID domain.UserID, keep domain.HumanSessionID, at time.Time, reason string) (int, error)
 	// UpsertCutoff — обе записи отсечки субъекта одной дверью.
 	UpsertCutoff(ctx context.Context, u domain.UserTokenRevocation, revokedBy domain.UserID) error
 	// EmitAudit — запись события в очередь аудита той же транзакцией.
 	EmitAudit(ctx context.Context, ev outboxtypes.AuditEvent) error
-	// FinishForceLogout завершает только текущую незавершённую операцию
-	// той же транзакцией. Отмена до записи результата запрещает весь эффект.
-	FinishForceLogout(ctx context.Context, op operations.Operation) error
 	Commit(ctx context.Context) error
 	Rollback(ctx context.Context) error
 }
@@ -221,9 +221,8 @@ func (h *Handler) requireSystemAdmin(ctx context.Context) error {
 	return authzguard.RequireClusterAdmin(ctx, h.adminCheck)
 }
 
-// ForceLogout records a user-level revoke-all cutoff and ends the target's
-// own login sessions authenticated at or before it. The audit event carries
-// the teardown's outcome.
+// ForceLogout — end the target's own login sessions and record a user-level
+// revoke-all cutoff, with the audit event carrying the teardown's outcome.
 //
 // We set revoke_before = the shared clock's moment (kaname#589): a reader of
 // the cutoff refuses any token whose
@@ -306,7 +305,8 @@ func (h *Handler) ForceLogout(ctx context.Context, req *iamv1.ForceLogoutRequest
 	if err != nil {
 		return nil, fmt.Errorf("build force-logout operation: %w", err)
 	}
-	// Подготовить типизированный результат до первого изменения.
+	// Build the exact receipt before the transaction.
+	//
 	// revoked_count counts the revocation records this call committed — one
 	// user-level cutoff, which denies every live token of the subject. It is
 	// deliberately not 0: an inert 0-with-success is how the earlier
@@ -324,28 +324,60 @@ func (h *Handler) ForceLogout(ctx context.Context, req *iamv1.ForceLogoutRequest
 	if err := h.operations.Create(ctx, op); err != nil {
 		return nil, fmt.Errorf("persist operation: %w", err)
 	}
+
+	ctx, stop, err := shared.StartOperation(ctx, h.operations, op.ID)
+	if err != nil {
+		return nil, err
+	}
+	defer stop()
+
 	op.Done, op.Metadata, op.Response = true, meta, resp
 	if err := h.forceLogoutOwnSessions(ctx, op, marker, revokedBy); err != nil {
 		return nil, err
 	}
+
+	// The bound writer commits the receipt together with the effect.
+	// Repositories without an execution backend finalize separately.
+	if _, bound := shared.OperationExecutionFromContext(ctx); !bound {
+		markCtx, cancel := forceLogoutRecordContext(ctx)
+		defer cancel()
+		if err := h.operations.MarkDoneWithMetadata(markCtx, op.ID, meta, resp); err != nil {
+			return nil, h.unconfirmedForceLogoutTerminal(markCtx, op, err)
+		}
+	}
+
 	return shared.OperationToProto(&op), nil
 }
 
-// failForceLogout — терминальный отказ на уже сохранённой операции: опрос видит
-// настоящую ошибку, а не NotFound и не вечное done=false. Возвращает ту же
-// ошибку для ответа вызывающему; сбой самой отметки пишется в журнал громко.
-//
-// Отметка идёт на контексте, отвязанном от отмены запроса: отказ, вызванный
-// концом срока запроса, иначе не отмечался бы НИКОГДА — отметка на том же
-// истёкшем сроке не доходит до базы.
-func (h *Handler) failForceLogout(ctx context.Context, opID string, gerr error) error {
+// Record the terminal refusal even if the request deadline has passed.
+func (h *Handler) failForceLogout(ctx context.Context, op operations.Operation, cause error) error {
 	markCtx, cancel := forceLogoutRecordContext(ctx)
 	defer cancel()
-	if merr := h.operations.MarkError(markCtx, opID, status.Convert(gerr).Proto()); merr != nil {
-		slog.ErrorContext(ctx, "ForceLogout: operation error-mark failed",
-			"operation_id", opID, "err", merr.Error())
+	if err := h.operations.MarkError(markCtx, op.ID, status.Convert(cause).Proto()); err != nil {
+		return h.unconfirmedForceLogoutTerminal(markCtx, op, err)
 	}
-	return gerr
+	return cause
+}
+
+func (h *Handler) unconfirmedForceLogoutTerminal(ctx context.Context, op operations.Operation, markErr error) error {
+	if h.forceLogoutCancellationConfirmed(ctx, op, markErr) {
+		return status.Error(codes.FailedPrecondition, "force logout operation already completed")
+	}
+	slog.ErrorContext(ctx, "ForceLogout: terminal outcome could not be established",
+		"operation_id", op.ID, "err", markErr.Error())
+	return status.Error(codes.Unavailable, shared.UnavailableMessage)
+}
+
+func (h *Handler) forceLogoutCancellationConfirmed(ctx context.Context, op operations.Operation, markErr error) bool {
+	if _, bound := shared.OperationExecutionFromContext(ctx); bound {
+		return shared.ConfirmOperationCancellation(ctx, op) == nil
+	}
+	if !errors.Is(markErr, operations.ErrAlreadyDone) {
+		return false
+	}
+	row, err := h.operations.Get(ctx, op.ID)
+	return err == nil && sameForceLogoutOperation(row, op) && row.Done &&
+		row.Response == nil && row.Error.GetCode() == int32(codes.Canceled)
 }
 
 // Сроки принудительного выхода (kaname#340). Их два, и
@@ -399,7 +431,7 @@ const (
 	ownStepCutoff
 	// ownStepAudit — запись события; контекст попытки.
 	ownStepAudit
-	// Итог операции и COMMIT делят один срок.
+	// ownStepReceipt — запись исхода перед Commit, на его бюджете.
 	ownStepReceipt
 	// ownStepCommit — фиксация; СВОЙ контекст, отвязанный от попытки
 	// (`forceLogoutRecordContext`).
@@ -425,11 +457,9 @@ func (s ownForceLogoutStep) String() string {
 	return fmt.Sprintf("step(%d)", int(s))
 }
 
-// ownForceLogoutRefusal — отказ одной транзакции принудительного выхода: шаг,
-// причина и сама ошибка хранилища. На любом шаге, кроме фиксации, транзакция
-// откачена и не легло ничего; у отказа фиксации исход может быть НЕИЗВЕСТЕН —
-// при конце её срока или обрыве соединения транзакция могла зафиксироваться на
-// сервере, пока драйвер отвечал отказом.
+// ownForceLogoutRefusal хранит шаг отказа и результат попытки отката.
+// Ошибка COMMIT требует чтения подтверждения на primary: сервер мог
+// зафиксировать сделанное до разрыва соединения.
 type ownForceLogoutRefusal struct {
 	step ownForceLogoutStep
 	// contextEnded — к моменту отказа кончился контекст, на котором исполнялся
@@ -539,7 +569,7 @@ func forceLogoutAuditEvent(marker domain.UserTokenRevocation, revokedBy domain.U
 }
 
 // commitOwnForceLogout — ОДНА транзакция: [снятие наших записей] → отсечка →
-// событие → результат операции → фиксация. withTeardown=false кладёт частичный исход,
+// запись события → фиксация. withTeardown=false кладёт запись частичного исхода:
 // отсечку и событие «снятие не состоялось».
 //
 // Отвечает числом снятых и nil либо отказом с его шагом; число значимо только
@@ -571,7 +601,8 @@ func forceLogoutAuditEvent(marker domain.UserTokenRevocation, revokedBy domain.U
 // вышел сам» от «его вывел распорядитель» отличает причина в самой строке
 // (`ended_reason`).
 func (h *Handler) commitOwnForceLogout(ctx context.Context, marker domain.UserTokenRevocation,
-	revokedBy domain.UserID, withTeardown bool, op operations.Operation,
+	revokedBy domain.UserID, withTeardown bool,
+	record func(context.Context, OwnSessionsWriter) error,
 ) (_ int, refusal *ownForceLogoutRefusal) {
 	w, err := h.ownSessions.ForceLogoutWriter(ctx, marker.UserID, forceLogoutLockWait)
 	if err != nil {
@@ -611,7 +642,7 @@ func (h *Handler) commitOwnForceLogout(ctx context.Context, marker domain.UserTo
 	}
 	commitCtx, cancelCommit := forceLogoutRecordContext(ctx)
 	defer cancelCommit()
-	if err := w.FinishForceLogout(commitCtx, op); err != nil {
+	if err := record(commitCtx, w); err != nil {
 		return 0, refusalAt(ownStepReceipt, commitCtx, err)
 	}
 	if err := w.Commit(commitCtx); err != nil {
@@ -623,8 +654,8 @@ func (h *Handler) commitOwnForceLogout(ctx context.Context, marker domain.UserTo
 
 // forceLogoutOwnSessions — принудительный выход: снятие наших
 // записей сессии входа, отсечка и запись события с ИСХОДОМ снятия (kaname#340).
-// При успехе квитанция и эффект уже зафиксированы. Неизвестный исход
-// не разрешает повторное снятие или публикацию частичного результата.
+// nil означает состоявшийся выход. При отказе с неизвестным исходом
+// операция может остаться незавершённой до восстановления.
 //
 // # ПОРЯДОК: ЗАПИСЬ СОБЫТИЯ — ПОСЛЕ СНЯТИЯ, ВСЁ — ОДНОЙ ТРАНЗАКЦИЕЙ
 //
@@ -643,10 +674,8 @@ func (h *Handler) commitOwnForceLogout(ctx context.Context, marker domain.UserTo
 // числа нет). Распорядителю отвечается отказом, а не «выведен», и операция
 // отмечается ошибкой: он не должен считать выведенным того, чья сессия стоит.
 //
-// Записывать частичный исход можно только после подтверждённого отката.
-// Последняя запись каждой транзакции завершает принятую операцию. Если
-// отмена выиграла, все изменения этой попытки откатываются вместе. Если
-// потерян ответ COMMIT, сверяем квитанцию на пишущей БД по той же операции.
+// Частичная запись следует за подтверждённым откатом первой транзакции.
+// Каждая транзакция записывает исход вместе с отсечкой и аудитом.
 //
 // # ВТОРАЯ ТРАНЗАКЦИЯ НЕ ПРИНАДЛЕЖИТ СРОКУ ЗАПРОСА
 //
@@ -680,33 +709,34 @@ func (h *Handler) commitOwnForceLogout(ctx context.Context, marker domain.UserTo
 // ложится (её внешний ключ берёт его сам), и вторая транзакция упёрлась бы в
 // ту же строку.
 //
-// При отказе COMMIT проверяй и полный, и частичный результат по квитанции.
-// В обоих случаях ответ об успехе, отмене или частичном исходе допускается
-// только при подтверждении этого исхода.
+// При отказе COMMIT сверяем результат по той же попытке. Частичная запись
+// после отказа COMMIT первой транзакции запрещена.
+//
+// Во всех трёх случаях ответ вызывающему причины не несёт, и её вместе с шагом
+// называет журнал.
 func (h *Handler) forceLogoutOwnSessions(ctx context.Context, op operations.Operation,
 	marker domain.UserTokenRevocation, revokedBy domain.UserID,
 ) error {
 	opID := op.ID
-	ended, first := h.commitOwnForceLogout(ctx, marker, revokedBy, true, op)
+	ended, first := h.commitOwnForceLogout(ctx, marker, revokedBy, true, func(ctx context.Context, w OwnSessionsWriter) error {
+		return shared.RecordOperationResult(ctx, w, op.Metadata, op.Response)
+	})
 	if first != nil && first.step == ownStepCommit {
 		return h.resolveForceLogoutCommit(ctx, op, first)
-	}
-	if first != nil && first.rollbackErr != nil {
-		return unconfirmedForceLogoutRollback(ctx, opID, first)
 	}
 	if first == nil {
 		slog.InfoContext(ctx, "ForceLogout: own login sessions ended",
 			"operation_id", opID, "user_id", string(marker.UserID), "sessions_ended", ended)
 		return nil
 	}
-	if first.step == ownStepReceipt && errors.Is(first.err, operations.ErrAlreadyDone) {
-		return status.Error(codes.FailedPrecondition, "force logout operation already completed")
-	}
 	if !first.warrantsPartialOutcome() {
+		if first.rollbackErr != nil {
+			return unconfirmedForceLogoutRollback(ctx, opID, first)
+		}
 		slog.ErrorContext(ctx, "ForceLogout: own force-logout transaction refused; no partial outcome is recorded",
 			"operation_id", opID, "user_id", string(marker.UserID),
 			"step", first.step.String(), "context_ended", first.contextEnded, "err", first.err.Error())
-		return h.failForceLogout(ctx, opID, first.answer())
+		return h.failForceLogout(ctx, op, first.answer())
 	}
 
 	slog.ErrorContext(ctx, "ForceLogout: own login-session teardown did not land",
@@ -716,20 +746,23 @@ func (h *Handler) forceLogoutOwnSessions(ctx context.Context, op operations.Oper
 	defer cancel()
 	partialOutcome := status.New(codes.Unavailable, "could not end the login session")
 	op.Response, op.Error = nil, partialOutcome.Proto()
-	if _, partial := h.commitOwnForceLogout(recordCtx, marker, revokedBy, false, op); partial != nil {
+	_, partial := h.commitOwnForceLogout(recordCtx, marker, revokedBy, false, func(ctx context.Context, w OwnSessionsWriter) error {
+		return shared.RecordOperationFailure(ctx, w, op.Error)
+	})
+	if partial != nil {
 		if partial.step == ownStepCommit {
 			return h.resolveForceLogoutCommit(ctx, op, partial)
 		}
 		if partial.rollbackErr != nil {
 			return unconfirmedForceLogoutRollback(ctx, opID, partial)
 		}
-		if partial.step == ownStepReceipt && errors.Is(partial.err, operations.ErrAlreadyDone) {
-			return status.Error(codes.FailedPrecondition, "force logout operation already completed")
-		}
-		msg := "ForceLogout: partial outcome rolled back"
-		slog.ErrorContext(ctx, msg, "operation_id", opID, "user_id", string(marker.UserID),
+		slog.ErrorContext(ctx, "ForceLogout: partial outcome was not confirmed",
+			"operation_id", opID, "user_id", string(marker.UserID),
 			"step", partial.step.String(), "err", partial.err.Error())
-		return h.failForceLogout(ctx, opID, partial.answer())
+		return h.failForceLogout(ctx, op, partial.answer())
+	}
+	if _, bound := shared.OperationExecutionFromContext(ctx); !bound {
+		return h.failForceLogout(ctx, op, partialOutcome.Err())
 	}
 	return partialOutcome.Err()
 }
@@ -740,43 +773,36 @@ func unconfirmedForceLogoutRollback(ctx context.Context, opID string, refusal *o
 	return status.Error(codes.Unavailable, shared.UnavailableMessage)
 }
 
-// После обрыва на COMMIT сверяем исход по этой операции на primary.
-// Пока транзакция ещё владеет строкой, чтение может показать прежнюю версию.
-// Отметка отказа соревнуется с COMMIT на той же строке и требует NOT done.
-// Проигрыш требует ещё одного снимка. Эффект второй раз не выполняем.
+// After losing a COMMIT reply, a conditional terminal write can settle the
+// refusal only after the effect transaction has released the operation lock.
+// If the terminal write loses, confirm the original receipt again.
 func (h *Handler) resolveForceLogoutCommit(ctx context.Context, op operations.Operation, failure *ownForceLogoutRefusal) error {
 	check, cancel := forceLogoutRecordContext(ctx)
 	defer cancel()
-	outcome := func() (error, bool) {
-		row, err := h.operations.Get(check, op.ID)
-		if err != nil || !sameForceLogoutOperation(row, op) || !row.Done {
-			return nil, false
-		}
-		if row.Response == nil && row.Error.GetCode() == int32(codes.Canceled) {
-			return status.Error(codes.FailedPrecondition, "force logout operation already completed"), true
-		}
-		if !proto.Equal(row.Response, op.Response) || !proto.Equal(row.Error, op.Error) {
-			return nil, false
-		}
-		if op.Error != nil {
-			return status.FromProto(op.Error).Err(), true
-		}
-		return nil, true
-	}
-	if result, ok := outcome(); ok {
+	if result, ok := confirmForceLogoutCommit(check, op); ok {
 		return result
+	}
+	if failure.rollbackErr != nil {
+		return unconfirmedForceLogoutRollback(ctx, op.ID, failure)
 	}
 	slog.ErrorContext(ctx, "ForceLogout: commit not yet confirmed",
 		"operation_id", op.ID, "step", failure.step.String(), "err", failure.err.Error())
-	refusal := failure.answer()
-	if err := h.operations.MarkError(check, op.ID, status.Convert(refusal).Proto()); err == nil {
-		return refusal
+	cause := failure.answer()
+	err := h.operations.MarkError(check, op.ID, status.Convert(cause).Proto())
+	if err == nil {
+		return cause
 	}
-	if result, ok := outcome(); ok {
+	if result, ok := confirmForceLogoutCommit(check, op); ok {
 		return result
 	}
-	slog.ErrorContext(ctx, "ForceLogout: commit outcome could not be established", "operation_id", op.ID)
-	return status.Error(codes.Unavailable, shared.UnavailableMessage)
+	return h.unconfirmedForceLogoutTerminal(check, op, err)
+}
+
+func confirmForceLogoutCommit(ctx context.Context, op operations.Operation) (error, bool) {
+	if op.Error != nil {
+		return status.FromProto(op.Error).Err(), shared.ConfirmOperationFailure(ctx, op.Error) == nil
+	}
+	return nil, shared.ConfirmOperationResult(ctx, op.Metadata, op.Response) == nil
 }
 
 func sameForceLogoutOperation(row *operations.Operation, op operations.Operation) bool {

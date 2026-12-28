@@ -12,6 +12,7 @@ import (
 	"github.com/PRO-Robotech/corelib/operations"
 	"github.com/PRO-Robotech/kaname/internal/apps/kaname/api/access_binding/reconcile"
 	projectapp "github.com/PRO-Robotech/kaname/internal/apps/kaname/api/project"
+	"github.com/PRO-Robotech/kaname/internal/apps/kaname/shared"
 	"github.com/PRO-Robotech/kaname/internal/authzcascade"
 	"github.com/PRO-Robotech/kaname/internal/authzmodel"
 	"github.com/PRO-Robotech/kaname/internal/domain"
@@ -47,7 +48,12 @@ func TestProjectCreateGen1SignedPublicHeldGrant(t *testing.T) {
 	require.NoError(t, ownerRepo.PrepareAuthorityBundle(r.ctx, r.bundle))
 	seat, seatName, _ := roleActorFiniteLogin(t, r)
 	seatRepo := kanamepg.New(seat, nil)
-	ops := operations.NewRepo(r.runtime, "kaname")
+	ops, err := kanamepg.NewOperationRepo(r.runtime, shared.NewTerminalRefusalRepo(operations.NewRepo(r.runtime, "kaname")))
+	require.NoError(t, err)
+	callers := map[string]context.Context{
+		owner:  globalOperationLogin(t, r.ctx, r.admin, r.runtime, owner, "gp01"),
+		editor: globalOperationLogin(t, r.ctx, r.admin, r.runtime, editor, "gp02"),
+	}
 	plans, err := authzmodel.New(r.bundle.ModelSource())
 	require.NoError(t, err)
 	w := sevenCRUDPublicWorld{r: r, ctx: r.ctx, ops: ops, actor: owner,
@@ -60,7 +66,7 @@ func TestProjectCreateGen1SignedPublicHeldGrant(t *testing.T) {
 		handler := projectapp.NewHandler(projectapp.NewCreateProjectUseCase(r.repo, ops).
 			WithProjectCreateCommand(writer), nil, nil, nil, nil)
 		req := &iamv1.CreateProjectRequest{AccountId: r.a, Name: name, Labels: map[string]string{"team": "blue"}}
-		op, err := handler.Create(declarerCtx(r.ctx, actor), req)
+		op, err := handler.Create(callers[actor], req)
 		require.NoError(t, err)
 		require.NotNil(t, op)
 		done := awaitOperation(t, r.ctx, ops, op.GetId())
@@ -71,6 +77,10 @@ func TestProjectCreateGen1SignedPublicHeldGrant(t *testing.T) {
 		if code == codes.OK {
 			require.Nil(t, done.Error)
 			require.NotNil(t, done.Response)
+			state := readOperationExecution(t, r.ctx, r.admin, done.ID)
+			require.NotNil(t, state.token)
+			require.NotNil(t, state.effect)
+			require.Equal(t, "applied", *state.effect)
 		} else {
 			require.NotNil(t, done.Error)
 			require.Equal(t, code, status.FromProto(done.Error).Code(), done.Error.Message)

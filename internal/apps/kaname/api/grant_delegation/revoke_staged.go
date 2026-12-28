@@ -6,8 +6,8 @@ package grant_delegation
 import (
 	"context"
 	"reflect"
-	"time"
 
+	"github.com/PRO-Robotech/kaname/internal/apps/kaname/shared"
 	"github.com/PRO-Robotech/kaname/internal/authzguard"
 	"github.com/PRO-Robotech/kaname/internal/domain"
 	kaname "github.com/PRO-Robotech/kaname/internal/repo/kaname"
@@ -24,15 +24,16 @@ func (u *RevokeGrantDelegationUseCase) WithRevokeAuthorityWriter(f kaname.GrantD
 	return u
 }
 
-func (u *RevokeGrantDelegationUseCase) stagedRevokeOnce(ctx context.Context, id domain.GrantDelegationID, by domain.GrantDelegationActor, actor string) (domain.GrantDelegation, error) {
+func (u *RevokeGrantDelegationUseCase) stagedRevokeOnce(ctx context.Context, id domain.GrantDelegationID, by domain.GrantDelegationActor, actor string) (_ domain.GrantDelegation, resultErr error) {
 	w, err := u.openStagedRevoke(ctx, id)
 	if err != nil {
 		return domain.GrantDelegation{}, err
 	}
+	committed := false
 	defer func() {
-		cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
-		defer cancel()
-		_ = w.Rollback(cleanup)
+		if !committed {
+			resultErr = shared.RollbackOperationAttempt(ctx, w, resultErr)
+		}
 	}()
 	d, err := applyStagedRevoke(ctx, w, id, by, actor)
 	if err != nil {
@@ -41,6 +42,7 @@ func (u *RevokeGrantDelegationUseCase) stagedRevokeOnce(ctx context.Context, id 
 	if err = w.Commit(ctx); err != nil {
 		return domain.GrantDelegation{}, err
 	}
+	committed = true
 	return d, nil
 }
 
@@ -91,5 +93,5 @@ func applyStagedRevoke(ctx context.Context, w kaname.GrantDelegationRevokeWriter
 	if err = emitDelegationRevoked(ctx, w, d, actor, count); err != nil {
 		return domain.GrantDelegation{}, err
 	}
-	return d, nil
+	return d, shared.RecordOperationEffect(ctx, w)
 }

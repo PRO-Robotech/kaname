@@ -18,6 +18,7 @@ import (
 	"github.com/PRO-Robotech/kaname/internal/apps/kaname/modulecatalog"
 	"github.com/PRO-Robotech/kaname/internal/apps/kaname/moduleroles"
 	"github.com/PRO-Robotech/kaname/internal/apps/kaname/seed"
+	"github.com/PRO-Robotech/kaname/internal/apps/kaname/shared"
 	"github.com/PRO-Robotech/kaname/internal/authzcascade"
 	"github.com/PRO-Robotech/kaname/internal/authzmodel"
 	"github.com/PRO-Robotech/kaname/internal/catalog"
@@ -34,6 +35,7 @@ import (
 	"github.com/PRO-Robotech/kaname/internal/testsupport/bindingset"
 	"github.com/PRO-Robotech/kaname/internal/testsupport/catalogfixture"
 	"github.com/PRO-Robotech/kaname/internal/testsupport/publicreadfixture"
+	iamv1 "github.com/PRO-Robotech/kaname/pkg/api/kaname/cloud/iam/v1"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/stretchr/testify/require"
@@ -456,10 +458,56 @@ func TestGrantDelegationNativeUpdateLateExpiryAfterRowWait(t *testing.T) {
 	}
 }
 
+func TestGrantDelegationOperationsCommitEffects(t *testing.T) {
+	w := delegationUCFixture(t)
+	ops, err := kanamepg.NewOperationRepo(w.r.runtime, shared.NewTerminalRefusalRepo(operations.NewRepo(w.r.runtime, "kaname")))
+	require.NoError(t, err)
+	ctx := declarerCtx(w.r.ctx, w.owner)
+
+	create := gdapp.NewCreateGrantDelegationUseCase(w.r.repo, ops, w.source).
+		WithRelationStore(w.door, nil).WithAuthorityWriter(w.participant)
+	created, err := create.Execute(ctx, w.input)
+	require.NoError(t, err)
+	done := awaitOperation(t, w.r.ctx, ops, created.ID)
+	require.Nil(t, done.Error)
+	requireResourceOperationEffect(t, w.r, done.ID, true)
+	var delegation iamv1.GrantDelegation
+	require.NoError(t, done.Response.UnmarshalTo(&delegation))
+
+	update := gdapp.NewUpdateGrantDelegationUseCase(w.r.repo, ops, w.source).
+		WithRelationStore(w.door, nil).WithAuthorityWriter(w.participant)
+	input := gdapp.UpdateInput{
+		GrantDelegationID: delegation.GetId(), SubjectTypes: []string{"SUBJECT_TYPE_SERVICE_ACCOUNT", "SUBJECT_TYPE_USER"},
+		UpdateMask: []string{"subject_types"},
+	}
+	baseline := delegationAuditCount(t, w.r, delegation.GetId())
+	for range 2 {
+		updated, err := update.Execute(ctx, input)
+		require.NoError(t, err)
+		done := awaitOperation(t, w.r.ctx, ops, updated.ID)
+		require.Nil(t, done.Error)
+		requireResourceOperationEffect(t, w.r, done.ID, true)
+		require.Equal(t, baseline+1, delegationAuditCount(t, w.r, delegation.GetId()))
+	}
+	revoke := gdapp.NewRevokeGrantDelegationUseCase(w.r.repo, ops).WithRelationStore(w.door, nil).
+		WithRevokeAuthorityWriter(delegationRevokeParticipant(t, w))
+	revoked, err := revoke.Execute(ctx, domain.GrantDelegationID(delegation.GetId()))
+	require.NoError(t, err)
+	done = awaitOperation(t, w.r.ctx, ops, revoked.ID)
+	require.Nil(t, done.Error)
+	requireResourceOperationEffect(t, w.r, done.ID, true)
+	var state string
+	require.NoError(t, w.r.admin.QueryRow(w.r.ctx, `SELECT status FROM ONLY kaname.grant_delegations WHERE id=$1`, delegation.GetId()).Scan(&state))
+	require.Equal(t, "REVOKED", state)
+}
+
 func TestGrantDelegationExecuteInstallationParticipantHistory(t *testing.T) {
 	for _, strict := range []bool{false, true} {
 		t.Run(map[bool]string{false: "prepared", true: "strict"}[strict], func(t *testing.T) {
 			w := delegationUCFixture(t)
+			ops, err := kanamepg.NewOperationRepo(w.r.runtime, shared.NewTerminalRefusalRepo(operations.NewRepo(w.r.runtime, "kaname")))
+			require.NoError(t, err)
+			w.ops = ops
 			w.grantClusterAdmin(t)
 			allowed, err := w.door.Check(w.r.ctx, "user:"+w.member, "system_admin", "cluster:"+domain.ClusterSingletonID)
 			require.NoError(t, err)
@@ -470,6 +518,10 @@ func TestGrantDelegationExecuteInstallationParticipantHistory(t *testing.T) {
 			first := w.create(t, w.member, true)
 			second := w.create(t, w.member, true)
 			require.Equal(t, first, second, "InstallationPair сохраняет победивший id")
+			var recorded int
+			require.NoError(t, w.r.admin.QueryRow(w.r.ctx, `SELECT count(*) FROM ONLY kaname.operations
+				WHERE resource_id=$1 AND done AND execution_effect='applied'`, first).Scan(&recorded))
+			require.Equal(t, 2, recorded, "the reused installation decision also commits its own effect")
 			var total, audit int
 			require.NoError(t, w.r.admin.QueryRow(w.r.ctx, `SELECT count(*) FROM kaname.grant_delegations WHERE account_id=$1 AND delegate_id=$2`, w.input.AccountID, w.input.DelegateID).Scan(&total))
 			require.Equal(t, 1, total)
@@ -496,6 +548,7 @@ func TestGrantDelegationExecuteInstallationParticipantHistory(t *testing.T) {
 			op, err := uc.ExecuteInstallation(declarerCtx(w.r.ctx, w.member), w.input)
 			require.NoError(t, err)
 			done := awaitOperation(t, w.r.ctx, w.ops, op.ID)
+			requireResourceOperationEffect(t, w.r, done.ID, false)
 			require.NotNil(t, done.Error)
 			require.Equal(t, int32(codes.FailedPrecondition), done.Error.Code)
 			var active int

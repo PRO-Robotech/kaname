@@ -146,7 +146,9 @@ rate(kaname_db_pool_acquire_wait_seconds_total[5m]) / rate(kaname_db_pool_empty_
 | `kaname_lro_terminal_write_failures_total` | операция не смогла записать свой исход и **зависла** — самый важный ряд этой группы |
 | `kaname_lro_terminal_write_retries_total` | повторы записи исхода |
 | `kaname_lro_orphans_recovered_total` | зависшие операции, подобранные фоновым проходом |
-| `kaname_lro_reconcile_runs_total` / `kaname_lro_reconcile_errors_total` | проходы этой уборки и их отказы |
+| `kaname_lro_reconcile_runs_total` | число начатых проходов восстановления |
+| `kaname_lro_reconcile_errors_total` | каждый подтверждённый отказ записи отдельной строки и каждая ошибка, остановившая проход. За один проход возможны несколько отказов и успешные завершения других операций |
+| `kaname_lro_reconcile_protocol_unavailable_total` | исполнитель выбрал операцию, но строка протокола была занята или изменилась. Работа остаётся в очереди до следующего прохода. При устойчивом росте проверьте сроки незавершённых операций и блокировки в PostgreSQL |
 
 ## Очереди
 

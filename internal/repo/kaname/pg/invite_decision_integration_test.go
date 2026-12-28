@@ -20,6 +20,7 @@ import (
 	membershipapp "github.com/PRO-Robotech/kaname/internal/apps/kaname/api/membership"
 	userapp "github.com/PRO-Robotech/kaname/internal/apps/kaname/api/user"
 	"github.com/PRO-Robotech/kaname/internal/apps/kaname/seed"
+	"github.com/PRO-Robotech/kaname/internal/apps/kaname/shared"
 	"github.com/PRO-Robotech/kaname/internal/clients"
 	"github.com/PRO-Robotech/kaname/internal/domain"
 	iamerr "github.com/PRO-Robotech/kaname/internal/errors"
@@ -64,7 +65,8 @@ func newInviteDecisionFixture(t *testing.T) inviteDecisionFixture {
 	engine, err := resource.NewObjectReconciler(slog.Default())
 	require.NoError(t, err)
 	require.NoError(t, engine.WithStagedBindingReconciler(withdrawalParticipant(t, r, nil)))
-	ops := operations.NewRepo(r.runtime, "kaname")
+	ops, err := kanamepg.NewOperationRepo(r.runtime, shared.NewTerminalRefusalRepo(operations.NewRepo(r.runtime, "kaname")))
+	require.NoError(t, err)
 	uc := userapp.NewInviteUserUseCase(r.repo, ops, native).WithInviteDecisions(runner).WithInviteTTL(time.Hour).WithInviteMailRateLimit(outboxtypes.InviteMailRateLimit{MaxPerWindow: 5, Window: time.Hour}, nil).WithObjectReconciler(engine)
 	f := inviteDecisionFixture{r, actor, editor, project, role, runner, uc, ops}
 	seedInviteAccountHierarchy(t, f)
@@ -203,6 +205,10 @@ func requireInviteGranted(t *testing.T, f inviteDecisionFixture, email domain.Em
 	op := f.execute(t, email, optional)
 	done := awaitDelegatedOperation(t, f.r.ctx, f.ops, op.ID)
 	require.Nil(t, done.Error)
+	execution := readOperationExecution(t, f.r.ctx, f.r.admin, done.ID)
+	require.NotNil(t, execution.token)
+	require.NotNil(t, execution.effect)
+	require.Equal(t, "applied", *execution.effect)
 	var uid, home, state string
 	var queued int
 	require.NoError(t, f.r.admin.QueryRow(f.r.ctx, `SELECT u.id,u.account_id,m.state,(SELECT count(*) FROM kaname.invite_mail_outbox WHERE payload->>'user_id'=u.id) FROM kaname.users u JOIN kaname.memberships m ON m.user_id=u.id AND m.account_id=$2 WHERE lower(u.email)=lower($1)`, string(email), f.r.a).Scan(&uid, &home, &state, &queued))

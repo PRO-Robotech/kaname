@@ -11,9 +11,52 @@ import (
 
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
-	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/utils/ptr"
 )
+
+func TestOperationReadinessPinsInitializerAndAPIToTheSameWriter(t *testing.T) {
+	w := newOwnWorkload()
+	w.i.UID = "installation-1"
+	w.i.Spec.Postgres.Provider = "CloudNativePG"
+	w.database.ClusterUID = "cluster-1"
+	w.database.Host, w.database.Port, w.database.Database = "pg-rw.test.svc", 5432, "kaname"
+	render := func() string {
+		t.Helper()
+		config, err := w.config()
+		if err != nil {
+			t.Fatal(err)
+		}
+		pod := w.deployment(config).Spec.Template.Spec
+		want := w.database.writerBinding(w.i)
+		seen := map[string]int{}
+		for _, container := range append(pod.InitContainers, pod.Containers...) {
+			for _, variable := range container.Env {
+				if variable.Name != "KANAME_OPERATION_WRITER_BINDING" {
+					continue
+				}
+				if len(want) != 64 || variable.Value != want || variable.ValueFrom != nil {
+					t.Fatalf("unexpected writer in %s", container.Name)
+				}
+				seen[container.Name]++
+			}
+		}
+		if !reflect.DeepEqual(seen, map[string]int{"initialize-db": 1, "kaname": 1}) {
+			t.Fatalf("writer binding counts %v", seen)
+		}
+		return want
+	}
+	original := render()
+	w.database.ClusterUID = "cluster-2"
+	if render() == original {
+		t.Fatal("a different cluster inherited the previous binding")
+	}
+	w.i.Spec.Postgres.Provider = "External"
+	external := render()
+	w.i.UID = "restored-installation"
+	if render() == external {
+		t.Fatal("a different installation inherited the previous binding")
+	}
+}
 
 func TestReplicaCapacityKeepsWorkloadAndDatabaseStableDuringScaling(t *testing.T) {
 	w := newOwnWorkload()
@@ -41,9 +84,9 @@ func TestReplicaCapacityKeepsWorkloadAndDatabaseStableDuringScaling(t *testing.T
 	}
 
 	baseConfig, baseDeployment, baseDatabase := render(1)
-	cluster, ok := baseDatabase.Cluster.(*unstructured.Unstructured)
-	if !ok || cluster == nil {
-		t.Fatalf("managed PostgreSQL plan did not render a Cluster: %T", baseDatabase.Cluster)
+	cluster := baseDatabase.Cluster
+	if cluster == nil {
+		t.Fatal("managed PostgreSQL plan did not render a Cluster")
 	}
 	assertCNPGField(t, cluster, "128", "spec", "postgresql", "parameters", "max_connections")
 	if len(baseDeployment.Spec.Template.Spec.TopologySpreadConstraints) == 0 {

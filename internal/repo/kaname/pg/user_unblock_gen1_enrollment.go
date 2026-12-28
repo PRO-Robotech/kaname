@@ -8,6 +8,7 @@ import (
 	"fmt"
 
 	kaname "github.com/PRO-Robotech/kaname/internal/repo/kaname"
+	"github.com/PRO-Robotech/kaname/internal/repo/kaname/pg/initializationtx"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
@@ -20,7 +21,7 @@ func (r *Repository) EnrollGen1UserUnblock(ctx context.Context, executor *Reposi
 	}
 	return r.withWriterEnrollment(ctx, executor, target, func(owner, seat *pgxpool.Conn, pair credentialWriterPair) error {
 		id := target.Bundle.Identity()
-		if err := pgx.BeginTxFunc(ctx, owner, pgx.TxOptions{IsoLevel: pgx.ReadCommitted}, func(tx pgx.Tx) error {
+		if err := initializationtx.BeginTxFunc(ctx, owner, pgx.TxOptions{IsoLevel: pgx.ReadCommitted}, func(tx pgx.Tx) error {
 			if err := verifyUserUnblockEnrollmentCatalog(ctx, tx, pair, false); err != nil {
 				return err
 			}

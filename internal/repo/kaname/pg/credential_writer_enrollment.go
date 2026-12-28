@@ -12,6 +12,7 @@ import (
 
 	"github.com/PRO-Robotech/kaname/internal/granteffect"
 	kaname "github.com/PRO-Robotech/kaname/internal/repo/kaname"
+	"github.com/PRO-Robotech/kaname/internal/repo/kaname/pg/initializationtx"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
@@ -35,8 +36,8 @@ type credentialWriterPair struct {
 	bound             bool
 }
 
-// EnrollCredentialWriters installs only the finite AccessKey registration,
-// UserToken Issue and ResetSecondFactor commands. The owner operations commit
+// EnrollCredentialWriters installs finite credential commands and their
+// operation execution fence. The owner operations commit
 // separately and can be repeated for the same pair and authority generation.
 func (r *Repository) EnrollCredentialWriters(ctx context.Context, executor *Repository, target WriterEnrollment) error {
 	return r.withWriterEnrollment(ctx, executor, target, func(owner, seat *pgxpool.Conn, pair credentialWriterPair) error {
@@ -124,10 +125,11 @@ func (target WriterEnrollment) installCredentialWriters(ctx context.Context, own
 		{"AccessKey registration", `SELECT kaname.authority_access_key_registration_install_v1($1::oid::regrole,$2::oid::regrole,$3,$4,$5,$6,$7)`, identityArgs},
 		{"UserToken Issue", `SELECT kaname.authority_user_token_issue_install_v1($1::oid::regrole,$2::oid::regrole,$3,$4,$5,$6,$7)`, identityArgs},
 		{"ResetSecondFactor", resetInstall, identityArgs[:2]},
+		{"operation executor", `SELECT kaname.install_operation_executor_v1($1::oid::regrole,$2::oid::regrole)`, identityArgs[:2]},
 	} {
 		// Each installer acquires its own drain. Identity and pair checks
 		// after the call run under that drain, before the step can commit.
-		if err := pgx.BeginTxFunc(ctx, owner, pgx.TxOptions{IsoLevel: pgx.ReadCommitted}, func(tx pgx.Tx) error {
+		if err := initializationtx.BeginTxFunc(ctx, owner, pgx.TxOptions{IsoLevel: pgx.ReadCommitted}, func(tx pgx.Tx) error {
 			if _, err := tx.Exec(ctx, step.query, step.args...); err != nil {
 				return err
 			}
@@ -166,7 +168,7 @@ func (target WriterEnrollment) readPair(ctx context.Context, tx pgx.Tx) (credent
 }
 
 func (target WriterEnrollment) bootstrapPair(ctx context.Context, owner *pgxpool.Conn, expected credentialWriterPair) error {
-	return pgx.BeginTxFunc(ctx, owner, pgx.TxOptions{IsoLevel: pgx.ReadCommitted}, func(tx pgx.Tx) error {
+	return initializationtx.BeginTxFunc(ctx, owner, pgx.TxOptions{IsoLevel: pgx.ReadCommitted}, func(tx pgx.Tx) error {
 		// Every configure drains accounts before reading or modifying the pair.
 		// An AccessShare lock is permitted by the drain's freshness check and
 		// keeps a competing configure from binding the pair after this read.
@@ -282,6 +284,15 @@ func (target WriterEnrollment) verifyExecutorAdmission(ctx context.Context, seat
 		}
 		if err := requireCredentialWriterProof(ctx, tx, query, args...); err != nil {
 			return fmt.Errorf("verify ResetSecondFactor: %w", err)
+		}
+		if err := requireCredentialWriterProof(ctx, tx, `SELECT
+			has_function_privilege(current_user,'kaname.record_operation_effect_v1(text,uuid,uuid,uuid)','EXECUTE')
+			AND has_function_privilege(current_user,'kaname.record_operation_issuance_v1(text,uuid,text,bytea,bytea,uuid,uuid)','EXECUTE')
+			AND NOT has_function_privilege(current_user,'kaname.record_operation_issuance_v1(text,uuid,text,bytea,bytea,uuid,uuid)','EXECUTE WITH GRANT OPTION')
+			AND NOT has_function_privilege(current_user,'kaname.record_operation_effect_v1(text,uuid,uuid,uuid)','EXECUTE WITH GRANT OPTION')
+			AND NOT has_function_privilege(current_user,'kaname.install_operation_executor_v1(regrole,regrole)','EXECUTE')
+			AND NOT has_table_privilege(current_user,'kaname.operations','UPDATE,INSERT,DELETE')`); err != nil {
+			return fmt.Errorf("verify operation executor: %w", err)
 		}
 		return authorityCatalogMatches(ctx, tx, target.Bundle)
 	})

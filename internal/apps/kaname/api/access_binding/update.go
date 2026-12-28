@@ -246,7 +246,7 @@ func (u *UpdateAccessBindingUseCase) execute(ctx context.Context, id domain.Acce
 		return nil, err
 	}
 	principal := operations.PrincipalFromContext(ctx)
-	operations.Run(ctx, u.opsRepo, op.ID, func(ctx context.Context) (*anypb.Any, error) {
+	shared.RunOperation(ctx, u.opsRepo, op.ID, func(ctx context.Context) (*anypb.Any, error) {
 		ctx = operations.WithPrincipal(ctx, principal)
 		return u.doUpdateRequest(ctx, request)
 	})
@@ -301,7 +301,7 @@ func (u *UpdateAccessBindingUseCase) doUpdateRequest(ctx context.Context, reques
 	} else if u.enrolledRequired {
 		return nil, shared.MapRepoErrAt(ctx, iamerr.ErrUnavailable)
 	} else {
-		updated, err = shared.DoWithWriteTx(ctx, u.repo, func(ctx context.Context, w Writer) (bindingMetadataUpdate, error) {
+		updated, err = shared.DoWithOperationTx(ctx, u.repo, func(ctx context.Context, w Writer) (bindingMetadataUpdate, error) {
 			current, err := w.AccessBindingsW().GetForDeactivation(ctx, id)
 			if err != nil {
 				return bindingMetadataUpdate{}, err

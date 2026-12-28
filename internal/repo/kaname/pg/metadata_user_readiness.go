@@ -39,7 +39,8 @@ WITH root AS (
     FROM pg_catalog.pg_proc p JOIN root r ON p.pronamespace=r.namespace AND p.proowner=r.relowner
     WHERE p.oid=pg_catalog.to_regprocedure('kaname.relation_fact_fold_row(text,jsonb,timestamptz)')
 ), user_metadata_manifest(exports_digest, install_digest) AS (
-    -- Each migration replaces a mutually pinned storage, exports, and installer tuple.
+    -- A single storage body can span two trigger manifests. Select the
+    -- exact exports and installer pair for the installed schema boundary.
     SELECT manifest.exports_digest, manifest.install_digest
     FROM pg_catalog.pg_proc p JOIN root r ON p.pronamespace=r.namespace AND p.proowner=r.relowner
     JOIN (VALUES
@@ -73,11 +74,17 @@ WITH root AS (
         -- account certificates. Older manifests remain valid on rollback.
         ('43452bca65d884dcc05995e6c2b2769993b71a90e94df52e442652ba3834d770',
          '977f1ebf892c4d79e450a1f8fdd52b792e17c1589cc6d84c96d1ea6f66346d0b',
-         '71dabc959e6248712f0b11427555df024fa52c2b1c4b40db5a8cff42128938bb')
+         '71dabc959e6248712f0b11427555df024fa52c2b1c4b40db5a8cff42128938bb'),
+        -- 20261227070000 adds the operation terminal trigger.
+        ('43452bca65d884dcc05995e6c2b2769993b71a90e94df52e442652ba3834d770',
+         '7703eb57d32d8f62b689d88692b907bfe41dfd2d1b8e029de781ba66997c226a',
+         'd66204529e8137143346e900827d51143acb81f448bb9496b4ad42fc84b8acf4')
     ) AS manifest(storage_digest, exports_digest, install_digest)
       ON pg_catalog.encode(pg_catalog.sha256(pg_catalog.convert_to(p.prosrc,'UTF8')),'hex')=manifest.storage_digest
     WHERE p.oid=pg_catalog.to_regprocedure('kaname._authority_full_contract_storage_v3()')
       AND p.prokind='f' AND p.prosecdef
+      AND (manifest.exports_digest='7703eb57d32d8f62b689d88692b907bfe41dfd2d1b8e029de781ba66997c226a')
+          = (pg_catalog.to_regclass('kaname.operation_execution_instance') IS NOT NULL)
 ), policy_reservation(version) AS (
     SELECT CASE
         WHEN count(*)=0 THEN 0

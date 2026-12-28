@@ -9,8 +9,10 @@ import (
 	"testing"
 
 	"github.com/PRO-Robotech/corelib/ids"
+	"github.com/PRO-Robotech/corelib/operations"
 	"github.com/PRO-Robotech/kaname/internal/apps/kaname/api/access_binding/reconcile"
 	groupapp "github.com/PRO-Robotech/kaname/internal/apps/kaname/api/group"
+	"github.com/PRO-Robotech/kaname/internal/apps/kaname/shared"
 	"github.com/PRO-Robotech/kaname/internal/domain"
 	kaname "github.com/PRO-Robotech/kaname/internal/repo/kaname"
 	kanamepg "github.com/PRO-Robotech/kaname/internal/repo/kaname/pg"
@@ -85,7 +87,9 @@ func TestGroupProtectedMetadataCommitsExactOutputsThroughAPI(t *testing.T) {
 	ports, err := w.factory.WithInstalledGroupAccessLabels(r.ctx)
 	require.NoError(t, err)
 	require.NotNil(t, ports)
-	update := groupapp.NewUpdateGroupUseCase(w.full, w.ops)
+	ops, err := kanamepg.NewOperationRepo(r.runtime, shared.NewTerminalRefusalRepo(operations.NewRepo(r.runtime, "kaname")))
+	require.NoError(t, err)
+	update := groupapp.NewUpdateGroupUseCase(w.full, ops)
 	handler := groupapp.NewHandler(nil, update, nil, nil, nil, nil, nil, nil).
 		WithGroupAccessLabelsWriter(ports)
 
@@ -114,7 +118,8 @@ func TestGroupProtectedMetadataCommitsExactOutputsThroughAPI(t *testing.T) {
 			UpdateMask: &fieldmaskpb.FieldMask{Paths: mask},
 		})
 		require.NoError(t, err)
-		result := awaitOperation(t, r.ctx, w.ops, operation.GetId())
+		result := awaitOperation(t, r.ctx, ops, operation.GetId())
+		requireResourceOperationEffect(t, r, result.ID, want == codes.OK)
 		if want == codes.OK {
 			require.Nil(t, result.Error)
 			return
@@ -173,7 +178,7 @@ func TestGroupProtectedMetadataCommitsExactOutputsThroughAPI(t *testing.T) {
 			UpdateMask: &fieldmaskpb.FieldMask{Paths: []string{"access_labels", "name"}},
 		})
 		require.NoError(t, err)
-		failure := awaitOperation(t, r.ctx, w.ops, operation.GetId()).Error
+		failure := awaitOperation(t, r.ctx, ops, operation.GetId()).Error
 		require.NotNil(t, failure)
 		require.Equal(t, int32(tc.want), failure.Code, failure.Message)
 		if tc.want == codes.AlreadyExists {
@@ -213,7 +218,7 @@ func TestGroupProtectedMetadataCommitsExactOutputsThroughAPI(t *testing.T) {
 		}
 		op, err := handler.Update(declarerCtx(r.ctx, tc.caller), request)
 		require.NoError(t, err)
-		result := awaitOperation(t, r.ctx, w.ops, op.GetId())
+		result := awaitOperation(t, r.ctx, ops, op.GetId())
 		if tc.want == codes.PermissionDenied {
 			require.NotNil(t, result.Error)
 			require.Equal(t, int32(tc.want), result.Error.Code, result.Error.Message)

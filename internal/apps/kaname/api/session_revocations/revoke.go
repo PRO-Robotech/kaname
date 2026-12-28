@@ -20,10 +20,12 @@ package session_revocations
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"time"
 
+	rpcstatus "google.golang.org/genproto/googleapis/rpc/status"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/types/known/anypb"
@@ -105,6 +107,22 @@ const MaxRevocationTTL = DefaultRevocationTTL + tokenpolicy.ClockSkew
 type sessionRevocationWriter interface {
 	RevokeTx(ctx context.Context, rev domain.SessionRevocation, revokedBy domain.UserID) (domain.SessionRevocation, error)
 	RevokeAllUserTokensTx(ctx context.Context, userID domain.UserID, revokeBefore time.Time, reason string, revokedBy domain.UserID) error
+}
+
+// ErrRevocationUnconfirmed leaves both the receipt and any cutoff intact
+// when a primary read cannot yet prove the outcome of COMMIT.
+var ErrRevocationUnconfirmed = errors.New("session revocation outcome unconfirmed")
+
+type revocationAdmission interface {
+	AdmitRevocation(context.Context, operations.Operation, *domain.UserTokenRevocation, *domain.SessionRevocation, domain.UserID) error
+}
+
+type revocationExecution interface {
+	ExecuteRevocation(context.Context, string, *domain.UserTokenRevocation, *domain.SessionRevocation, domain.UserID) (*anypb.Any, *anypb.Any, error)
+}
+
+type revocationFailureConfirmation interface {
+	ConfirmRevocationFailure(context.Context, *rpcstatus.Status) error
 }
 
 // operationRepo — Operation-порт Revoke. Шире operations.Repo ровно на
@@ -269,6 +287,35 @@ func (uc *RevokeUseCase) Execute(ctx context.Context, in RevokeInput) (*operatio
 	if err != nil {
 		return nil, fmt.Errorf("build revoke operation: %w", err)
 	}
+	if _, protected := uc.opsRepo.(shared.OperationExecutor); protected {
+		admissions, admitted := uc.opsRepo.(revocationAdmission)
+		writer, capable := uc.writer.(revocationExecution)
+		if !admitted || !capable {
+			return nil, status.Error(codes.Unavailable, shared.UnavailableMessage)
+		}
+		if err := admissions.AdmitRevocation(ctx, op, marker, rev, revokedBy); err != nil {
+			return nil, shared.MapRepoErr(err)
+		}
+		current, stop, err := shared.StartOperation(ctx, uc.opsRepo, op.ID)
+		if err != nil {
+			return nil, err
+		}
+		defer stop()
+		meta, resp, err := writer.ExecuteRevocation(current, op.ID, marker, rev, revokedBy)
+		if errors.Is(err, ErrRevocationUnconfirmed) {
+			return nil, status.Error(codes.Unavailable, shared.UnavailableMessage)
+		}
+		if err != nil {
+			// Preserve the original execution identity while recording
+			// the refusal even if the caller disconnected after rollback.
+			terminal, cancel := context.WithTimeout(context.WithoutCancel(current), 5*time.Second)
+			defer cancel()
+			return nil, uc.failOperation(terminal, op.ID, err)
+		}
+		op.Done, op.Metadata, op.Response = true, meta, resp
+		return shared.OperationToProto(&op), nil
+	}
+	// Adapters that own their own operation lifecycle have no execution lease.
 	if err := uc.opsRepo.Create(ctx, op); err != nil {
 		return nil, fmt.Errorf("persist operation: %w", err)
 	}
@@ -298,7 +345,7 @@ func (uc *RevokeUseCase) Execute(ctx context.Context, in RevokeInput) (*operatio
 	}
 
 	// ── Complete the Operation: done=true, full metadata + declared response ─
-	meta, resp, merr := revokeOperationPayload(in.UserID, revokedCount, rev, marker)
+	meta, resp, merr := RevokeOperationPayload(in.UserID, revokedCount, rev, marker)
 	if merr != nil {
 		return nil, merr
 	}
@@ -317,19 +364,33 @@ func (uc *RevokeUseCase) Execute(ctx context.Context, in RevokeInput) (*operatio
 	return shared.OperationToProto(&op), nil
 }
 
-// failOperation records the terminal failure on the already-persisted row so a
-// poll sees a real error instead of a row nobody will ever finish, and returns
-// the gRPC error the caller gets.
+// failOperation records the terminal failure on the already-persisted row.
+// An execution that lost the terminal write reply needs positive proof of
+// the partial result before reporting a final refusal.
 func (uc *RevokeUseCase) failOperation(ctx context.Context, opID string, cause error) error {
 	gerr := shared.MapRepoErr(cause)
-	if err := uc.opsRepo.MarkError(ctx, opID, status.Convert(gerr).Proto()); err != nil {
-		slog.ErrorContext(ctx, "session Revoke: operation error-mark failed",
-			"operation_id", opID, "err", err.Error())
+	failure := status.Convert(gerr).Proto()
+	err := uc.opsRepo.MarkError(ctx, opID, failure)
+	if err == nil {
+		return gerr
 	}
-	return gerr
+	slog.ErrorContext(ctx, "session Revoke: operation error-mark failed",
+		"operation_id", opID, "err", err.Error())
+	execution, active := shared.OperationExecutionFromContext(ctx)
+	if !active {
+		return gerr
+	}
+	if confirmation, ok := execution.(revocationFailureConfirmation); ok {
+		check, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+		defer cancel()
+		if confirmation.ConfirmRevocationFailure(check, failure) == nil {
+			return gerr
+		}
+	}
+	return status.Error(codes.Unavailable, shared.UnavailableMessage)
 }
 
-// revokeOperationPayload — the terminal (metadata, response) pair declared by
+// RevokeOperationPayload — the terminal (metadata, response) pair declared by
 // `InternalSessionRevocationsService.Revoke` (metadata: RevokeMetadata,
 // response: SessionRevocation).
 //
@@ -339,7 +400,7 @@ func (uc *RevokeUseCase) failOperation(ctx context.Context, opID string, cause e
 // and the reason with an EMPTY token_jti, which is what was actually written.
 // Leaving the response unset there would make the bulk revoke-all the one
 // mutation in this service whose operation says nothing about its subject.
-func revokeOperationPayload(
+func RevokeOperationPayload(
 	userID string,
 	revokedCount int32,
 	rev *domain.SessionRevocation,

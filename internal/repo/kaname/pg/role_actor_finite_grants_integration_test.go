@@ -40,6 +40,12 @@ func roleActorFiniteLogin(t *testing.T, r protocolRig) (*pgxpool.Pool, string, *
 	})
 	_, err = r.admin.Exec(r.ctx, `SELECT kaname.authority_role_actor_login_configure_v1($1::regrole,$2::regrole)`, r.role, name)
 	require.NoError(t, err)
+	var executionSchema bool
+	require.NoError(t, r.admin.QueryRow(r.ctx, `SELECT to_regprocedure('kaname.install_operation_executor_v1(regrole,regrole)') IS NOT NULL`).Scan(&executionSchema))
+	if executionSchema {
+		_, err = r.admin.Exec(r.ctx, `SELECT kaname.install_operation_executor_v1($1::regrole,$2::regrole)`, r.role, name)
+		require.NoError(t, err)
+	}
 	cfg := r.admin.Config()
 	cfg.ConnConfig.User = name
 	cfg.ConnConfig.Password = password

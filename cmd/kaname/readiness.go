@@ -27,7 +27,7 @@ import (
 
 // buildReadiness — носитель готовности с зависимостями службы и зеркалом их
 // исхода в величину.
-func buildReadiness(pool *pgxpool.Pool, metricsReg *metrics.Registry) *health.Aggregator {
+func buildReadiness(pool *pgxpool.Pool, metricsReg *metrics.Registry, checkOperationAuthority func(context.Context) error) *health.Aggregator {
 	// Готовность строит ОБЪЯВЛЕННЫЙ носитель (`corelib/observability/health`),
 	// а не своя форма в handler-слое (kacho#1752): срок на чекер, различение
 	// «носитель не провязан»/«носитель ответил», перевод в 503 на гашении и
@@ -48,11 +48,14 @@ func buildReadiness(pool *pgxpool.Pool, metricsReg *metrics.Registry) *health.Ag
 		// сохраняется, схему он по-прежнему не меняет.
 		{Name: schemaguard.CheckerName, Check: schemaguard.CheckFromFS(
 			migrations.FS, schemaguard.PgxVersionReader(pool))},
-		{Name: "lro-worker", Check: func(context.Context) error {
-			if operations.Ready() {
-				return nil
+		{Name: "lro-worker", Check: func(ctx context.Context) error {
+			if !operations.Ready() {
+				return errors.New("lro worker not ready")
 			}
-			return errors.New("lro worker not ready")
+			if checkOperationAuthority != nil {
+				return checkOperationAuthority(ctx)
+			}
+			return nil
 		}},
 	}
 	// ИСХОД ГОТОВНОСТИ ЗЕРКАЛИТСЯ В ВЕЛИЧИНУ, и это не украшение витрины

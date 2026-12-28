@@ -8,7 +8,7 @@ import (
 	"testing"
 
 	"github.com/PRO-Robotech/corelib/pgtest"
-	"github.com/PRO-Robotech/kaname/internal/migrations"
+	"github.com/PRO-Robotech/kaname/internal/testsupport/iamtemplate"
 )
 
 // TestMain hands this package ONE Postgres instead of one per test.
@@ -28,6 +28,6 @@ func TestMain(m *testing.M) {
 		// `pkg/pgtest` §searchpath.
 		SearchPath: "kaname,public",
 		Name:       "iam",
-		Migrate:    pgtest.Goose(migrations.FS),
+		Migrate:    iamtemplate.Migrate,
 	}))
 }

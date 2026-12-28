@@ -9,6 +9,7 @@ import (
 	"time"
 
 	kaname "github.com/PRO-Robotech/kaname/internal/repo/kaname"
+	"github.com/PRO-Robotech/kaname/internal/repo/kaname/pg/initializationtx"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
@@ -52,7 +53,7 @@ func openParticipantProfile(ctx context.Context, begin func(context.Context, pgx
 		observeParticipantOpen(ctx, "open-input", kaname.ErrInvalidAuthorityFencePlan)
 		return nil, kaname.ErrInvalidAuthorityFencePlan
 	}
-	tx, err := begin(ctx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted})
+	tx, err := initializationtx.Begin(ctx, begin, pgx.TxOptions{IsoLevel: pgx.ReadCommitted})
 	if err != nil {
 		observeParticipantOpen(ctx, "open-begin", err)
 		return nil, err

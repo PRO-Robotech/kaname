@@ -1,270 +1,163 @@
-# 10. LRO Operations (`iop_...`)
+# 10. Долгие операции Kaname
 
 ## Назначение
 
-**Operation** — это envelope над long-running async-операцией. Все мутирующие
-RPC в kaname возвращают `*operation.Operation` (никогда не сам ресурс) —
-это API-contract `flat-resources + Operations`: мутации возвращают
-`Operation` (async), не ресурс синхронно.
+Операция хранит состояние и исход команды. Её ID начинается с `iop`.
+Команды с ответом `Operation` могут завершиться до возврата из RPC или
+продолжиться в фоне. Состав этих команд и точки фиксации перечислены в
+[карте операций](../architecture/active-active-operation-inventory.md).
 
-Реализация — общая таблица `pkg/operations` + **IAM-extension**
-(три поля принципала: `principal_type`, `principal_id`, `principal_display_name`).
+Операция хранится в [`kaname.operations`](../../../internal/migrations/0001_initial.sql).
+Запись содержит ID, времена создания и изменения, автора
+(`principal_type`, `principal_id`, `principal_display_name`), признак `done`,
+метаданные, результат или ошибку. [Исходный допуск](../../../internal/migrations/20261220195000_operation_admission.sql)
+связывает команду с автором, областью доступа и конкретным экземпляром ресурса.
+Поля ответа и метаданных хранятся в виде protobuf `Any`.
 
-**Use-cases:**
-- Async-tracking прогресса (Create Account → Operation → poll → done).
-- Audit-trail (operation хранит, КТО вызвал RPC).
-- Anti-replay (анонимный Get operation с redacted secret → 404).
+## Публичный API
 
-**Ограничения:**
-- Префикс `iop` (а НЕ `acc` или `opr`!) — чтобы api-gateway маршрутизация
-  `OperationService.Get` не конфликтовала с AccountService.
-- Operation immutable после `done=true`.
-- `Cancel` для большинства IAM operations no-op (они sync-ish и быстро завершаются).
+| HTTP | gRPC | Назначение |
+|---|---|---|
+| `GET /operations/{operation_id}` | `OperationService.Get` | Прочитать исход своей операции. |
+| `POST /operations/{operation_id}:cancel` | `OperationService.Cancel` | Отменить свою операцию до фиксации её эффекта. |
 
-## Доменная модель
+Пути доступны через [публичный REST-вход Kaname](../../../internal/restfront/registration.go).
+Шлюз платформы выбирает Kaname по префиксу `iop`. На внутреннем
+gRPC-слушателе вызов публичного `Cancel` получает `Unimplemented`. Для
+допущенного администратора там есть `InternalOperationsService.ListIamOperations`.
+[Регистрация gRPC-служб](../../../cmd/kaname/grpc_register.go)
 
-| Поле                       | Тип                  | Обязательное | Immutable | Описание                                       |
-|----------------------------|----------------------|--------------|-----------|------------------------------------------------|
-| `id`                       | string (`iop_...`)   | да           | да        | `iop<17-char>`.                                |
-| `description`              | string               | да           | да        | Человечески читаемый label.                    |
-| `created_at`               | TIMESTAMPTZ          | да (server)  | да        | UTC.                                           |
-| `modified_at`              | TIMESTAMPTZ          | да (server)  | нет       | На каждое UPDATE.                              |
-| `done`                     | bool                 | да           | нет       | false→true (one-way).                          |
-| `metadata_type`            | TEXT (proto type URL)| —            | —         | `kaname.cloud.iam.v1.CreateAccountMetadata`.    |
-| `metadata`                 | BYTEA (proto-Any)    | нет          | —         | `{account_id:"acc_..."}` etc.                  |
-| `response_type` / `_data`  | TEXT / BYTEA         | нет          | редактируется секрет-redactor| Любая proto-message.       |
-| `error_code` / `_message`  | int / TEXT           | нет          | —         | gRPC code + текст.                             |
-| `principal_type`           | TEXT (IAM-extension) | да           | да        | `user | service_account | system`.             |
-| `principal_id`             | TEXT (IAM-extension) | да           | да        | id или `bootstrap`.                            |
-| `principal_display_name`   | TEXT (IAM-extension) | да           | да        | Email / SA-name / `kaname-bootstrap`.       |
+### Чтение исхода
 
-**DB table:** `kaname.operations` (`CREATE TABLE kaname.operations` в `0001_initial.sql`).
+`Get` проверяет подтверждённого автора и область исходного допуска. Для чужого
+и отсутствующего ID ответ одинаков. Право видеть историю ресурса само по себе
+не открывает прямое чтение операции. Расширенный ответ требует действующего
+права чтения ресурса, той же его инкарнации и совпадения сохранённого
+результата с видимым сейчас представлением. В остальных случаях автору в
+разрешённой области доступна краткая квитанция. Для некоторых ошибок удаления
+сведения о связанном объекте также требуют отдельной проверки. [Правила видимости операций](../architecture/operations-visibility-privacy.md)
 
-## Sequence diagram — типичный async RPC
+При `done=true` проверьте `error.code`. При успехе квитанция может содержать
+`google.protobuf.Empty` в поле `response`. Секрет и закрытый ключ выдаются в
+исходном успешном ответе команды выпуска. Публичный `Get` исключает одноразовые
+поля и из старых записей. [Обработчик публичных операций](../../../internal/apps/kaname/shared/public_operations.go)
 
-```mermaid
-sequenceDiagram
-    autonumber
-    participant Cli
-    participant GW as api-gateway
-    participant IAM as kaname
-    participant DB as Postgres
-    participant Worker as Operations worker
+### Отмена
 
-    Cli->>GW: POST /iam/v1/accounts (mutation)
-    GW->>IAM: gRPC Create + x-kacho-principal-* metadata
-    IAM->>IAM: PrincipalExtract interceptor → ctx
-    IAM->>IAM: operations.NewFromContext(ctx, "iop", description, metadata)<br/>(заполняет principal_*)
-    IAM->>DB: BEGIN; INSERT operations (done=false, principal_*); INSERT accounts; COMMIT
-    IAM-->>GW: Operation (done=false)
-    GW-->>Cli: 200 {operationId:"iop_..."}
+Отменять может подтверждённый пользователь, который инициировал команду.
+Kaname проверяет действующую сессию или удостоверение и исходную область
+команды. Отмена и основной эффект конкурируют за одну строку. Если
+отмена выигрывает после начала транзакции эффекта, та откатывается
+вместе с аудитом и обязательствами доставки. При уже подтверждённом
+эффекте отмена отклоняется, даже если исполнитель
+ещё не записал окончательный ответ. [Правила L03](../acceptance/active-active-operation-recovery.md#l03-эффект-и-результат)
 
-    Note over Worker,DB: Async: worker дорабатывает result
-    Worker->>DB: SELECT operation; finalize state
-    Worker->>DB: UPDATE operations SET done=true, response=... WHERE id=$opId
+| Сценарий | Статус gRPC | HTTP на REST-входе Kaname | Что получает клиент |
+|---|---|---:|---|
+| Успешная отмена или повтор владельца с тем же ID после неё. | `OK` | 200 | Квитанция с исходным `id`, `done=true` и `error.code=1` (`Canceled`). |
+| Эффект уже зафиксирован, операция завершилась другим исходом или её состояние исключает отмену. | `FailedPrecondition` | 400 | Ошибка RPC без квитанции отмены. |
+| ID отсутствует или недоступен автору в текущей области. Вызов сделан от общей служебной учётной записи, в том числе для её собственной квитанции. | `NotFound` | 404 | Одинаковый ответ для этих случаев. |
+| Истекло ожидание блокировки, недоступно нужное поколение протокола или исход COMMIT не удалось подтвердить. | `Unavailable` | 503 | Исход отмены можно проверить через `Get` или повторить `Cancel` с тем же ID. |
 
-    loop Tenant poll
-        Cli->>GW: GET /operations/iop_...
-        GW->>IAM: gRPC OperationService.Get
-        IAM->>DB: SELECT FROM operations WHERE id=$opId
-        IAM-->>GW: Operation (done=true|false)
-        GW-->>Cli: 200 {done, response | error}
-    end
-```
+При повторе Kaname сверяет точную сохранённую запись отмены. Код `Canceled`
+от исполнителя сам по себе не подтверждает отмену владельцем. Успешный
+`Cancel` возвращает только квитанцию. [Проверки результата отмены](../../../internal/repo/kaname/pg/operation_cancel_protocol_integration_test.go)
 
-## Sequence diagram — PrincipalExtract chain
+Одновременные вызовы `Cancel` с одним ID на одной реплике ждут своей очереди
+до получения соединения из пула. PostgreSQL упорядочивает вызовы между
+репликами. В транзакции действует `lock_timeout` до 100 мс на каждое
+ожидание блокировки. Меньший ненулевой лимит соединения сохраняется.
+Полное время запроса включает очередь, получение соединения, проверки и
+при необходимости сверку COMMIT. [Репозиторий отмены](../../../internal/repo/kaname/pg/operation_owner.go),
+[лимит ожидания](../../../internal/repo/kaname/pg/operation_cancel_wait.go)
 
-```mermaid
-sequenceDiagram
-    autonumber
-    participant Cli
-    participant GW as api-gateway
-    participant IAM
-    participant Op as operations.NewFromContext
+### Списки
 
-    Cli->>GW: gRPC + Authorization: Bearer <JWT>
-    GW->>GW: OIDC JWKS validate
-    GW->>GW: LookupSubject (InternalIAMService) → usr_alice / sva_ci
-    GW->>IAM: gRPC + x-kacho-principal-type: user<br/>x-kacho-principal-id: usr_alice<br/>x-kacho-principal-display-name: alice@x
-    IAM->>IAM: grpcsrv.UnaryPrincipalExtract interceptor<br/>→ ctx с operations.Principal{type,id,name}
-    IAM->>Op: operations.NewFromContext(ctx, "iop", desc, metadata)
-    Op-->>IAM: Operation{principal_type=user, principal_id=usr_alice, ...}
-    Note over IAM,Op: Если metadata пуст (bootstrap-path) →<br/>principal = ('system','bootstrap','kaname-bootstrap')
-```
+`OperationService` предоставляет `Get` и `Cancel`. Историю с курсором
+предоставляют службы аккаунтов, проектов, пользователей, сервисных аккаунтов,
+групп, ролей и привязок доступа через их `ListOperations`. Агрегированный
+журнал аккаунта доступен через `AccountService.ListAllOperations` с
+отдельной проверкой полномочий. [Области и режимы истории](../architecture/operations-visibility-privacy.md)
 
-## API surface (`OperationService` через corelib)
+### Пример
 
-| RPC      | Sync/Async | Описание                                          |
-|----------|------------|---------------------------------------------------|
-| `Get`    | sync       | Получает Operation по id.                          |
-| `Cancel` | sync       | Для большинства IAM no-op (быстрые операции).     |
-
-> [!note] Здесь стояла третья строка — списочный RPC с фильтрами по принципалу,
-> состоянию и возрасту
-> Такого метода у домен-агностичного контракта операций нет: он объявляет ровно два —
-> получение по идентификатору и отмену. Ни фильтра по принципалу, ни по флагу
-> завершённости, ни по возрасту не существует нигде: областные списки ниже принимают
-> только идентификатор владельца, размер страницы и курсор. Строка описывала
-> возможность, которой не было, и **исполняемая половина документа была написана по
-> ней** — команда опроса в разделе «Как пользоваться» звала именно этот список.
-
-### REST mapping
-
-`OperationService` — **домен-агностичный** контракт фундамента (`corelib.operation`, файл
-`corelib/operation/operation_service.proto` дерева контрактов платформы),
-поэтому его пути не несут имени сервиса; шлюз выбирает бэкенд по 3-символьному префиксу
-id (`iop` → iam) в `gateway/internal/opsproxy/proxy.go`.
-
-| HTTP    | Path                                       | gRPC mapping                |
-|---------|--------------------------------------------|------------------------------|
-| GET     | `/operations/{operation_id}`               | `OperationService.Get`       |
-| POST    | `/operations/{operation_id}:cancel`        | `OperationService.Cancel`    |
-
-Списки операций — **всегда в области своего ресурса**, отдельным RPC владельца:
-`/iam/v1/accounts/{account_id}/operations`, `.../projects/{project_id}/operations`,
-`.../users/{user_id}/operations`, `.../serviceAccounts/{service_account_id}/operations`,
-`.../groups/{group_id}/operations`, `.../roles/{role_id}/operations`,
-`.../accessBindings/{access_binding_id}/operations`, плюс аккаунт-широкий
-`/iam/v1/accounts/{account_id}/operations:all` и админ-дамп `/iam/v1/internal/operations`
-(cluster-internal).
-
-> [!note] Здесь стояли три пути под собственным доменом сервиса и `List` без области
-> Ни одного из них край не обслуживает: `OperationService` домен-агностичен, а
-> списочного RPC без ресурса-владельца у него нет вовсе. Снятые адреса не
-> воспроизводятся — процитированные, они читаются как живые маршруты.
-
-## Конфигурация
-
-**Настраиваемых снаружи ручек у этой подсистемы в iam нет.** Предикат:
-`grep -rhoE 'KANAME_OPS_[A-Z0-9]*'` по всему дереву даёт **ноль** вхождений
-(замер 2026-08-06). Параметры берутся из умолчаний общего пакета — период
-фонового обхода бесхозных операций задан `operations.ReconcilerConfig` (30 s,
-`pkg/operations/reconciler.go`), а сама постановка идёт в `pkg/operations`
-(`Run`), не отдельным пулом воркеров с настраиваемым размером.
-
-> [!note] Здесь стояла таблица из трёх переменных окружения — их нет ни одной
-> Прежняя редакция объявляла число воркеров, период тика и срок хранения
-> завершённых операций, каждую с YAML-двойником и дефолтом. Ни переменных, ни
-> YAML-ключей, ни механизма срока хранения в дереве нет (`grep -rni retention`
-> по общему пакету операций — ноль). Имена не воспроизводятся: в обратных
-> кавычках они читаются как живые ручки, которые кто-нибудь пропишет в чарт.
-
-## Как пользоваться
+После вызова команды сохраните ID операции. При неопределённом ответе
+`Cancel` используйте тот же ID. Команды ниже обращаются к публичному
+REST-входу с заданными `KANAME_URL`, `TOKEN` и `OP`.
 
 ```bash
-# Любой mutating RPC возвращает Operation.
-OP=$(curl -s -X POST http://localhost:18080/iam/v1/accounts \
-  -H "Authorization: Bearer $TOKEN" \
-  -d '{"name":"foo"}' | jq -r .id)
-echo "Operation: $OP"
+curl --silent --show-error --fail-with-body \
+  -H "Authorization: Bearer $TOKEN" "$KANAME_URL/operations/$OP"
 
-# Poll до done. Путь домен-агностичен — без имени сервиса в начале.
-while true; do
-  R=$(curl -s "http://localhost:18080/operations/$OP" -H "Authorization: Bearer $TOKEN")
-  if [ "$(echo "$R" | jq -r .done)" = "true" ]; then
-    echo "$R" | jq
-    break
-  fi
-  sleep 0.5
-done
-
-# Список операций — только в области ресурса-владельца, курсором.
-curl "http://localhost:18080/iam/v1/accounts/$ACC_ID/operations:all?pageSize=20" \
-  -H "Authorization: Bearer $TOKEN"
+curl --silent --show-error --fail-with-body --include -X POST \
+  -H "Authorization: Bearer $TOKEN" "$KANAME_URL/operations/$OP:cancel"
 ```
 
-> [!note] Обе команды выше звали пути, которых край не обслуживает
-> Опрос шёл под собственным доменом сервиса, а «список операций принципала» — по
-> адресу, у которого нет ни маршрута, ни RPC, ни фильтра по принципалу (см. врезку
-> к таблице поверхности выше). Таблица маршрутов в этом же документе была приведена
-> к дереву раньше, чем команды, — и полсотни строк документ противоречил сам себе,
-> причём ложным было именно то, что копируют в терминал. Снятые адреса здесь не
-> воспроизводятся: процитированные, они читаются как живые.
->
-> Хук свежести этого не поймал и не мог: он обнуляет каждую строку внутри
-> огороженного блока, то есть исполняемую половину документа не читает вовсе.
-> Поэтому правка по хуку обязана сопровождаться чтением документа целиком.
+При опросе делайте паузу между запросами и ограничьте общее время ожидания.
+Повтор отмены использует тот же ID операции. Правила повтора самой команды
+зависят от её ключа идемпотентности и подтверждённого результата.
 
-### Anti-replay для secret-носящих operations
+## Выполнение и восстановление
 
-`operationspb.Handler.Get` (общий слой `pkg/operations/operationspb`) имеет anti-leak guard:
+Например, `AccountService.Create` записывает операцию и исходный допуск до
+запуска фонового исполнителя. Исполнитель получает попытку и проверяет
+право применения перед COMMIT. Подтверждение эффекта сохраняется в
+транзакции изменения ресурса вместе с аудитом и обязательствами. Для
+части команд там же сохраняется точный терминальный ответ.
+[Создание аккаунта](../../../internal/apps/kaname/api/account/create.go),
+[диспетчер операций](../../../internal/apps/kaname/shared/operation_execution.go)
 
-- Если operation содержит проторесповс с secret-field (`IssueSAKeyResponse`),
-- И principal anonymous (`system` / unauth),
-- Возвращается `NOT_FOUND` (даже если operation существует).
+Каждая реплика начинает восстановление при запуске. Следующий проход
+начинается через 5 секунд после конца предыдущего. На проход выделено
+3 секунды и до 128 попыток выбора операции. PostgreSQL отдаёт по одной
+доступной записи с пропуском занятых строк. Операции текущего поколения
+с живой арендой ждут срока по часам БД. Если поколение протокола нельзя
+подтвердить после выбора строки, реплика освобождает блокировку и
+останавливает проход. Новый проход начинается через штатные 5 секунд. [Расписание](../../../cmd/kaname/recovery.go),
+[выбор записей](../../../internal/repo/kaname/pg/operation_recovery.go)
 
-См. пробы общего слоя — `pkg/operations/operationspb/handler_test.go` (полоса сведена туда).
+Зафиксированный эффект может завершиться краткой квитанцией. При
+доказанном отсутствии эффекта после срока операция получает терминальную
+ошибку прерывания. Неясный или противоречивый исход остаётся незавершённым
+с отметкой для разбора. Для комбинированного отзыва токенов восстановление
+сохраняет первый подтверждённый этап и отдельно проверяет, можно ли
+завершить второй. [Варианты восстановления](../architecture/active-active-operation-inventory.md#отмена-и-восстановление)
 
-### Типичные ошибки
+При потере ответа COMMIT отмена и восстановление сверяют точную запись и
+статус исходной транзакции на другом соединении с подтверждённым primary.
+Пока сверка недоступна, клиент может получить временный отказ. Восстановление
+учитывает завершённую операцию только после подтверждения фиксации.
+[Сверка отмены](../../../internal/repo/kaname/pg/operation_cancel_commit.go),
+[сверка восстановления](../../../internal/repo/kaname/pg/operation_recovery_commit.go)
 
-| Сценарий                              | gRPC code             | HTTP | Текст                                          |
-|---------------------------------------|------------------------|------|------------------------------------------------|
-| operation_id не найден                | `NOT_FOUND`            | 404  | `operation iop_xxx not found`                  |
-| Anonymous Get на secret-operation     | `NOT_FOUND`            | 404  | (anti-leak — выглядит как not-found)           |
-| Operation.done=false, Cancel          | `OK`                   | 200  | no-op (IAM operations sync)                    |
+## Хранение записей
 
-## Как воспроизвести локально
+При старте Kaname запускает `operations.StartRetentionSweep` из закреплённой
+версии Corelib. Уборка выбирает завершённые записи по `modified_at` и часам БД.
+Порог составляет 7 суток и 5 минут. После удаления строки исход через
+`Get` больше недоступен. Аудит эффекта хранится отдельно. Очистка старых
+ответов, содержащих одноразовые поля, тоже выполняется отдельно.
+[Подключение уборки](../../../cmd/kaname/serve.go), [версия Corelib](../../../go.mod),
+[очистка ответов](../acceptance/active-active-response-cleanup.md)
 
-Команды запускаются **от корня репозитория**: дерево одно, соседних репозиториев
-стенда и сервиса рядом с ним нет.
+## Проверки
+
+Тесты публичного обработчика покрывают проверку владельца, краткую
+квитанцию и передачу временного отказа в gRPC.
+[Тесты обработчика](../../../internal/apps/kaname/shared/public_operations_test.go)
 
 ```bash
-# psql:
-make -C deploy psql SVC=iam
-# > SELECT id, description, done, principal_type, principal_id, principal_display_name FROM kaname.operations LIMIT 20;
-# > SELECT count(*) FROM kaname.operations WHERE done=false;     -- in-flight
-
-# Anti-leak: полоса владения операцией сведена в общий слой, и пробы живут там же
-# — pkg/operations/operationspb/handler_test.go. Прежде здесь стояла команда,
-# указывавшая на снятый файл iam: она матчила НОЛЬ проб и выходила нулём, то есть
-# была ровно тем, о чём предупреждает строка ниже.
-#
-# Имя в -run обязано совпадать хоть с одной пробой: -run, не совпавший ни с чем,
-# печатает «no tests to run» и выходит НУЛЁМ — команда выглядит исполненной.
-go test -short -count=1 -timeout 60s \
-  -run "TestAnonymousGetsNotFoundAndNeverReachesRepo|TestForeignAndMissingAreByteIdentical|TestOwnerIsServedAndOwnerKeyComesFromContext" \
-  ./pkg/operations/operationspb/
+go test -short -count=1 -timeout 60s ./internal/apps/kaname/shared \
+  -run '^TestOperation(Get_CredentialReceiptSurvivesOldRowsWithoutOneTimeFields|Cancel_ForeignAndMissingAreIndistinguishable|CancelPublicOutcome)$'
 ```
 
-## Подробности реализации
-
-- **Repo:** общий `pkg/operations` (`repo.go`); iam добавляет поверх него редактор
-  секретов в ответе — `internal/repo/kaname/pg/ops_response_redactor.go`. Отдельного
-  файла-репозитория операций у iam нет.
-- **Handler:** `pkg/operations/operationspb/handler.go` + `handler_test.go` (общий слой).
-- **Wiring:** `cmd/kaname/serve.go::operations.NewRepo(pool, "kaname")`.
-- **Исполнение:** use-case зовёт `operations.Run` (`pkg/operations`) сразу после
-  writer-TX; IAM-операции в основном завершаются тут же (sync-ish). Бэкстопом стоит
-  реконсайлер бесхозных операций — `cmd/kaname/recovery.go` (`startLROReconciler`),
-  boot-обход плюс периодический.
-- **Migration extension:** `internal/repo/kaname/pg/migrations_iam_extensions_integration_test.go`
-  гарантирует, что `principal_*` колонки добавлены поверх corelib baseline.
-- **Principal sources:**
-  - Public-API: api-gateway interceptor → metadata headers → `UnaryPrincipalExtract`.
-  - Internal-API: caller передает metadata напрямую (admin tooling); либо
-    bootstrap (`system/bootstrap`).
-
-## Gotchas / известные ограничения
-
-- **`iop`-prefix НЕ `opr`/`acc`** — иначе api-gateway routing коллизия.
-- **Operation reuse** — нельзя reuse id; каждое RPC создает новый.
-- **Срока хранения нет.** Прежняя редакция обещала удаление завершённых операций
-  через 30 дней «cleanup-петлёй воркера»: такой петли в общем пакете операций не
-  существует (`grep -rni retention` — ноль), строки живут, пока их кто-нибудь не
-  удалит. Это открытый долг, а не поведение; audit-trail при этом живёт отдельно
-  в `audit_outbox`.
+Интеграционные тесты проверяют гонку отмены с фиксацией эффекта, чтение и
+отмену через оба публичных транспорта и восстановление на PostgreSQL.
+[Отмена и эффект](../../../internal/repo/kaname/pg/operation_execution_cancel_integration_test.go),
+[отмена при потере ответа COMMIT](../../../internal/repo/kaname/pg/operation_cancel_commit_integration_test.go),
+[восстановление](../../../internal/repo/kaname/pg/operation_recovery_integration_test.go)
 
 ## Связанные компоненты
 
-- [`05-sa-keys.md`](05-sa-keys.md) — secret-redactor работает поверх operations.
-- [`32-observability.md`](32-observability.md) — metrics на in-flight count + done latency.
-- `pkg/operations` — базовая реализация.
-
-## Ссылки на код
-
-- `pkg/operations/operationspb/handler.go`
-- `internal/repo/kaname/pg/ops_response_redactor.go`
-- `internal/migrations/0001_initial.sql` (IAM extension — колонки принципала)
-- `cmd/kaname/serve.go` (`operations.NewRepo(pool, "kaname")`)
-- `cmd/kaname/recovery.go` (реконсайлер бесхозных операций)
-- `pkg/operations/`
+- [Ключи сервисных аккаунтов](05-sa-keys.md)
+- [Наблюдаемость](32-observability.md)

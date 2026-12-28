@@ -21,6 +21,7 @@ import (
 // This test requires a local PostgreSQL 16 server with a postgres login that
 // may create a test database and test logins. Each run owns its own fixtures.
 func TestManagedResponseReviewPostgreSQL(t *testing.T) {
+	t.Setenv("KANAME_OPERATION_WRITER_BINDING", fmt.Sprintf("%064x", 1))
 	ctx := t.Context()
 	socket := os.Getenv("KANAME_OPERATOR_RESPONSE_REVIEW_TEST_SOCKET")
 	if !filepath.IsAbs(socket) {
@@ -77,6 +78,14 @@ func TestManagedResponseReviewPostgreSQL(t *testing.T) {
 	exec(admin, "CREATE DATABASE "+identifier(database)+" OWNER "+identifier(ownerRole)+" TEMPLATE template0")
 	cleanup("DROP DATABASE " + identifier(database))
 	owner := connect(database, ownerRole, "")
+	t.Run("operation enrollment for an existing Gen1 pair", func(t *testing.T) {
+		checkReusedOperationEnrollment(t, owner, connect(database, "postgres", ""), connect)
+	})
+	t.Run("provisioned operation bootstrap", func(t *testing.T) {
+		checkProvisionedOperationBootstrap(t, connect(database, "postgres", ""), runtimeRole, observerRole, func() *pgx.Conn {
+			return connect(database, ownerRole, "")
+		})
+	})
 	exec(owner, "CREATE SCHEMA kaname")
 	var elevated bool
 	if err := owner.QueryRow(ctx, `SELECT rolsuper OR pg_has_role('pg_read_all_stats','USAGE') FROM pg_roles WHERE rolname=current_user`).Scan(&elevated); err != nil || elevated {
@@ -161,4 +170,42 @@ func TestManagedResponseReviewPostgreSQL(t *testing.T) {
 	if err != nil || got.Database != final.Database || checks != 4 {
 		t.Fatalf("repeat changed completed evidence: %+v %v checks=%d", got, err, checks)
 	}
+	t.Run("restore invalidates the previous operation approval", func(t *testing.T) {
+		exec(owner, `CREATE TABLE goose_db_version (id serial PRIMARY KEY, version_id bigint, is_applied boolean);
+			INSERT INTO goose_db_version(version_id,is_applied) VALUES(1,true),(20261227070000,true);
+			CREATE MATERIALIZED VIEW kaname.operation_execution_instance AS SELECT gen_random_uuid() AS instance_id,
+				left(pg_walfile_name(pg_current_wal_insert_lsn()),8) AS primary_timeline;
+			ALTER TABLE kaname.delivery_protocol ADD operation_instance uuid, ADD operation_epoch uuid,
+				ADD operation_attachment text, ADD operation_seal uuid, ADD operation_timeline text, ADD operation_approved_epoch uuid;
+			UPDATE kaname.delivery_protocol SET operation_instance=(SELECT instance_id FROM kaname.operation_execution_instance),
+				operation_epoch=gen_random_uuid(), response_review_pending=true, operation_attachment=lpad('1',64,'0'),
+				operation_timeline=(SELECT primary_timeline FROM kaname.operation_execution_instance)`)
+		if _, err := read(bind(final), proof); !errors.Is(err, errMissingOperationRelease) {
+			t.Fatalf("old image accepted new schema: %v", err)
+		}
+		if err := os.WriteFile(filepath.Join(filepath.Dir(marker), operationManifestName),
+			[]byte(fmt.Sprintf("1\n%d\n", operationMigrationVersion)), 0600); err != nil {
+			t.Fatal(err)
+		}
+		pending := current()
+		if !*pending.ResponseReviewPending || pending.Database == final.Database {
+			t.Fatal("new operation protocol did not require new confirmation")
+		}
+		if _, err := read(bind(final), proof); err != nil || checks != 4 {
+			t.Fatalf("earlier confirmation passed through to the new protocol: %v", err)
+		}
+		// The normal review cannot adopt a restored database. Even a
+		// current approval cannot replace the separate restore decision.
+		exec(owner, "REFRESH MATERIALIZED VIEW kaname.operation_execution_instance")
+		copied := current()
+		if !*copied.ResponseReviewPending || copied.Database == pending.Database {
+			t.Fatal("logical restore reused the source identity")
+		}
+		for _, approval := range []deliveryApproval{bind(pending), bind(copied)} {
+			got, err := read(approval, proof)
+			if err != nil || !*got.ResponseReviewPending || got.Database != copied.Database || checks != 4 {
+				t.Fatalf("ordinary approval adopted an unresolved restore: %v", err)
+			}
+		}
+	})
 }

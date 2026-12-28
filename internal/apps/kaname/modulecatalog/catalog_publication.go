@@ -17,6 +17,7 @@ import (
 	"github.com/PRO-Robotech/kaname/internal/granteffect"
 	"github.com/PRO-Robotech/kaname/internal/manifest"
 	"github.com/PRO-Robotech/kaname/internal/modelcompose"
+	"github.com/PRO-Robotech/kaname/internal/transaction"
 )
 
 // ErrPublicationOperatorDenied означает отказ в допуске оператора регистрации.
@@ -84,6 +85,15 @@ func PlanCatalogPublication(ctx context.Context, tx CatalogPublicationTxRunner, 
 // редакции и аудит одной транзакцией. Повтор принятой декларации возвращает
 // подтверждённую редакцию без новой записи.
 func ApplyCatalogPublication(ctx context.Context, tx CatalogPublicationTxRunner, module string, document []byte, maxBytes int, expectedState string) (PublishedModel, error) {
+	return ApplyCatalogPublicationWithOperationResult(ctx, tx, module, document, maxBytes, expectedState, nil)
+}
+
+// ApplyCatalogPublicationWithOperationResult records both a published revision
+// and an accepted repeat inside the transaction that confirmed the decision.
+func ApplyCatalogPublicationWithOperationResult(ctx context.Context, tx CatalogPublicationTxRunner,
+	module string, document []byte, maxBytes int, expectedState string,
+	record func(context.Context, transaction.Tx, PublishedModel) error,
+) (PublishedModel, error) {
 	if expectedState == "" {
 		return PublishedModel{}, ErrExpectedStateRequired
 	}
@@ -104,13 +114,23 @@ func ApplyCatalogPublication(ctx context.Context, tx CatalogPublicationTxRunner,
 		}
 		if plan.Revision.Outcome == RevisionRepeat {
 			model = plan.Model
+		} else {
+			if plan.StateToken != expectedState {
+				return ErrStateMoved
+			}
+			model, err = plan.applyLocked(ctx, writer, who, document)
+			if err != nil {
+				return err
+			}
+		}
+		if record == nil {
 			return nil
 		}
-		if plan.StateToken != expectedState {
-			return ErrStateMoved
+		tx, err := catalogOperationTx(writer)
+		if err != nil {
+			return err
 		}
-		model, err = plan.applyLocked(ctx, writer, who, document)
-		return err
+		return record(ctx, tx, model)
 	})
 	if err != nil {
 		return PublishedModel{}, err

@@ -10,6 +10,7 @@ import (
 	"maps"
 	"time"
 
+	"github.com/PRO-Robotech/kaname/internal/apps/kaname/shared"
 	"github.com/PRO-Robotech/kaname/internal/domain"
 	iamerr "github.com/PRO-Robotech/kaname/internal/errors"
 	"github.com/PRO-Robotech/kaname/internal/granteffect"
@@ -85,7 +86,10 @@ func (e *enrolledServiceAccountCreation) CreateServiceAccount(ctx context.Contex
 		if errors.Is(err, kaname.ErrCapturedProducerInsufficient) {
 			return iamerr.Wrapf(iamerr.ErrPermissionDenied, "Grant authority denied")
 		}
-		return err
+		if err != nil {
+			return err
+		}
+		return shared.RecordOperationEffect(ctx, a.Tx)
 	})
 	if err != nil {
 		return domain.ServiceAccount{}, serviceAccountCreationError(err, target)

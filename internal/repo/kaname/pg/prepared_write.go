@@ -174,6 +174,7 @@ func runPreparedAttempts[T preparedTransaction](ctx context.Context, open func(c
 				cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 				defer cancel()
 				err = preparedEntryFailure(err, tx.Rollback(cleanup))
+				shared.ObserveOperationCleanup(attemptCtx, err)
 			}()
 			if err = ctx.Err(); err != nil {
 				return err

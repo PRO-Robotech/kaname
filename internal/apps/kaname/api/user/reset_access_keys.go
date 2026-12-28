@@ -185,7 +185,7 @@ func (u *ResetAccessKeysUseCase) Execute(ctx context.Context, id domain.UserID) 
 		return nil, u.storeErr(ctx, "create-operation", fmt.Errorf("reset access keys: create operation: %w", err))
 	}
 	actor := authzguard.PrincipalUserID(ctx)
-	operations.Run(ctx, u.opsRepo, op.ID, func(ctx context.Context) (*anypb.Any, error) {
+	shared.RunOperation(ctx, u.opsRepo, op.ID, func(ctx context.Context) (*anypb.Any, error) {
 		return u.doReset(ctx, current, actor)
 	})
 	return &op, nil
@@ -243,11 +243,18 @@ func (u *ResetAccessKeysUseCase) doReset(ctx context.Context, subject domain.Use
 	}); err != nil {
 		return nil, u.storeErr(ctx, "audit", err)
 	}
+	response, err := marshalUser(subject)
+	if err != nil {
+		return nil, err
+	}
+	if err := shared.RecordOperationEffect(ctx, w); err != nil {
+		return nil, u.storeErr(ctx, "record-effect", err)
+	}
 	if err := w.Commit(ctx); err != nil {
 		return nil, u.storeErr(ctx, "commit", err)
 	}
 	committed = true
-	return marshalUser(subject)
+	return response, nil
 }
 
 // storeErr — отказ хранилища на пути операции: класс — общим преобразователем,

@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/PRO-Robotech/corelib/ids"
+	"github.com/PRO-Robotech/corelib/operations"
 	gdapp "github.com/PRO-Robotech/kaname/internal/apps/kaname/api/grant_delegation"
 	"github.com/PRO-Robotech/kaname/internal/domain"
 	kaname "github.com/PRO-Robotech/kaname/internal/repo/kaname"
@@ -19,6 +20,8 @@ import (
 	kanamepg "github.com/PRO-Robotech/kaname/internal/repo/kaname/pg"
 	"github.com/PRO-Robotech/kaname/internal/testsupport/bindingset"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/jackc/pgx/v5/pgconn/ctxwatch"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/stretchr/testify/require"
 	"google.golang.org/grpc/codes"
@@ -289,6 +292,11 @@ func TestGrantDelegationStagedRevokeOneSlotCompleteOrCancel(t *testing.T) {
 			cfg := w.r.runtime.Config()
 			cfg.MaxConns = 1
 			cfg.MinConns = 0
+			// Match the service pool's PostgreSQL cancellation request. The
+			// worker can then receive confirmation of its own ROLLBACK.
+			cfg.ConnConfig.BuildContextWatcherHandler = func(conn *pgconn.PgConn) ctxwatch.Handler {
+				return &pgconn.CancelRequestContextWatcherHandler{Conn: conn, DeadlineDelay: 500 * time.Millisecond}
+			}
 			pool, err := pgxpool.NewWithConfig(w.r.ctx, cfg)
 			require.NoError(t, err)
 			t.Cleanup(pool.Close)
@@ -312,6 +320,9 @@ func TestGrantDelegationStagedRevokeOneSlotCompleteOrCancel(t *testing.T) {
 			require.EqualValues(t, 1, pool.Stat().AcquiredConns())
 			if cancelled {
 				cancel()
+				// Keep the competing lock held until the canceled worker has
+				// received its query result and completed transaction cleanup.
+				require.NoError(t, operations.Wait(w.r.ctx))
 			}
 			require.NoError(t, blocker.Commit(w.r.ctx))
 			done := awaitOperation(t, w.r.ctx, w.ops, op.ID)

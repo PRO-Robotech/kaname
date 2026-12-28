@@ -262,7 +262,7 @@ func (s rolePolicySelection) runPrepared(ctx context.Context, repo Repo, cat cat
 				return out, iamerr.Wrapf(iamerr.ErrUnavailable, "Prepared role authoring unavailable")
 			}
 		}
-		return shared.DoWithWriteTx(ctx, repo, func(ctx context.Context, w Writer) (domain.Role, error) {
+		return shared.DoWithOperationTx(ctx, repo, func(ctx context.Context, w Writer) (domain.Role, error) {
 			attemptCatalog := roleMutationFallback(ctx, w, cat)
 			out, err := body(ctx, w, attemptCatalog)
 			if err != nil {
@@ -357,6 +357,9 @@ func (s rolePolicySelection) runPrepared(ctx context.Context, repo Repo, cat cat
 		}
 		if conflict != nil {
 			conflict.Phase = "commit-role"
+		}
+		if err = shared.RecordOperationEffect(ctx, w); err != nil {
+			return domain.Role{}, err
 		}
 		if err = w.Commit(ctx); err != nil {
 			return domain.Role{}, err

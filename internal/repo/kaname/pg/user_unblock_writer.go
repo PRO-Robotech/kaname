@@ -10,6 +10,7 @@ import (
 	"log/slog"
 	"time"
 
+	"github.com/PRO-Robotech/kaname/internal/apps/kaname/shared"
 	"github.com/PRO-Robotech/kaname/internal/authzsnapshot"
 	"github.com/PRO-Robotech/kaname/internal/domain"
 	iamerr "github.com/PRO-Robotech/kaname/internal/errors"
@@ -127,10 +128,11 @@ func (p *UserUnblockWriter) UnblockUser(ctx context.Context, actor domain.Subjec
 	}, func(attempt context.Context, reserved *userUnblockReserved) error {
 		var applyErr error
 		response, applyErr = reserved.execute(attempt, work, &stage)
-		if applyErr == nil {
-			stage = unblockStageFinalize
+		if applyErr != nil {
+			return applyErr
 		}
-		return applyErr
+		stage = unblockStageFinalize
+		return shared.RecordOperationEffect(attempt, reserved.tx)
 	})
 	if reservationConflicts != 0 {
 		// Report after leaving the transaction, including retries that recovered.

@@ -14,11 +14,16 @@ import (
 	"errors"
 	"time"
 
+	"github.com/PRO-Robotech/corelib/operations"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
+	"google.golang.org/protobuf/types/known/anypb"
 
+	interactiveclient "github.com/PRO-Robotech/kaname/internal/apps/kaname/api/interactive_client"
+	"github.com/PRO-Robotech/kaname/internal/apps/kaname/shared"
 	"github.com/PRO-Robotech/kaname/internal/domain"
 	iamerr "github.com/PRO-Robotech/kaname/internal/errors"
+	iamv1 "github.com/PRO-Robotech/kaname/pkg/api/kaname/cloud/iam/v1"
 )
 
 // interactiveClientCols — the column list every read shares, so a column added
@@ -81,12 +86,91 @@ func isInteractiveClientProducedValueCheck(table, constraint string) bool {
 
 // InteractiveClientRepo — reads and writes kaname.interactive_clients.
 type InteractiveClientRepo struct {
-	pool *pgxpool.Pool
+	pool     *pgxpool.Pool
+	mutation interface {
+		QueryRow(context.Context, string, ...any) pgx.Row
+	}
+	admission *interactiveClientMutation
 }
 
 // NewInteractiveClientRepo — constructor. Composition root: cmd/kaname/wiring.go.
 func NewInteractiveClientRepo(pool *pgxpool.Pool) *InteractiveClientRepo {
-	return &InteractiveClientRepo{pool: pool}
+	return &InteractiveClientRepo{pool: pool, mutation: pool}
+}
+
+type interactiveClientMutation struct {
+	verb string
+	id   domain.InteractiveClientID
+	used bool
+}
+
+func interactiveClientOperationTarget(metadata *anypb.Any) (interactiveClientMutation, error) {
+	if metadata == nil {
+		return interactiveClientMutation{}, iamerr.ErrUnavailable
+	}
+	msg, err := metadata.UnmarshalNew()
+	if err != nil {
+		return interactiveClientMutation{}, iamerr.ErrUnavailable
+	}
+	switch m := msg.(type) {
+	case *iamv1.CreateInteractiveClientMetadata:
+		return interactiveClientMutation{verb: "create", id: domain.InteractiveClientID(m.GetInteractiveClientId())}, nil
+	case *iamv1.UpdateInteractiveClientMetadata:
+		return interactiveClientMutation{verb: "update", id: domain.InteractiveClientID(m.GetInteractiveClientId())}, nil
+	case *iamv1.DeleteInteractiveClientMetadata:
+		return interactiveClientMutation{verb: "delete", id: domain.InteractiveClientID(m.GetInteractiveClientId())}, nil
+	default:
+		return interactiveClientMutation{}, iamerr.ErrUnavailable
+	}
+}
+
+func (r *InteractiveClientRepo) allowClientMutation(verb string, id domain.InteractiveClientID) bool {
+	if r.admission == nil {
+		return true
+	}
+	if r.admission.used || r.admission.verb != verb || r.admission.id != id {
+		return false
+	}
+	r.admission.used = true
+	return true
+}
+
+// CommitClientOperation exposes only the writer scoped to this transaction.
+// No provider call, credential minting or second pool checkout under its locks.
+func (r *InteractiveClientRepo) CommitClientOperation(ctx context.Context, op operations.Operation, apply func(interactiveclient.ClientMutations) (*anypb.Any, error)) error {
+	attempt, _ := shared.OperationExecutionFromContext(ctx)
+	bound, ok := attempt.(*operationExecution)
+	caller := operations.PrincipalFromContext(ctx)
+	if !ok || bound.id != op.ID || caller.ID != op.Principal.ID || caller.Type != op.Principal.Type {
+		return iamerr.ErrUnavailable
+	}
+	admission, err := interactiveClientOperationTarget(op.Metadata)
+	if err != nil || admission.id == "" {
+		return iamerr.ErrUnavailable
+	}
+	return pgx.BeginTxFunc(ctx, r.pool, pgx.TxOptions{}, func(tx pgx.Tx) error {
+		reply, err := apply(&InteractiveClientRepo{mutation: tx, admission: &admission})
+		if err != nil {
+			return err
+		}
+		if !admission.used {
+			return iamerr.ErrUnavailable
+		}
+		// Check the exact admission last, without waiting while holding the client.
+		var matched bool
+		err = tx.QueryRow(ctx, `SELECT true FROM ONLY kaname.operations
+			WHERE id=$1 AND execution_token=$2 AND NOT done AND resource_id=$3
+			  AND principal_type=$4 AND principal_id=$5 AND metadata_type=$6 AND metadata_data=$7
+			FOR NO KEY UPDATE NOWAIT`, op.ID, bound.token, admission.id, op.Principal.Type, op.Principal.ID,
+			op.Metadata.TypeUrl, op.Metadata.Value).Scan(&matched)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return iamerr.ErrUnavailable
+		}
+		if err != nil {
+			return err
+		}
+		return shared.RecordOperationResult(ctx, tx, nil, reply)
+	})
 }
 
 // Get — direct-read lane: this is iam's OWN resource, so a well-formed id with
@@ -190,6 +274,9 @@ func (r *InteractiveClientRepo) List(
 // на выход `domain.LoginVerifier.Reveal` дано ЭТОМУ оператору гейтом
 // `internal/check` `TestLoginVerifierStaysInside`.
 func (r *InteractiveClientRepo) Insert(ctx context.Context, c domain.InteractiveClient, material domain.LoginVerifier) (domain.InteractiveClient, error) {
+	if !r.allowClientMutation("create", c.ID) {
+		return domain.InteractiveClient{}, iamerr.ErrUnavailable
+	}
 	labels, err := json.Marshal(nonNilLabels(c.Labels))
 	if err != nil {
 		return domain.InteractiveClient{}, iamerr.Wrapf(iamerr.ErrInternal, "marshal labels")
@@ -202,7 +289,7 @@ func (r *InteractiveClientRepo) Insert(ctx context.Context, c domain.Interactive
 		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,
 			$12::text, CASE WHEN $12::text = '' THEN NULL ELSE now() END)
 		RETURNING ` + interactiveClientCols
-	out, err := scanInteractiveClient(r.pool.QueryRow(ctx, q,
+	out, err := scanInteractiveClient(r.mutation.QueryRow(ctx, q,
 		string(c.ID), string(c.Name), string(c.Description), labels,
 		nonNilStrings(c.RedirectURIs), nonNilStrings(c.PostLogoutRedirectURIs),
 		c.ClientID, nonNilStrings(c.Audiences), nonNilStrings(c.GrantTypes),
@@ -219,6 +306,9 @@ func (r *InteractiveClientRepo) Insert(ctx context.Context, c domain.Interactive
 // RETURNING so the "does it still exist" question and the write are one act; a
 // zero-row result is the absence, not a race we lost after checking.
 func (r *InteractiveClientRepo) Update(ctx context.Context, c domain.InteractiveClient) (domain.InteractiveClient, error) {
+	if !r.allowClientMutation("update", c.ID) {
+		return domain.InteractiveClient{}, iamerr.ErrUnavailable
+	}
 	labels, err := json.Marshal(nonNilLabels(c.Labels))
 	if err != nil {
 		return domain.InteractiveClient{}, iamerr.Wrapf(iamerr.ErrInternal, "marshal labels")
@@ -228,7 +318,7 @@ func (r *InteractiveClientRepo) Update(ctx context.Context, c domain.Interactive
 		    redirect_uris = $5, post_logout_redirect_uris = $6
 		WHERE id = $1
 		RETURNING ` + interactiveClientCols
-	out, err := scanInteractiveClient(r.pool.QueryRow(ctx, q,
+	out, err := scanInteractiveClient(r.mutation.QueryRow(ctx, q,
 		string(c.ID), string(c.Name), string(c.Description), labels,
 		nonNilStrings(c.RedirectURIs), nonNilStrings(c.PostLogoutRedirectURIs),
 	))
@@ -249,8 +339,11 @@ func (r *InteractiveClientRepo) Update(ctx context.Context, c domain.Interactive
 // owed. Collapsing the two here would have made "already gone" and "just
 // removed" indistinguishable to the only code that must tell them apart.
 func (r *InteractiveClientRepo) Delete(ctx context.Context, id domain.InteractiveClientID) (domain.InteractiveClient, bool, error) {
+	if !r.allowClientMutation("delete", id) {
+		return domain.InteractiveClient{}, false, iamerr.ErrUnavailable
+	}
 	const q = `DELETE FROM interactive_clients WHERE id = $1 RETURNING ` + interactiveClientCols
-	out, err := scanInteractiveClient(r.pool.QueryRow(ctx, q, string(id)))
+	out, err := scanInteractiveClient(r.mutation.QueryRow(ctx, q, string(id)))
 	if errors.Is(err, pgx.ErrNoRows) {
 		return domain.InteractiveClient{}, false, nil
 	}

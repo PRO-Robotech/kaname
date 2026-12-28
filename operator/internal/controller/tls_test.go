@@ -368,7 +368,7 @@ func TestTLSCertManagerBootstrapsDistinctRootsForCNPGAndCSI(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	cluster := postgres.Cluster.(*unstructured.Unstructured)
+	cluster := postgres.Cluster
 	for _, field := range []string{"serverCASecret", "clientCASecret"} {
 		name, _, _ := unstructured.NestedString(cluster.Object, "spec", "certificates", field)
 		if name != bundle.Name {

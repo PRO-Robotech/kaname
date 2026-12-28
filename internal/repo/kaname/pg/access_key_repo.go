@@ -356,6 +356,8 @@ func deleteAccessKeysOfTx(ctx context.Context, tx pgx.Tx, userID domain.UserID) 
 
 type accessKeyWriter struct{ tx pgx.Tx }
 
+func (w *accessKeyWriter) operationEffectTx() pgx.Tx { return w.tx }
+
 // accessKeyRevokeWriter — писатель ключа и писатель сессии над одной
 // транзакцией: записи сессии снимает ДВЕРЬ писателя сессии
 // (`EndOtherSessions` → `endSessionsAndRevokeWhatTheyHold`), а не свой

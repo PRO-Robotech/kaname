@@ -10,6 +10,7 @@ import (
 	"maps"
 	"time"
 
+	"github.com/PRO-Robotech/kaname/internal/apps/kaname/shared"
 	"github.com/PRO-Robotech/kaname/internal/domain"
 	iamerr "github.com/PRO-Robotech/kaname/internal/errors"
 	"github.com/PRO-Robotech/kaname/internal/grantpolicy"
@@ -84,7 +85,10 @@ func (s *stagedAccountCreation) CreateAccount(ctx context.Context, request kanam
 	}, func(ctx context.Context, a *accountCreationAttempt) error {
 		var err error
 		created, err = s.execute(ctx, a, actor, request)
-		return err
+		if err != nil {
+			return err
+		}
+		return shared.RecordOperationEffect(ctx, a.Tx)
 	})
 	if err != nil {
 		return domain.Account{}, accountCreationWriteError(err, request.Account)

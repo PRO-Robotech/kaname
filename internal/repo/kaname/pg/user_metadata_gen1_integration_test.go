@@ -9,7 +9,7 @@ import (
 
 	"github.com/PRO-Robotech/corelib/operations"
 	userapp "github.com/PRO-Robotech/kaname/internal/apps/kaname/api/user"
-	"github.com/PRO-Robotech/kaname/internal/callerorigin"
+	"github.com/PRO-Robotech/kaname/internal/apps/kaname/shared"
 	"github.com/PRO-Robotech/kaname/internal/domain"
 	kaname "github.com/PRO-Robotech/kaname/internal/repo/kaname"
 	kanamepg "github.com/PRO-Robotech/kaname/internal/repo/kaname/pg"
@@ -113,17 +113,16 @@ func TestUserMetadataGen1SignedOperations(t *testing.T) {
 			t.Run("public admission", func(t *testing.T) {
 				checkSignedLabelAdmission(t, r, actor, user, writer.CreateUserAccessLabelsOperation)
 			})
-			handler := userapp.NewHandler(nil, nil, userapp.NewUpdateUserUseCase(r.repo, w.ops), nil, nil, nil, nil).
+			ops, err := kanamepg.NewOperationRepo(r.runtime, shared.NewTerminalRefusalRepo(operations.NewRepo(r.runtime, "kaname")))
+			require.NoError(t, err)
+			handler := userapp.NewHandler(nil, nil, userapp.NewUpdateUserUseCase(r.repo, ops), nil, nil, nil, nil).
 				WithUserAccessLabelsWriter(writer)
-			caller := func(id string) context.Context {
-				return callerorigin.WithAssurance(callerorigin.With(declarerCtx(r.ctx, id), callerorigin.PresentedCredential), "1")
-			}
-			ctx := caller(actor)
+			ctx := signedUserTestLogin(t, r, operations.Principal{Type: "user", ID: actor})
 			engine := bindingStageEngine(t, r, nil)
 			checkRecipient := func(want bool) {
 				t.Helper()
 				require.NoError(t, engine.ReconcileBinding(ctx, binding))
-				allowed, err := w.door.Check(caller(recipient), "user:"+recipient, "v_get", "iam_user:"+user)
+				allowed, err := w.door.Check(declarerCtx(r.ctx, recipient), "user:"+recipient, "v_get", "iam_user:"+user)
 				require.NoError(t, err)
 				require.Equal(t, want, allowed)
 			}
@@ -132,7 +131,7 @@ func TestUserMetadataGen1SignedOperations(t *testing.T) {
 				op, err := handler.Update(ctx, &iamv1.UpdateUserRequest{UserId: user, Labels: labels, AccessLabels: access,
 					UpdateMask: &fieldmaskpb.FieldMask{Paths: mask}})
 				require.NoError(t, err)
-				return awaitOperation(t, ctx, w.ops, op.GetId())
+				return awaitOperation(t, ctx, ops, op.GetId())
 			}
 			snapshot := func() string {
 				t.Helper()
@@ -160,7 +159,7 @@ func TestUserMetadataGen1SignedOperations(t *testing.T) {
 					require.Equal(t, v, out.GetAccessLabels()[k])
 				}
 				var exact bool
-				require.NoError(t, r.runtime.QueryRow(ctx, `SELECT u.xmin=o.xmin AND o.user_access_labels AND o.done
+				require.NoError(t, r.runtime.QueryRow(ctx, `SELECT u.xmin=o.xmin AND o.user_access_labels AND o.done AND o.execution_token IS NOT NULL
 				 AND o.response_type=$3 AND o.response_data=$4 AND u.labels=$5::jsonb AND u.access_labels=$6::jsonb
 				 AND (SELECT count(*) FROM ONLY kaname.audit_outbox a WHERE a.xmin=u.xmin
 				      AND a.event_type='iam.user.updated' AND a.event_payload->>'resource_id'=u.id
@@ -176,11 +175,27 @@ func TestUserMetadataGen1SignedOperations(t *testing.T) {
 			checkRecipient(false)
 			before := snapshot()
 			labels := map[string]string{"team": "ordinary"}
-			denied := call(caller(w.outsider), labels, nil, "labels")
+			outsider := signedUserTestLogin(t, r, operations.Principal{Type: "user", ID: w.outsider})
+			denied := call(outsider, labels, nil, "labels")
 			require.NotNil(t, denied.Error)
 			require.Equal(t, int32(codes.PermissionDenied), denied.Error.Code, denied.Error.Message)
 			require.Equal(t, before, snapshot())
-			checkCommit(call(ctx, labels, nil, "labels"), labels, map[string]string{}, false, "labels")
+			request := &iamv1.UpdateUserRequest{UserId: user, Labels: labels,
+				UpdateMask: &fieldmaskpb.FieldMask{Paths: []string{"labels"}}}
+			admissionCounts := signedUserAdmissionCounts(t, r, user)
+			setOperationRecoveryGate(t, r.ctx, r.admin, true)
+			refused, err := handler.Update(ctx, request)
+			require.Nil(t, refused)
+			require.Equal(t, codes.Unavailable, status.Code(err), "%v", err)
+			require.Equal(t, shared.UnavailableMessage, status.Convert(err).Message())
+			require.Equal(t, admissionCounts, signedUserAdmissionCounts(t, r, user))
+			require.Equal(t, before, snapshot())
+			setOperationRecoveryGate(t, r.ctx, r.admin, false)
+			admitted, err := handler.Update(ctx, request)
+			require.NoError(t, err)
+			committed := awaitOperation(t, ctx, ops, admitted.GetId())
+			require.Equal(t, actor, committed.Principal.ID)
+			checkCommit(committed, labels, map[string]string{}, false, "labels")
 			checkRecipient(true)
 			before = snapshot()
 			labels = map[string]string{"team": "mixed"}
@@ -191,6 +206,14 @@ func TestUserMetadataGen1SignedOperations(t *testing.T) {
 			access := map[string]string{"classification": "internal"}
 			checkCommit(call(ctx, labels, access, "labels", "accessLabels"), labels, access, true, "labels", "access_labels")
 			before = snapshot()
+			noOp := call(ctx, labels, access, "labels", "accessLabels")
+			require.Nil(t, noOp.Error)
+			var unchanged iamv1.User
+			require.NoError(t, noOp.Response.UnmarshalTo(&unchanged))
+			require.Equal(t, labels, unchanged.GetLabels())
+			require.Equal(t, access, unchanged.GetAccessLabels())
+			require.NotNil(t, readOperationExecution(t, r.ctx, r.admin, noOp.ID).token)
+			require.Equal(t, before, snapshot())
 			require.NoError(t, owner.CloseAuthorityBundle(r.ctx))
 			_, err = handler.Update(ctx, &iamv1.UpdateUserRequest{UserId: user, Labels: map[string]string{"team": "closed"}})
 			require.Equal(t, codes.Unavailable, status.Code(err))

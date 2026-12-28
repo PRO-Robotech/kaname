@@ -15,6 +15,7 @@ import (
 
 	"github.com/PRO-Robotech/corelib/ids"
 	"github.com/PRO-Robotech/corelib/operations"
+	userapp "github.com/PRO-Robotech/kaname/internal/apps/kaname/api/user"
 	"github.com/PRO-Robotech/kaname/internal/apps/kaname/shared"
 	"github.com/PRO-Robotech/kaname/internal/callerorigin"
 	"github.com/PRO-Robotech/kaname/internal/clients"
@@ -395,6 +396,34 @@ func TestUserUnblockSignedGoExactPasswordContention(t *testing.T) {
 				fixture := userUnblockRetryFixtureWithIssuerLifetime(t, full, []string{unblockExpiresAfterReserve}, true)
 				testUserUnblockPasswordRetry(t, fixture, prefix, unblockExpiresAfterReserve, fixture.targets[0])
 			})
+		})
+	}
+}
+
+func TestSignedUserUnblockOperationExecution(t *testing.T) {
+	for _, generation := range []string{"Gen1", "FULL"} {
+		t.Run(generation, func(t *testing.T) {
+			f := userUnblockPasswordRetryFixture(t, generation == "FULL", []string{"fenced-worker"})
+			r := f.protocolRig
+			target := f.targets[0]
+			caller := signedUserTestLogin(t, r, operations.Principal{Type: "service_account", ID: f.actor})
+			ops, err := kanamepg.NewOperationRepo(r.runtime, shared.NewTerminalRefusalRepo(operations.NewRepo(r.runtime, "kaname")))
+			require.NoError(t, err)
+			handler := userapp.NewHandler(nil, nil, nil, nil, nil, nil, nil).WithSignedUnblockWriter(r.repo, ops,
+				func(context.Context) (userapp.SignedUserUnblockWriter, error) { return f.writer, nil })
+			pending, err := handler.Unblock(caller, &iamv1.UnblockUserRequest{UserId: target})
+			require.NoError(t, err)
+			done := awaitOperation(t, r.ctx, ops, pending.GetId())
+			require.Nil(t, done.Error)
+			var response iamv1.User
+			require.NoError(t, done.Response.UnmarshalTo(&response))
+			require.Equal(t, target, response.GetId())
+			require.Equal(t, iamv1.User_ACTIVE, response.GetInviteStatus())
+			require.NotNil(t, readOperationExecution(t, r.ctx, r.admin, done.ID).token)
+			state := userUnblockRetrySnapshot(t, r, target, done.ID)
+			require.Equal(t, "ACTIVE", state.status)
+			require.Equal(t, "ACTIVE", state.membership)
+			require.Equal(t, 1, state.audits)
 		})
 	}
 }

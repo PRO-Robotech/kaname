@@ -92,6 +92,16 @@ sed '199s/blob [0-9a-f]*/blob 123/' "$temp/operation" > "$temp/malformed-binding
 cp "$temp/operation" "$temp/unexpected-later"
 printf '100644 blob %040d\t20261227080000_other.sql\n' 1 >> "$temp/unexpected-later"
 head -n 191 "$temp/current" > "$temp/extra"
+mode=operation
+compare_migrations "$temp/binding-certificate" "$temp/operation"
+sed '196s/blob [0-9a-f]*/blob 1111111111111111111111111111111111111111/' "$temp/binding-certificate" > "$temp/drifted-prefix"
+reject_pair "$temp/drifted-prefix" "$temp/operation" operation-prefix-drift
+reject_pair "$temp/binding-confirmation" "$temp/operation" skipped-199
+reject_pair "$temp/operation" "$temp/operation" operation-identical
+for bad in binding-certificate wrong-later unexpected-later skipped-binding-certificate; do
+  reject_pair "$temp/binding-certificate" "$temp/$bad" "operation-$bad"
+done
+mode=invitation
 head -n 190 "$temp/wrong-boundary" > "$temp/wrong-prefix"
 for change in missing mode content extra; do
   reject_pair "$temp/$change" "$temp/current" "$change"

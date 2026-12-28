@@ -186,7 +186,7 @@ func (u *UpdateProjectUseCase) Execute(ctx context.Context, in UpdateProjectInpu
 	}
 	changedCopy := append([]string{}, changed...)
 	principal := operations.PrincipalFromContext(ctx)
-	operations.Run(ctx, worker, op.ID, func(ctx context.Context) (*anypb.Any, error) {
+	shared.RunOperation(ctx, worker, op.ID, func(ctx context.Context) (*anypb.Any, error) {
 		ctx = operations.WithPrincipal(ctx, principal)
 		return u.doUpdate(ctx, target, maskCopy, actor, changedCopy, change)
 	})
@@ -222,7 +222,7 @@ func (u *UpdateProjectUseCase) doUpdate(ctx context.Context, p domain.Project, m
 		reply    *anypb.Any
 		changed  []string
 	}
-	updated, err := shared.DoWithWriteTx(ctx, u.metadataRepo(p, mask),
+	updated, err := shared.DoWithOperationTx(ctx, u.metadataRepo(p, mask),
 		func(ctx context.Context, w Writer) (updateResult, error) {
 			finish, err := change(ctx, w, p.ID, p.AccountID)
 			if err != nil {

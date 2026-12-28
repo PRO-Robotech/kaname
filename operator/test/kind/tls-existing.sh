@@ -181,6 +181,10 @@ verify_external_preservation() {
   local uid
   uid=$(<"$work/tls-external-installation-uid")
   [[ -n $uid ]]
+  if [[ ${1:-} = test ]]; then
+    pg_restore_prepare_source "$uid"
+    trap 'pg_operation_owner_stop "$pg_restore_source_pod" || exit 1' EXIT
+  fi
   tls_external_snapshot | diff -u "$work/tls-external-baseline" -
   jq -cn --arg uid "$uid" '{apiVersion:"v1",kind:"DeleteOptions",preconditions:{uid:$uid}}' |
     k delete --raw '/apis/install.kaname.cloud/v1alpha1/namespaces/kaname/kanameinstallations/kaname' -f - >/dev/null

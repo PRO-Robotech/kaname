@@ -9,8 +9,10 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"strconv"
 	"time"
 
+	"github.com/PRO-Robotech/kaname/internal/apps/kaname/shared"
 	"github.com/PRO-Robotech/kaname/internal/domain"
 	iamerr "github.com/PRO-Robotech/kaname/internal/errors"
 	"github.com/PRO-Robotech/kaname/internal/granteffect"
@@ -70,11 +72,15 @@ func NewEnrolledBindingMetadataWriter(ctx context.Context, shared, seat *Reposit
 // CheckBindingMetadataScope performs the same live scope decision for
 // synchronous admission and rolls its authorization-only transaction back.
 func (e *EnrolledBindingMetadataWriter) CheckBindingMetadataScope(ctx context.Context, actor domain.Subject, id domain.AccessBindingID) error {
-	_, _, err := e.UpdateBindingMetadata(ctx, actor, kaname.BindingMetadataDecision{ID: id})
+	_, _, err := e.update(ctx, actor, kaname.BindingMetadataDecision{ID: id}, true)
 	return err
 }
 
 func (e *EnrolledBindingMetadataWriter) UpdateBindingMetadata(ctx context.Context, actor domain.Subject, in kaname.BindingMetadataDecision) (domain.AccessBinding, bool, error) {
+	return e.update(ctx, actor, in, false)
+}
+
+func (e *EnrolledBindingMetadataWriter) update(ctx context.Context, actor domain.Subject, in kaname.BindingMetadataDecision, checkOnly bool) (domain.AccessBinding, bool, error) {
 	if e == nil || e.policy == nil || in.ID == "" || actor.Validate() != nil ||
 		(actor.Type != domain.SubjectTypeUser && actor.Type != domain.SubjectTypeServiceAccount) {
 		return domain.AccessBinding{}, false, kaname.ErrInvalidAuthorityFencePlan
@@ -104,9 +110,12 @@ func (e *EnrolledBindingMetadataWriter) UpdateBindingMetadata(ctx context.Contex
 	var last error
 	for attempt := 0; attempt < authorityEntryAttempts; attempt++ {
 		commitStarted := false
-		result, changed, err := e.updateOnce(attemptCtx, actor, in, patchJSON, &commitStarted)
+		result, changed, err := e.updateOnce(attemptCtx, actor, in, patchJSON, checkOnly, &commitStarted)
 		if err == nil {
 			return result, changed, nil
+		}
+		if preparedCleanupFailed(err) {
+			return domain.AccessBinding{}, false, err
 		}
 		if ctx.Err() != nil {
 			return domain.AccessBinding{}, false, ctx.Err()
@@ -119,7 +128,7 @@ func (e *EnrolledBindingMetadataWriter) UpdateBindingMetadata(ctx context.Contex
 	return domain.AccessBinding{}, false, fmt.Errorf("binding metadata retry exhausted: %w", errors.Join(last, iamerr.ErrAborted))
 }
 
-func (e *EnrolledBindingMetadataWriter) updateOnce(ctx context.Context, actor domain.Subject, in kaname.BindingMetadataDecision, patch json.RawMessage, commitStarted *bool) (domain.AccessBinding, bool, error) {
+func (e *EnrolledBindingMetadataWriter) updateOnce(ctx context.Context, actor domain.Subject, in kaname.BindingMetadataDecision, patch json.RawMessage, checkOnly bool, commitStarted *bool) (_ domain.AccessBinding, _ bool, resultErr error) {
 	p := e.policy
 	conn, err := p.repo.master.Acquire(ctx)
 	if err != nil {
@@ -130,7 +139,7 @@ func (e *EnrolledBindingMetadataWriter) updateOnce(ctx context.Context, actor do
 	if err != nil {
 		return domain.AccessBinding{}, false, err
 	}
-	defer func() { _ = policyRollback(ctx, snapshot) }()
+	defer func() { resultErr = preparedEntryFailure(resultErr, policyRollback(ctx, snapshot)) }()
 	reader := &readTx{tx: snapshot}
 	binding, err := reader.AccessBindings().Get(ctx, in.ID)
 	if err != nil {
@@ -151,6 +160,7 @@ func (e *EnrolledBindingMetadataWriter) updateOnce(ctx context.Context, actor do
 	var old json.RawMessage
 	var protectedUpdate *bindingProtectedUpdate
 	protectedChange := in.ApplyAccessLabels && !maps.Equal(binding.AccessLabels, in.AccessLabels)
+	preserveMetadata := !checkOnly && !protectedChange && !in.ApplyDeletionProtection && !in.ApplyLabels
 	if in.ApplyAccessLabels && (binding.System || binding.DelegationID != "" ||
 		binding.Scope.ValidateAgainst(scope.Type, scope.ID) != nil) {
 		return domain.AccessBinding{}, false, iamerr.ErrFailedPrecondition
@@ -192,11 +202,17 @@ func (e *EnrolledBindingMetadataWriter) updateOnce(ctx context.Context, actor do
 	if err != nil {
 		return domain.AccessBinding{}, false, err
 	}
-	defer func() { _ = policyRollback(ctx, tx) }()
+	defer func() { resultErr = preparedEntryFailure(resultErr, policyRollback(ctx, tx)) }()
 	var entered time.Time
 	if protectedUpdate != nil {
 		entered, err = protectedUpdate.prepareEnrolled(ctx, tx, plan, actor, e, population)
 	} else {
+		if preserveMetadata {
+			// A protected-label request can already match the stored labels. The
+			// signed writer requires a nonempty patch to finalize. Preserving the
+			// observed flag lets it complete without changing the binding.
+			patch = json.RawMessage(`{"deletion_protection":` + strconv.FormatBool(binding.DeletionProtection) + `}`)
+		}
 		id := p.bundle.Identity()
 		err = tx.QueryRow(ctx, `SELECT kaname.authority_binding_gen1_metadata_prepare_v1(
      jsonb_build_object('type',$1::text,'id',$2::text),$3,$4,$5,$6,$7,$8,$9,$10,$11)`,
@@ -244,8 +260,8 @@ func (e *EnrolledBindingMetadataWriter) updateOnce(ctx context.Context, actor do
 	if err := grantpolicy.RequireScopeAdministration(ctx, semantic, actor, scope); err != nil {
 		return domain.AccessBinding{}, false, err
 	}
-	if protectedUpdate == nil && !in.ApplyDeletionProtection && !in.ApplyLabels {
-		return binding, false, policyRollback(ctx, tx)
+	if checkOnly {
+		return binding, false, nil
 	}
 	var changed bool
 	if protectedUpdate != nil {
@@ -258,11 +274,17 @@ func (e *EnrolledBindingMetadataWriter) updateOnce(ctx context.Context, actor do
 	if err != nil {
 		return domain.AccessBinding{}, false, err
 	}
-	updated, err := w.AccessBindings().Get(ctx, in.ID)
-	if err != nil {
-		return domain.AccessBinding{}, false, err
+	updated := binding
+	if !preserveMetadata {
+		updated, err = w.AccessBindings().Get(ctx, in.ID)
+		if err != nil {
+			return domain.AccessBinding{}, false, err
+		}
 	}
 	if err := ctx.Err(); err != nil {
+		return domain.AccessBinding{}, false, err
+	}
+	if err := shared.RecordOperationEffect(ctx, w); err != nil {
 		return domain.AccessBinding{}, false, err
 	}
 	*commitStarted = true

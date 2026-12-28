@@ -35,6 +35,7 @@ import (
 	iamv1 "github.com/PRO-Robotech/kaname/pkg/api/kaname/cloud/iam/v1"
 
 	internaliam "github.com/PRO-Robotech/kaname/internal/apps/kaname/api/internal_iam"
+	"github.com/PRO-Robotech/kaname/internal/apps/kaname/shared"
 	"github.com/PRO-Robotech/kaname/internal/domain"
 	kanamepg "github.com/PRO-Robotech/kaname/internal/repo/kaname/pg"
 	"github.com/PRO-Robotech/kaname/internal/testsupport/activewayin"
@@ -59,13 +60,20 @@ func newForceLogoutHandler(t *testing.T) (*internaliam.Handler, *pgxpool.Pool) {
 
 	h := internaliam.NewHandler(internaliam.NewLookupSubjectUseCase(nil), nil).
 		WithAdminChecker(allowAdmin{}).
-		WithOperations(operations.NewRepo(pool, "kaname")).
+		WithOperations(forceLogoutOperationRepo(t, pool)).
 		// Исполнитель снятия сессии — ТОТ ЖЕ, что провязывает композиционный
 		// корень под `own`. Без него глагол отказывает закрыто, и пробы
 		// контракта операции судили бы отказ провязки вместо своего предмета
 		// (kaname#313).
 		WithOwnSessions(kanamepg.NewHumanSessionRepo(pool)).WithCutoffClock(momentclock.Func(time.Now))
 	return h, pool
+}
+
+func forceLogoutOperationRepo(t *testing.T, pool *pgxpool.Pool) *kanamepg.OperationRepo {
+	t.Helper()
+	ops, err := kanamepg.NewOperationRepo(pool, shared.NewTerminalRefusalRepo(operations.NewRepo(pool, "kaname")))
+	require.NoError(t, err)
+	return ops
 }
 
 func forceLogoutAdminCtx() context.Context {
@@ -138,12 +146,14 @@ func TestForceLogout_OperationIsPersistedAndCompletes(t *testing.T) {
 	// (1) The persisted row. The defect verbatim: ForceLogout answered done:true
 	// while no operations row was ever written.
 	var done bool
+	var effect string
 	var metaData, respData []byte
 	require.NoError(t, pool.QueryRow(ctx,
-		`SELECT done, metadata_data, response_data FROM kaname.operations WHERE id = $1`,
-		op.GetId()).Scan(&done, &metaData, &respData),
+		`SELECT done, execution_effect, metadata_data, response_data FROM kaname.operations WHERE id = $1`,
+		op.GetId()).Scan(&done, &effect, &metaData, &respData),
 		"the operation id handed to the admin must name a persisted row")
 	require.True(t, done, "the operations row must be terminal, not merely reported as terminal")
+	require.Equal(t, "applied", effect)
 	require.NotEmpty(t, metaData, "metadata must be persisted")
 	require.NotEmpty(t, respData, "response must be persisted")
 

@@ -159,7 +159,7 @@ func (u *UpdateServiceAccountUseCase) Execute(ctx context.Context, in UpdateServ
 	}
 	changedCopy := append([]string{}, changed...)
 	principal := operations.PrincipalFromContext(ctx)
-	operations.Run(ctx, u.opsRepo, op.ID, func(ctx context.Context) (*anypb.Any, error) {
+	shared.RunOperation(ctx, u.opsRepo, op.ID, func(ctx context.Context) (*anypb.Any, error) {
 		ctx = operations.WithPrincipal(ctx, principal)
 		return u.doUpdate(ctx, target, maskCopy, actor, changedCopy)
 	})
@@ -192,7 +192,7 @@ func (u *UpdateServiceAccountUseCase) doUpdate(ctx context.Context, sa domain.Se
 		resource domain.ServiceAccount
 		changed  []string
 	}
-	updated, err := shared.DoWithWriteTx(ctx, u.metadataRepo(sa, mask),
+	updated, err := shared.DoWithOperationTx(ctx, u.metadataRepo(sa, mask),
 		func(ctx context.Context, w Writer) (updateResult, error) {
 			attemptChanged := append([]string(nil), changed...)
 			if u.metadataRequired(mask) {

@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/PRO-Robotech/corelib/operations"
+	"github.com/PRO-Robotech/kaname/internal/apps/kaname/shared"
 	"github.com/PRO-Robotech/kaname/internal/domain"
 	iamv1 "github.com/PRO-Robotech/kaname/pkg/api/kaname/cloud/iam/v1"
 	"github.com/jackc/pgx/v5"
@@ -34,8 +35,8 @@ func (c *AccountSuspensionControl) ChangeAccountAccess(ctx context.Context, in d
 	if existing != nil {
 		return existing, nil
 	}
-	// The request can be cancelled after the first commit. Always reach
-	// a terminal outcome, with a bounded lifetime and the original login.
+	// Give the admitted command a bounded execution window and keep the
+	// original login if the caller disconnects after admission.
 	return c.complete(context.WithoutCancel(ctx), cmd)
 }
 
@@ -107,6 +108,11 @@ func (c *AccountSuspensionControl) execute(ctx context.Context, cmd *accessComma
 		(auditID == nil && outcome != "accepted") || (auditID != nil && outcome != "applied"):
 		return nil, accessUnavailable()
 	}
+	if auditID != nil {
+		if err = shared.RecordOperationEffect(ctx, w.tx); err != nil {
+			return nil, err
+		}
+	}
 	if err = w.Commit(ctx); err != nil {
 		return nil, err
 	}
@@ -116,19 +122,31 @@ func (c *AccountSuspensionControl) execute(ctx context.Context, cmd *accessComma
 func (c *AccountSuspensionControl) complete(ctx context.Context, cmd *accessCommand) (*operations.Operation, error) {
 	auditID := newAuditEventID()
 	work, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
+	work, stop, err := shared.StartOperation(work, c.ops, cmd.operation.ID)
+	if err != nil {
+		return nil, accessUnavailable()
+	}
+	defer stop()
 	receipt, err := c.execute(work, cmd, &auditID)
-	cancel()
 	if err == nil {
 		return receipt, nil
 	}
-	// The conditional terminal write cannot overwrite a committed success,
-	// even if its COMMIT reply was lost. Never infer success from later state.
+	// The terminal write resolves against the same attempt on primary.
+	// A lost COMMIT reply can leave the protected receipt already complete.
 	st := status.New(status.Code(accessPublicError(err)), "account access change not applied").Proto()
 	code := st.GetCode()
-	cleanup, stop := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
-	defer stop()
-	if e := c.terminal.MarkError(cleanup, cmd.operation.ID, st); e != nil {
+	cleanup, cancelCleanup := context.WithTimeout(context.WithoutCancel(work), 5*time.Second)
+	markErr := c.ops.MarkError(cleanup, cmd.operation.ID, st)
+	cancelCleanup()
+	if markErr == nil {
+		return minimalOperationReceipt(cmd.operation.ID, true, &code, false), nil
+	}
+	read, cancelRead := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	defer cancelRead()
+	stored, err := c.receipt(read, cmd.operation.ID, string(cmd.gate.actor))
+	if err != nil || !stored.Done {
 		return nil, accessUnavailable()
 	}
-	return minimalOperationReceipt(cmd.operation.ID, true, &code, false), nil
+	return stored, nil
 }

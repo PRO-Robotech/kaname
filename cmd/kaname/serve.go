@@ -867,10 +867,8 @@ func runServe(cfg config.Config, optional ...installationServeDependencies) erro
 			return startupFailureAt(loadErr)
 		}
 	}
-	startLROReconciler(ctx, pool, kanameRepo, catalogSnapshot, lroRec, logger)
-
 	// Надёжная страховка одноразовых секретов, помещённых в ответы ЗАВЕРШЁННЫХ операций.
-	// Работник выше не покрывает их: его захват требует done=false, а
+	// Восстановление LRO не покрывает их: его захват требует done=false, а
 	// эти строки к моменту помещения секрета уже имеют done=true.
 	if err := startSecretBackstop(ctx, pool, cfg, logger); err != nil {
 		return startupFailureAt(fmt.Errorf("secret backstop: %w", err))
@@ -904,6 +902,8 @@ func runServe(cfg config.Config, optional ...installationServeDependencies) erro
 	if err != nil {
 		return startupFailureAt(fmt.Errorf("module identities: %w", err))
 	}
+	opsRepo = opsRepo.WithRevocationAuthority(moduleRoster, cfg.AuthN.TrustDomain())
+	defer startLROReconciler(ctx, opsRepo, lroRec, logger)()
 
 	// Явный план установки применяется атомарно до открытия обоих
 	// слушателей регистрации. Ранее отозванные назначения остаются окончательно закрытыми.
@@ -1657,7 +1657,13 @@ func runServe(cfg config.Config, optional ...installationServeDependencies) erro
 	// Поверхности вебхуков внешнего поставщика личности здесь больше нет: хуки
 	// сняты вместе с поставщиком (kaname#363), и дверь, которую некому звать, не
 	// поднимается ни на каком старте.
-	readiness := buildReadiness(pool, metricsReg)
+	// Managed installations also use the staged participant profile without
+	// a publication. Its writer is pinned by the same init and API template.
+	var checkOperationAuthority func(context.Context) error
+	if binding := os.Getenv("KANAME_OPERATION_WRITER_BINDING"); binding != "" || publication != nil {
+		checkOperationAuthority = opsRepo.OperationReadiness(binding)
+	}
+	readiness := buildReadiness(pool, metricsReg, checkOperationAuthority)
 
 	// (1) Скрейп. Никогда не публичная gRPC-поверхность: внутренняя
 	// кардинальность туда не выносится.

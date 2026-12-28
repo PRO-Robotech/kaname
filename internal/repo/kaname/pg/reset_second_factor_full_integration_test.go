@@ -174,6 +174,17 @@ func TestFullResetSecondFactorCustody(t *testing.T) {
 				require.Equal(t, before, resetEffectSnapshot(t, r, f.target, completed.ID))
 			})
 
+			t.Run("fenced-worker", func(t *testing.T) {
+				login := signedUserTestLogin(t, r, actor)
+				if store != nil {
+					pinned, err := store.Pin(login)
+					require.NoError(t, err)
+					login = pinned
+				}
+				assertSignedResetWorker(t, r, login, f.target, writer)
+				seedResetEffectFactor(t, r, f.target)
+			})
+
 			if phase == "published-full" {
 				t.Run("rotation-refuses-stale-and-unactivated-pins", func(t *testing.T) {
 					pending := create(t)

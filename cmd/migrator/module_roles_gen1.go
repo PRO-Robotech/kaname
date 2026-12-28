@@ -17,7 +17,6 @@ import (
 	"github.com/PRO-Robotech/kaname/internal/grantcoverage"
 	"github.com/PRO-Robotech/kaname/internal/manifest"
 	kanamepg "github.com/PRO-Robotech/kaname/internal/repo/kaname/pg"
-	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/spf13/cobra"
 )
 
@@ -57,9 +56,9 @@ func (selected moduleSeedApprovalOptions) applyModuleRoles(cmd *cobra.Command, o
 	}
 	ctx, cancel := context.WithTimeout(cmd.Context(), 30*time.Second)
 	defer cancel()
-	pool, err := pgxpool.New(ctx, ownerDSN)
+	pool, err := openAuthorityPool(ctx, ownerDSN, false, "не удалось разобрать DSN владельца миграций")
 	if err != nil {
-		return errors.New("не удалось разобрать DSN владельца миграций")
+		return err
 	}
 	defer pool.Close()
 	repo := kanamepg.New(pool, nil)

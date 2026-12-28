@@ -71,7 +71,7 @@ func (u *DeleteRoleUseCase) Execute(ctx context.Context, id domain.RoleID) (*ope
 	actor := authzguard.PrincipalUserID(ctx)
 	accountID := string(role.AccountID)
 	crudPrincipal := operations.PrincipalFromContext(ctx)
-	operations.Run(ctx, u.opsRepo, op.ID, func(ctx context.Context) (*anypb.Any, error) {
+	shared.RunOperation(ctx, u.opsRepo, op.ID, func(ctx context.Context) (*anypb.Any, error) {
 		ctx = operations.WithPrincipal(ctx, crudPrincipal)
 		return u.doDelete(ctx, id, actor, accountID)
 	})
@@ -79,7 +79,7 @@ func (u *DeleteRoleUseCase) Execute(ctx context.Context, id domain.RoleID) (*ope
 }
 
 func (u *DeleteRoleUseCase) doDelete(ctx context.Context, id domain.RoleID, actor, accountID string) (*anypb.Any, error) {
-	if err := shared.DoWithWriteTxVoid(ctx, u.crudRepo(id),
+	if err := shared.DoWithOperationTxVoid(ctx, u.crudRepo(id),
 		func(ctx context.Context, w Writer) error {
 			if derr := w.RolesW().Delete(ctx, id); derr != nil {
 				return derr

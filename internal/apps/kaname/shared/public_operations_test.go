@@ -5,6 +5,7 @@ package shared
 
 import (
 	"context"
+	"errors"
 	"testing"
 
 	operationpb "github.com/PRO-Robotech/corelib/api/corelib/operation"
@@ -121,5 +122,51 @@ func TestOperationCancel_ForeignAndMissingAreIndistinguishable(t *testing.T) {
 	got, err := h.Cancel(ctx, &operationpb.CancelOperationRequest{OperationId: op.ID})
 	if err != nil || !repo.cancelled[op.ID] || !proto.Equal(got, AuthorReceipt(op)) {
 		t.Fatal("owner did not receive a minimal cancel receipt")
+	}
+}
+
+type cancelOutcomeRepo struct {
+	*ownedOpsRepo
+}
+
+func (r cancelOutcomeRepo) CancelOwned(_ context.Context, id string, _ operations.Owner) (*operations.Operation, error) {
+	switch id {
+	case "busy":
+		return nil, status.Error(codes.Unavailable, "private test detail")
+	case "internal":
+		return nil, errors.New("private test detail")
+	case "terminal":
+		return nil, operations.ErrAlreadyDone
+	default:
+		return nil, operations.ErrNotFound
+	}
+}
+
+func TestOperationCancelPublicOutcome(t *testing.T) {
+	op := sampleOp()
+	h := PublicOperationHandler(cancelOutcomeRepo{newOwnedOpsRepo(op)})
+	ctx := operations.WithPrincipal(t.Context(), op.Principal)
+	for _, tc := range []struct {
+		id      string
+		code    codes.Code
+		message string
+	}{
+		{"busy", codes.Unavailable, "operation cancellation unavailable"},
+		{"internal", codes.Internal, "operation cancel failed"},
+		{"terminal", codes.FailedPrecondition, ""},
+		{"missing", codes.NotFound, ""},
+	} {
+		t.Run(tc.id, func(t *testing.T) {
+			t.Parallel()
+			for range 20 {
+				got, err := h.Cancel(ctx, &operationpb.CancelOperationRequest{OperationId: tc.id})
+				if got != nil || status.Code(err) != tc.code {
+					t.Fatalf("cancel returned a receipt or wrong code %v", status.Code(err))
+				}
+				if detail := status.Convert(err); len(detail.Details()) != 0 || tc.message != "" && detail.Message() != tc.message {
+					t.Fatal("unexpected public failure details")
+				}
+			}
+		})
 	}
 }

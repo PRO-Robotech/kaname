@@ -66,7 +66,7 @@ func (u *DeleteGroupUseCase) Execute(ctx context.Context, id domain.GroupID) (*o
 	}
 	actor := authzguard.PrincipalUserID(ctx)
 	accountID := string(g.AccountID)
-	operations.Run(ctx, u.opsRepo, op.ID, func(ctx context.Context) (*anypb.Any, error) {
+	shared.RunOperation(ctx, u.opsRepo, op.ID, func(ctx context.Context) (*anypb.Any, error) {
 		return u.doDelete(ctx, id, actor, accountID)
 	})
 	return &op, nil
@@ -88,7 +88,7 @@ func (u *DeleteGroupUseCase) doDelete(ctx context.Context, id domain.GroupID, ac
 			if rerr := w.EmitReconcileEvent(ctx, shared.ReconcileEventDelete, "iam.group", string(id)); rerr != nil {
 				return rerr
 			}
-			return w.EmitAuditEvent(ctx, service.AuditEvent{
+			if err := w.EmitAuditEvent(ctx, service.AuditEvent{
 				EventType:       auditEventGroupDeleted,
 				TenantAccountID: accountID,
 				Payload: map[string]any{
@@ -97,7 +97,10 @@ func (u *DeleteGroupUseCase) doDelete(ctx context.Context, id domain.GroupID, ac
 					"resource_id":   string(id),
 					"account_id":    accountID,
 				},
-			})
+			}); err != nil {
+				return err
+			}
+			return shared.RecordOperationEffect(ctx, w)
 		}); err != nil {
 		return nil, err
 	}

@@ -218,7 +218,7 @@ func (u *UpdateUserUseCase) Execute(ctx context.Context, in UpdateUserInput) (*o
 		}
 		subject := domain.Subject{Type: domain.SubjectType(principal.Type), ID: domain.SubjectID(principal.ID)}
 		workerOps := &atomicUserOperationRepo{Repo: u.opsRepo, opID: op.ID}
-		operations.Run(ctx, workerOps, op.ID, func(ctx context.Context) (*anypb.Any, error) {
+		shared.RunOperation(ctx, workerOps, op.ID, func(ctx context.Context) (*anypb.Any, error) {
 			caller, verified := authzguard.VerifiedPublicPrincipal(ctx)
 			if !verified || caller.Type != principal.Type || caller.ID != principal.ID {
 				return nil, authzguard.PermissionDenied()
@@ -247,7 +247,7 @@ func (u *UpdateUserUseCase) Execute(ctx context.Context, in UpdateUserInput) (*o
 	}
 	labelsCopy := target.Labels
 	changedCopy := append([]string{}, changed...)
-	operations.Run(ctx, u.opsRepo, op.ID, func(ctx context.Context) (*anypb.Any, error) {
+	shared.RunOperation(ctx, u.opsRepo, op.ID, func(ctx context.Context) (*anypb.Any, error) {
 		return u.doUpdate(ctx, in.ID, labelsCopy, actor, changedCopy)
 	})
 	return &op, nil
@@ -276,7 +276,7 @@ func (u *UpdateUserUseCase) Execute(ctx context.Context, in UpdateUserInput) (*o
 // reconcile event above and the periodic sweep stay the at-least-once backstop, so this
 // changes WHEN the revoke is observed, not WHETHER it happens.
 func (u *UpdateUserUseCase) doUpdate(ctx context.Context, id domain.UserID, labels domain.Labels, actor string, changed []string) (*anypb.Any, error) {
-	updated, err := shared.DoWithWriteTx(ctx, u.identityWriter.repository(u.repo, kaname.IdentityUpdate, id),
+	updated, err := shared.DoWithOperationTx(ctx, u.identityWriter.repository(u.repo, kaname.IdentityUpdate, id),
 		func(ctx context.Context, w Writer) (domain.User, error) {
 			if len(changed) == 0 {
 				// Нечего применять (labels не изменились) — read-back актуального row.

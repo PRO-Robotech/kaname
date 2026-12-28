@@ -10,6 +10,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -69,15 +70,20 @@ func TestRuntimeCheckWritesPlainRoleAndTerminationEvidence(t *testing.T) {
 		evidence       databaseEvidence
 	}{
 		{"CNPG", "kaname_runtime", databaseEvidence{User: "kaname_runtime"}},
-		{"external", "", databaseEvidence{User: "runtime account", HasSchema: true}},
+		{"external", "", databaseEvidence{User: " runtime account ", HasSchema: true}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			directory := t.TempDir()
 			roleFile := filepath.Join(directory, "runtime-role")
+			privateFile := roleFile + runtimeCheckFileSuffix
 			logFile := filepath.Join(directory, "termination-log")
 			if err := os.WriteFile(roleFile, []byte("previous-role"), 0644); err != nil {
 				t.Fatal(err)
 			}
+			if err := os.WriteFile(privateFile, []byte("previous evidence"), 0644); err != nil {
+				t.Fatal(err)
+			}
+			tc.evidence.Target = testRuntimeDatabaseTarget()
 			if err := writeRuntimeCheckEvidence(tc.expected, tc.evidence, roleFile, logFile); err != nil {
 				t.Fatal(err)
 			}
@@ -92,6 +98,17 @@ func TestRuntimeCheckWritesPlainRoleAndTerminationEvidence(t *testing.T) {
 			if mode := info.Mode().Perm(); mode != 0600 {
 				t.Fatalf("role file mode = %o, want 0600", mode)
 			}
+			check, err := readRuntimeCheck(roleFile)
+			if err != nil || check != tc.evidence {
+				t.Fatalf("private runtime evidence changed in transit: %v", err)
+			}
+			privateInfo, err := os.Stat(privateFile)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if mode := privateInfo.Mode().Perm(); mode != 0600 {
+				t.Fatalf("private runtime evidence file mode = %o, want 0600", mode)
+			}
 			data, err := os.ReadFile(logFile)
 			if err != nil {
 				t.Fatal(err)
@@ -105,6 +122,13 @@ func TestRuntimeCheckWritesPlainRoleAndTerminationEvidence(t *testing.T) {
 			}
 			if observed.User != tc.evidence.User || observed.HasSchema == nil || *observed.HasSchema != tc.evidence.HasSchema {
 				t.Fatalf("expected complete termination evidence, got %s", data)
+			}
+			var fields map[string]json.RawMessage
+			if err := json.Unmarshal(data, &fields); err != nil {
+				t.Fatal(err)
+			}
+			if len(fields) != 2 {
+				t.Fatal("public termination evidence must only contain user and hasSchema")
 			}
 		})
 	}
@@ -126,11 +150,98 @@ func TestRuntimeCheckRejectsEmptyAndUnexpectedRoles(t *testing.T) {
 			if err == nil {
 				t.Fatal("unverified PostgreSQL role accepted")
 			}
-			for _, file := range []string{roleFile, logFile} {
+			for _, file := range []string{roleFile, roleFile + runtimeCheckFileSuffix, logFile} {
 				if _, err := os.Stat(file); !errors.Is(err, fs.ErrNotExist) {
 					t.Fatalf("a failed PostgreSQL role check published %s: %v", file, err)
 				}
 			}
 		})
+	}
+}
+
+func TestRuntimeCheckRequiresPrimaryAndLoginEvidence(t *testing.T) {
+	roleFile := filepath.Join(t.TempDir(), "runtime-role")
+	logFile := filepath.Join(filepath.Dir(roleFile), "termination-log")
+	evidence := databaseEvidence{User: "runtime account"}
+	if err := writeRuntimeCheckEvidence("", evidence, roleFile, logFile); err == nil {
+		t.Fatal("published a runtime check without a target")
+	}
+	for _, file := range []string{roleFile, roleFile + runtimeCheckFileSuffix, logFile} {
+		if _, err := os.Stat(file); !errors.Is(err, fs.ErrNotExist) {
+			t.Fatalf("incomplete runtime check published %s: %v", file, err)
+		}
+	}
+	if err := os.WriteFile(roleFile, []byte(evidence.User), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := readRuntimeCheck(roleFile); !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("expected missing private evidence error, got %v", err)
+	}
+	target := testRuntimeDatabaseTarget()
+	target.RoleOID = 0
+	record, err := json.Marshal(runtimeCheckRecord{User: evidence.User, Target: target})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(roleFile+runtimeCheckFileSuffix, record, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := readRuntimeCheck(roleFile); err == nil {
+		t.Fatal("accepted an unproved runtime login")
+	}
+}
+
+func TestRuntimeCheckRejectsSubstitutedRoleName(t *testing.T) {
+	roleFile := filepath.Join(t.TempDir(), "runtime-role")
+	logFile := filepath.Join(filepath.Dir(roleFile), "termination-log")
+	evidence := databaseEvidence{User: " runtime account ", Target: testRuntimeDatabaseTarget()}
+	if err := writeRuntimeCheckEvidence("", evidence, roleFile, logFile); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(roleFile, []byte(strings.TrimSpace(evidence.User)), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := readRuntimeCheck(roleFile); err == nil {
+		t.Fatal("accepted a modified runtime login name")
+	}
+}
+
+func TestDatabaseTargetRequiresSamePrimary(t *testing.T) {
+	target := testRuntimeDatabaseTarget()
+	otherRole := target
+	otherRole.RoleOID++
+	if !target.samePrimary(otherRole) {
+		t.Fatal("different logins on the same primary do not match")
+	}
+	for _, test := range []struct {
+		name   string
+		change func(*databaseTarget)
+	}{
+		{"other database", func(t *databaseTarget) { t.DatabaseOID++ }},
+		{"other postmaster", func(t *databaseTarget) { t.PostmasterMicros++ }},
+		{"other host", func(t *databaseTarget) { t.Host = "192.0.2.22" }},
+		{"other port", func(t *databaseTarget) { t.Port++ }},
+		{"missing database", func(t *databaseTarget) { t.DatabaseOID = 0 }},
+		{"missing postmaster", func(t *databaseTarget) { t.PostmasterMicros = 0 }},
+		{"missing host", func(t *databaseTarget) { t.Host = "" }},
+		{"missing port", func(t *databaseTarget) { t.Port = 0 }},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			other := target
+			test.change(&other)
+			if target.samePrimary(other) || other.samePrimary(target) {
+				t.Fatal("accepted different or incomplete primary evidence")
+			}
+			if !other.hasPrimaryIdentity() && other.samePrimary(other) {
+				t.Fatal("accepted two copies of incomplete primary evidence")
+			}
+		})
+	}
+}
+
+func testRuntimeDatabaseTarget() databaseTarget {
+	return databaseTarget{
+		DatabaseOID: 16384, RoleOID: 16385, PostmasterMicros: 1800000000000000,
+		Host: "192.0.2.11", Port: 5432,
 	}
 }

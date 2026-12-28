@@ -330,6 +330,8 @@ func (r *HumanSessionRepo) openSessionSetWriter(ctx context.Context, userID doma
 // отсечку.
 type SecondFactorResetTx struct{ *humanSessionWriter }
 
+func (w *humanSessionWriter) operationEffectTx() pgx.Tx { return w.tx }
+
 // SecondFactorResetWriter — см. [SecondFactorResetTx].
 func (r *HumanSessionRepo) SecondFactorResetWriter(ctx context.Context, userID domain.UserID) (*SecondFactorResetTx, error) {
 	if userID == "" {
@@ -688,9 +690,8 @@ func (w *humanSessionWriter) holdPersonAgainstEnrollment(ctx context.Context, us
 // (`lockPersonForSessionSetSQL`, `FOR NO KEY UPDATE`) и с удалением личности
 // (`FOR UPDATE`): принудительный выход, пришедший внутрь открытой выдачи,
 // ждёт её фиксации и снимает выданное не позже своей отсечки. Выдача,
-// пришедшая к стоящему выходу, ждёт его фиксации и читает его отсечку.
-// С ключевым замком (`FOR KEY SHARE`: открытие транзакции выхода,
-// проверки внешних ключей, выдача кода) он
+// пришедшая к стоящему выходу, ждёт его фиксации и читает его отсечку. С ключевым замком (`FOR KEY SHARE`:
+// открытие транзакции выхода, проверки внешних ключей, выдача кода) он
 // совместим, и сам с собой тоже — захват одного входа не ждёт захвата
 // другого входа того же человека. Сила та же и по той же причине, что у выдачи
 // кода против снятия сессии (`lockSessionOfCeremonySQL`).
@@ -880,19 +881,23 @@ func (w *humanSessionWriter) EndSession(ctx context.Context, id domain.HumanSess
 	return true, nil
 }
 
-// endSessionsOfSQL — снятие всех незакрытых записей личности при смене
-// пароля, снятии второго фактора и восстановлении.
+// endSessionsOfSQL — ОДНА операция снятия живых записей личности на всё дерево.
 //
-// Пустой keep снимает все незакрытые записи: пустая строка не равна ни
-// одному идентификатору. Так завершение восстановления снимает все сессии.
+// Полоса входа использует её при смене пароля, снятии второго фактора и
+// восстановлении. Принудительный выход открывает свою форму набора с границей
+// по моменту входа и той же обработкой снятых записей и их семейств.
+//
+// `keep` пустой снимает ВСЕ живые записи: пустая строка не равна ни одному
+// идентификатору, поэтому исключать ей нечего. Это не подставное значение, а
+// то же поведение, каким им уже пользуется завершение восстановления.
 const endSessionsOfSQL = `
 		UPDATE human_sessions SET ended_at = $3, ended_reason = $4
 		 WHERE user_id = $1 AND id <> $2 AND ended_at IS NULL
 		 RETURNING id`
 
-// endSessionsThroughCutoffSQL — незакрытые записи личности, выданные не
-// позже отсечки. Пока принудительный выход ждёт замка личности, может
-// зафиксироваться вход, чей момент позже этой отсечки.
+// endSessionsThroughCutoffSQL compares authentication time to the same
+// inclusive cutoff used by login and token verification. A login can finish
+// while ForceLogout waits for the person's lock.
 const endSessionsThroughCutoffSQL = `
 		UPDATE human_sessions SET ended_at = $3, ended_reason = $4
 		 WHERE user_id = $1 AND id <> $2 AND ended_at IS NULL AND authenticated_at <= $3
@@ -1124,8 +1129,8 @@ func (w *forceLogoutSessionWriter) EndOtherSessions(ctx context.Context, userID 
 }
 
 // ForceLogoutWriter — транзакция записи для административного принудительного
-// выхода на посадке `own` (kaname#340). Та же транзакция снимает сессии с
-// моментом входа не позже отсечки, отзывает их семейства, обновляет отсечки
+// выхода на посадке `own` (kaname#340). Та же транзакция отмечает сессии,
+// созданные не позже отсечки, отзывает их семейства, обновляет отсечки
 // и пишет событие с фактическим числом снятых записей.
 //
 // # СТРОКА ЛИЧНОСТИ БЕРЁТСЯ ПЕРВОЙ, ДО ЛЮБОЙ СТРОКИ СЕССИИ
@@ -1397,7 +1402,7 @@ func (w *humanSessionWriter) Rollback(ctx context.Context) error {
 
 var (
 	_ internaliam.OwnSessions       = (*HumanSessionRepo)(nil)
-	_ internaliam.OwnSessionsWriter = (*forceLogoutSessionWriter)(nil)
+	_ internaliam.OwnSessionsWriter = (*humanSessionWriter)(nil)
 	_ humansession.Store            = (*HumanSessionRepo)(nil)
 	_ humansession.Writer           = (*humanSessionWriter)(nil)
 	_ humansession.SessionSweeper   = (*HumanSessionRepo)(nil)

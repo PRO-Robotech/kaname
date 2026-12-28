@@ -8,7 +8,7 @@ import (
 	"testing"
 
 	"github.com/PRO-Robotech/corelib/pgtest"
-	"github.com/PRO-Robotech/kaname/internal/migrations"
+	"github.com/PRO-Robotech/kaname/internal/testsupport/iamtemplate"
 )
 
 // TestMain выдаёт пакету ОДИН Postgres на весь тестовый бинарь.
@@ -30,6 +30,6 @@ func TestMain(m *testing.M) {
 		// продукта. Довод целиком — `pkg/pgtest` §searchpath.
 		SearchPath: "kaname,public",
 		Name:       "iam",
-		Migrate:    pgtest.Goose(migrations.FS),
+		Migrate:    iamtemplate.Migrate,
 	}))
 }

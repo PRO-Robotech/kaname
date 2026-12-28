@@ -85,6 +85,12 @@ pg_legacy_livez 15443
 probe_body='{"status":"not_ready","dependencies":[{"name":"schema-version","status":"down"}]}'
 pg_legacy_readyz 15443 503
 expect_failure pg_legacy_readyz 15443 200
+expect_failure pg_legacy_readyz 15443 503 "$pg_legacy_name" "$legacy_dir" lro-worker
+probe_body='{"status":"not_ready","dependencies":[{"name":"lro-worker","status":"down"}]}'
+pg_legacy_readyz 15443 503 "$pg_legacy_name" "$legacy_dir" lro-worker
+expect_failure pg_legacy_readyz 15443 503
+probe_body='{"status":"not_ready","dependencies":[{"name":"lro-worker","status":"down"},{"name":"database","status":"down"}]}'
+expect_failure pg_legacy_readyz 15443 503 "$pg_legacy_name" "$legacy_dir" lro-worker
 probe_body='{"status":"shutting_down"}'
 expect_failure pg_legacy_readyz 15443 503
 probe_body='{"status":"not_ready","dependencies":[{"name":"schema-version","status":"down"},{"name":"database","status":"down"}]}'

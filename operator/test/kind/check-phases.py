@@ -16,6 +16,12 @@ INVITATION_DOWN_UP = "I04 Kind cnpg invitation down-up"
 INVITATION_RESTORE = "I05 Kind external invitation restore"
 RESTORED_HOME = "I06 Kind restored account invitation"
 RESTORED_P8 = "I06 Kind restored P8"
+RESTORED_WRITER = "L06 Kind writer restored"
+LIVE_WRITER = "L06 Kind cnpg-ha writer transfer"
+LIVE_WRITER_FIELDS = (
+    b"replayed=2", b"prior_stopped=true", b"rejoined=true", b"endpoints=1",
+    b"epoch_preserved=true", b"active=true", b"api_ready=2",
+)
 INVITATION_UPGRADE = (INVITATION_ROLLBACK, INVITATION_ROLLOUT, INVITATION_DOWN_UP)
 ROLE_OUTPUT_UPGRADE = "I04 Kind cnpg role output rollout"
 ACCOUNT_CREATE_RESTORE = "C07 Kind external account create restore"
@@ -58,6 +64,15 @@ INVITATION_ROLE_OUTPUT = b"20261227065600"
 INVITATION_BINDING_CONFIRMATION = b"20261227065900"
 BINDING_ACCOUNT_CERTIFICATE = b"20261227065930"
 OPERATION_EXECUTION = b"20261227070000"
+OPERATION_PREVIOUS = b"operation_previous=42b23e35a86ea86b594431ea9619ac19914ece1f"
+OPERATION_UP = (
+    OPERATION_PREVIOUS, b"operation_canceled=57014", b"operation_same_process=2",
+    b"operation_ready=200,200,503", b"operation_live=200", b"operation_endpoints=0",
+)
+OPERATION_DOWN = (
+    OPERATION_PREVIOUS, b"operation_down_ready=503", b"operation_down_live=200",
+    b"operation_down_worker=down", b"operation_down_endpoints=0", b"operation_return_ready=2",
+)
 INVITATION_SCHEMAS = {
     INVITATION_CARRIER: (b"193", b"35"),
     INVITATION_RETENTION: (b"194", b"36"),
@@ -125,6 +140,8 @@ def invitation_fields(phase, schema=None):
             fields += (b"binding_confirmation_version=" + INVITATION_BINDING_CONFIRMATION,)
         if schema >= BINDING_ACCOUNT_CERTIFICATE:
             fields += (b"binding_certificate_version=" + BINDING_ACCOUNT_CERTIFICATE,)
+        if schema == OPERATION_EXECUTION:
+            fields += OPERATION_UP
         return fields + (b"schema_version=" + schema, b"migrations=" + total, b"suite_migrations=" + span)
     if phase == INVITATION_DOWN_UP:
         total, _ = INVITATION_SCHEMAS[schema]
@@ -137,6 +154,8 @@ def invitation_fields(phase, schema=None):
             fields += (b"binding_confirmation_removed=true", b"binding_confirmation_restored=true")
         if schema >= BINDING_ACCOUNT_CERTIFICATE:
             fields += (b"binding_certificate_reverted=true", b"binding_certificate_restored=true")
+        if schema == OPERATION_EXECUTION:
+            fields += OPERATION_DOWN
         return fields + (
             b"schema_version=" + schema, b"migrations=" + b",".join(counts),
             b"down_migrations=" + b",".join(reversed(counts)),
@@ -186,9 +205,15 @@ def main():
     action = sys.argv[1]
     required = PHASES[profile, action]
     account_create = ACCOUNT_CREATE_RESTORE in required or ACCOUNT_CREATE_MIXED in required
-    schema = invitation_head(revision) if account_create or action in ("invitation-upgrade", "role-output-upgrade") else None
+    live = profile == "cnpg-ha" and action == "test"
+    schema = (invitation_head(revision)
+              if live or account_create or action in ("invitation-upgrade", "role-output-upgrade") else None)
     if account_create and schema < BINDING_ACCOUNT_CERTIFICATE:
         raise SystemExit("Account.Create recovery requires migration 20261227065930")
+    if profile == "external" and action == "test" and schema == OPERATION_EXECUTION:
+        required = (RESTORED_WRITER, *required)
+    if live and schema == OPERATION_EXECUTION:
+        required = (*required, LIVE_WRITER)
     if action == "role-output-upgrade" and schema < INVITATION_ROLE_OUTPUT:
         raise SystemExit("The role output upgrade requires migration 20261227065600")
     transitions = Counter((phase, method) for phase in required for method in expected_methods(profile, phase))
@@ -198,7 +223,7 @@ def main():
     mixed_previous = None
     unexpected = 0
     # Forward the runner output without a duplicate log on disk.
-    marker = re.compile(rb"^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ (\[.*?\] (?:R01|R07|K07|I04|I05|I06|C07|C08) Kind\b.*)$")
+    marker = re.compile(rb"^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ (\[.*?\] (?:R01|R07|K07|I04|I05|I06|C07|C08|L06) Kind\b.*)$")
     expected = {f"[{profile} {revision}] {phase}".encode(): phase for phase in required}
     head = revision.encode()
     for line in sys.stdin.buffer:
@@ -212,6 +237,9 @@ def main():
                 unexpected += 1
                 continue
             fields = payload.split()
+            if phase == LIVE_WRITER and tuple(fields) != LIVE_WRITER_FIELDS:
+                unexpected += 1
+                continue
             if phase == RESTORED_P8 and not restored_p8(payload):
                 unexpected += 1
                 continue
@@ -220,7 +248,10 @@ def main():
                     unexpected += 1
                     continue
             if phase == ROLE_OUTPUT_UPGRADE:
-                if Counter(fields) != Counter(ROLE_OUTPUT_FIELDS + (b"schema_version=" + schema,)):
+                expected_role = ROLE_OUTPUT_FIELDS + (b"schema_version=" + schema,)
+                if schema == OPERATION_EXECUTION:
+                    expected_role += OPERATION_DOWN
+                if Counter(fields) != Counter(expected_role):
                     unexpected += 1
                     continue
             if phase == ACCOUNT_CREATE_RESTORE and tuple(fields) != (
@@ -246,6 +277,12 @@ def main():
                     unexpected += 1
                     continue
                 method = names[0].decode("ascii")
+                if phase == RESTORED_WRITER:
+                    oids = b"new_role_oids=true" if method == "fresh-cluster-logical" else b"new_role_oids=false"
+                    if tuple(fields) != (b"method=" + names[0], oids, b"source_fenced=true", b"evidence_verified=true",
+                                         b"previous_epoch_closed=true", b"active=true"):
+                        unexpected += 1
+                        continue
                 if phase == "K07 Kind external signing restore":
                     oids = [value for value in fields if value.startswith(b"new_role_oids=")]
                     changed = method == "fresh-cluster-logical"

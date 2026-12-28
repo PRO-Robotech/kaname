@@ -112,11 +112,13 @@ func newICSecretWorld(t *testing.T) *icSecretWorld {
 	pool, err := coredb.NewPool(ctx, iampgtest.NewTestPostgres(t))
 	require.NoError(t, err)
 	t.Cleanup(pool.Close)
+	ops, err := kanamepg.NewOperationRepo(pool, shared.NewTerminalRefusalRepo(operations.NewRepo(pool, "kaname")))
+	require.NoError(t, err)
 
 	w := &icSecretWorld{t: t, ctx: ctx, pool: pool,
 		repo:     kanamepg.NewInteractiveClientRepo(pool),
 		ceremony: kanamepg.NewOAuthCeremonyRepo(pool),
-		ops:      operations.NewRepo(pool, "kaname"),
+		ops:      ops,
 		journal:  &logbuf.Buffer{},
 	}
 	w.logger = slog.New(slog.NewJSONHandler(w.journal, &slog.HandlerOptions{Level: slog.LevelDebug}))
@@ -145,12 +147,16 @@ type icClientStore interface {
 }
 
 func (w *icSecretWorld) handlerOver(store icClientStore) *interactiveclient.Handler {
+	return w.handlerWithOperations(store, w.ops)
+}
+
+func (w *icSecretWorld) handlerWithOperations(store icClientStore, ops operations.Repo) *interactiveclient.Handler {
 	return interactiveclient.NewHandler(
 		interactiveclient.NewGetUseCase(store),
 		interactiveclient.NewListUseCase(store),
-		interactiveclient.NewCreateUseCase(store, w.provider, w.ops, []string{"https://api.example.test"}, w.logger),
-		interactiveclient.NewUpdateUseCase(store, w.ops, w.logger),
-		interactiveclient.NewDeleteUseCase(store, w.provider, w.ops, w.logger),
+		interactiveclient.NewCreateUseCase(store, w.provider, ops, []string{"https://api.example.test"}, w.logger),
+		interactiveclient.NewUpdateUseCase(store, ops, w.logger),
+		interactiveclient.NewDeleteUseCase(store, w.provider, ops, w.logger),
 		authzcascade.WrapAdmitted(relverdict.NewAsker(w.pool), personmarks.New(w.pool)),
 	)
 }
@@ -220,10 +226,6 @@ func (w *icSecretWorld) requireJournalClean(clientID, secret string) {
 // а не секрет).
 func TestIntegration_IC01_02_03_SecretIsShownOnceAndStoredAsItsVerifier(t *testing.T) {
 	w := newICSecretWorld(t)
-	writer, err := kanamepg.NewOperationRepo(w.pool, shared.NewTerminalRefusalRepo(operations.NewRepo(w.pool, "kaname")))
-	require.NoError(t, err)
-	w.ops = writer
-	w.handler = w.handlerOver(w.repo)
 
 	op, resp := createThroughInternalICRPC(t, w)
 	answeredAt := time.Now()
@@ -250,8 +252,15 @@ func TestIntegration_IC01_02_03_SecretIsShownOnceAndStoredAsItsVerifier(t *testi
 	var storedResp iamv1.CreateInteractiveClientResponse
 	require.NoError(t, stored.Response.UnmarshalTo(&storedResp))
 	var raw []byte
+	var atomicCommit bool
 	require.NoError(t, w.pool.QueryRow(w.ctx,
-		`SELECT response_data FROM kaname.operations WHERE id = $1`, op.GetId()).Scan(&raw))
+		`SELECT o.response_data,o.xmin=c.xmin AND o.execution_token IS NOT NULL AND o.execution_effect='applied'
+		 FROM ONLY kaname.operations o JOIN ONLY kaname.interactive_clients c ON c.id=o.resource_id
+		 WHERE o.id=$1 AND c.client_id=$2`, op.GetId(), ic.GetClientId()).Scan(&raw, &atomicCommit))
+	require.True(t, atomicCommit)
+	metadata, err := operations.MetadataFor[*iamv1.CreateInteractiveClientMetadata](stored)
+	require.NoError(t, err)
+	require.Equal(t, ic.GetId(), metadata.GetInteractiveClientId())
 	readAfter := time.Since(answeredAt)
 	t.Logf("строка операции прочитана через %s после ответа Create", readAfter)
 	require.Less(t, readAfter, time.Second, "чтение обязано быть в пределах секунды после ответа")
@@ -342,6 +351,9 @@ func checkInteractiveResponseAcrossReplicas(t *testing.T, w *icSecretWorld, stor
 			reply, err := wire.Get(ctx, query)
 			require.Equal(t, codes.NotFound, status.Code(err))
 			require.Nil(t, reply)
+			cancelled, err := wire.Cancel(ctx, &operationpb.CancelOperationRequest{OperationId: stored.ID})
+			require.Equal(t, codes.NotFound, status.Code(err))
+			require.Nil(t, cancelled)
 		}
 	}
 	checkUnavailable()
@@ -479,12 +491,15 @@ func TestIntegration_IC05_ConcurrentCreatesOfOneNameIssueOneSecret(t *testing.T)
 	require.Equal(t, oauthceremony.SecretMatched,
 		w.verdict(winner.GetInteractiveClient().GetClientId(), winner.GetClientSecret()))
 
-	// БЛИЗНЕЦ: разные имена.
-	resps, errs = race("ic-secret-race-a", "ic-secret-race-b")
+	// БЛИЗНЕЦ: два допустимых заведения без имени.
+	resps, errs = race("", "")
 	for i := range resps {
 		require.NoError(t, errs[i], "заведение с разными именами отказало")
 	}
 	require.NotEqual(t, resps[0].GetClientSecret(), resps[1].GetClientSecret(), "два заведения выдали один секрет")
+	require.NotEqual(t, resps[0].GetInteractiveClient().GetName(), resps[1].GetInteractiveClient().GetName())
+	require.NotEqual(t, resps[0].GetInteractiveClient().GetId(), resps[1].GetInteractiveClient().GetId())
+	require.NotEqual(t, resps[0].GetInteractiveClient().GetClientId(), resps[1].GetInteractiveClient().GetClientId())
 }
 
 // TestIntegration_IC07_SecretIsBoundToItsClient — IC-SECRET-07 на порте
@@ -529,10 +544,11 @@ func TestIntegration_IC08_09_ReadsAndUpdatesCarryNoSecret(t *testing.T) {
 	require.NotContains(t, string(pageBody), s, "List отдаёт секрет")
 
 	// 09 (б) — близнец (в) и (г): изменяемое поле проходит.
-	op, err := w.handler.Update(w.ctx, &iamv1.UpdateInteractiveClientRequest{
+	patch := &iamv1.UpdateInteractiveClientRequest{
 		InteractiveClientId: k.GetId(), UpdateMask: &fieldmaskpb.FieldMask{Paths: []string{"description"}},
 		Description: "rotated description",
-	})
+	}
+	op, err := w.handler.Update(w.ctx, patch)
 	require.NoError(t, err)
 	require.True(t, op.GetDone())
 	require.Nil(t, op.GetError())
@@ -541,6 +557,20 @@ func TestIntegration_IC08_09_ReadsAndUpdatesCarryNoSecret(t *testing.T) {
 	require.Equal(t, "rotated description", updated.GetDescription())
 	require.NotContains(t, string(op.GetResponse().GetValue()), s, "ответ Update несёт секрет")
 	require.Equal(t, oauthceremony.SecretMatched, w.verdict(k.GetClientId(), s), "Update тронул материал")
+	unchanged, err := w.handler.Update(w.ctx, patch)
+	require.NoError(t, err)
+	require.True(t, unchanged.GetDone())
+	require.NotEqual(t, op.GetId(), unchanged.GetId())
+	storedNoop, err := w.ops.Get(w.ctx, unchanged.GetId())
+	require.NoError(t, err)
+	require.Nil(t, storedNoop.Error)
+	require.True(t, proto.Equal(storedNoop.Response, unchanged.GetResponse()))
+	var same iamv1.InteractiveClient
+	require.NoError(t, storedNoop.Response.UnmarshalTo(&same))
+	require.True(t, proto.Equal(&updated, &same))
+	execution := readOperationExecution(t, w.ctx, w.pool, storedNoop.ID)
+	require.NotNil(t, execution.effect)
+	require.Equal(t, "applied", *execution.effect)
 
 	// 09 (в): маска с полем секрета.
 	_, err = w.handler.Update(w.ctx, &iamv1.UpdateInteractiveClientRequest{
@@ -609,6 +639,21 @@ func TestIntegration_IC10_DeletionLeavesNoUsableSecret(t *testing.T) {
 	require.NoError(t, err, "повторное снятие обязано дать тот же исход")
 	require.True(t, again.GetDone())
 	require.Nil(t, again.GetError())
+	require.NotEqual(t, op.GetId(), again.GetId())
+	noop, err := w.ops.Get(w.ctx, again.GetId())
+	require.NoError(t, err)
+	require.True(t, proto.Equal(noop.Response, again.GetResponse()))
+	var removed, absent iamv1.InteractiveClient
+	require.NoError(t, noop.Response.UnmarshalTo(&absent))
+	require.Equal(t, k.GetId(), absent.GetId())
+	require.Empty(t, absent.GetClientId())
+	first, err := w.ops.Get(w.ctx, op.GetId())
+	require.NoError(t, err)
+	require.NoError(t, first.Response.UnmarshalTo(&removed))
+	require.Equal(t, k.GetClientId(), removed.GetClientId())
+	execution := readOperationExecution(t, w.ctx, w.pool, noop.ID)
+	require.NotNil(t, execution.effect)
+	require.Equal(t, "applied", *execution.effect)
 	w.requireJournalClean(k.GetClientId(), s)
 }
 
@@ -632,7 +677,8 @@ func TestIntegration_IC13b_InternalInsertRefusalEchoesNothing(t *testing.T) {
 	const marker = "storage-marker-7d1e exploded"
 	const name = "ic-secret-refused"
 
-	h := w.handlerOver(insertSubstitute{InteractiveClientRepo: w.repo, refusal: stderrors.New(marker)})
+	fakeOps := operations.NewRepo(w.pool, "kaname")
+	h := w.handlerWithOperations(insertSubstitute{InteractiveClientRepo: w.repo, refusal: stderrors.New(marker)}, fakeOps)
 	op, _, err := w.create(h, name)
 	require.Nil(t, op, "отказ обязан быть синхронным, без операции")
 	st, _ := status.FromError(err)
@@ -650,8 +696,8 @@ func TestIntegration_IC13b_InternalInsertRefusalEchoesNothing(t *testing.T) {
 	_, _, realDup := w.create(w.handler, "ic-secret-refused-twin")
 	realSt, _ := status.FromError(realDup)
 	require.Equal(t, codes.AlreadyExists, realSt.Code(), "ПРЕДУСЛОВИЕ: настоящая полоса 04")
-	h = w.handlerOver(insertSubstitute{InteractiveClientRepo: w.repo,
-		refusal: iamerr.Wrapf(iamerr.ErrAlreadyExists, "%s", realSt.Message())})
+	h = w.handlerWithOperations(insertSubstitute{InteractiveClientRepo: w.repo,
+		refusal: iamerr.Wrapf(iamerr.ErrAlreadyExists, "%s", realSt.Message())}, fakeOps)
 	_, _, err = w.create(h, name)
 	st, _ = status.FromError(err)
 	require.Equal(t, codes.AlreadyExists, st.Code())

@@ -36,8 +36,8 @@ func RunResourceDeletion(ctx context.Context, repo operations.Repo, id string, w
 		}
 	}
 	if pending, ok := ctx.Value(selfDeletionKey{}).(*selfDeletion); ok && pending.start == nil {
-		pending.start = func() { operations.Run(ctx, repo, id, work) }
+		pending.start = func() { RunOperation(ctx, repo, id, work) }
 		return
 	}
-	operations.Run(ctx, repo, id, work)
+	RunOperation(ctx, repo, id, work)
 }

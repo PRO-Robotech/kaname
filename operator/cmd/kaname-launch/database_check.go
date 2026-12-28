@@ -6,10 +6,12 @@ package main
 import (
 	"context"
 	"errors"
+	"net"
 	"os"
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 )
 
 type databaseRole int
@@ -19,6 +21,24 @@ const (
 	migratorDatabaseRole
 	roleWriterDatabaseRole
 )
+
+type databaseTarget struct {
+	DatabaseOID      uint32
+	RoleOID          uint32
+	PostmasterMicros int64
+	Host             string
+	Port             int32
+}
+
+func (t databaseTarget) hasPrimaryIdentity() bool {
+	return t.DatabaseOID != 0 && t.PostmasterMicros > 0 &&
+		net.ParseIP(t.Host) != nil && t.Port > 0 && t.Port <= 65535
+}
+
+func (t databaseTarget) samePrimary(other databaseTarget) bool {
+	return t.hasPrimaryIdentity() && t.DatabaseOID == other.DatabaseOID &&
+		t.PostmasterMicros == other.PostmasterMicros && t.Host == other.Host && t.Port == other.Port
+}
 
 type databaseAccess struct {
 	evidence             databaseEvidence
@@ -39,7 +59,7 @@ type databaseAccess struct {
 // memberships. The dedicated role writer also cannot be granted to other roles.
 // Check this before the authority schema is present so migrations need not run
 // to discover a misconfigured login.
-const databaseAccessQuery = `
+const databaseAccessFields = `
 	SELECT r.rolname, d.datname,
 		EXISTS (SELECT FROM pg_catalog.pg_namespace WHERE nspname = 'kaname'),
 		NOT pg_catalog.pg_is_in_recovery() AND pg_catalog.current_setting('transaction_read_only') = 'off',
@@ -87,10 +107,55 @@ const databaseAccessQuery = `
 			  AND (n.nspowner <> r.oid
 				OR NOT pg_catalog.has_schema_privilege(r.oid, n.oid, 'USAGE')
 				OR NOT pg_catalog.has_schema_privilege(r.oid, n.oid, 'CREATE'))
-		)
+		),
+		d.oid, r.oid, pg_catalog.pg_postmaster_start_time(),
+		COALESCE(pg_catalog.host(pg_catalog.inet_server_addr()), ''),
+		COALESCE(pg_catalog.inet_server_port(), 0)
 	FROM pg_catalog.pg_roles r
 	JOIN pg_catalog.pg_database d ON d.datname = pg_catalog.current_database()
-	WHERE r.rolname = session_user`
+	`
+
+const databaseAccessQuery = databaseAccessFields + `WHERE r.rolname = session_user`
+const databaseRuntimeAccessQuery = databaseAccessFields + `
+	WHERE r.oid = $1::oid AND r.rolname = $2
+	AND pg_catalog.has_database_privilege(r.oid, d.oid, 'CONNECT')`
+
+func scanDatabaseAccess(row pgx.Row) (databaseAccess, error) {
+	var access databaseAccess
+	var postmasterStart time.Time
+	target := &access.evidence.Target
+	if err := row.Scan(
+		&access.evidence.User, &access.database, &access.evidence.HasSchema, &access.writable,
+		&access.directLogin, &access.elevated, &access.canUseTemporary, &access.ownsDatabase, &access.canCreateSchemas,
+		&access.canManageSchema, &access.inheritsOrHasRoles, &access.hasMembers, &access.canPrepareMigrations,
+		&target.DatabaseOID, &target.RoleOID, &postmasterStart, &target.Host, &target.Port,
+	); err != nil {
+		return databaseAccess{}, err
+	}
+	target.PostmasterMicros = postmasterStart.UnixMicro()
+	return access, nil
+}
+
+func readDatabaseContinuity(ctx context.Context, db authorityCompletionReader, roleOID uint32) (databaseContinuity, error) {
+	var evidence databaseContinuity
+	var allowed bool
+	if err := db.QueryRow(ctx, `SELECT
+		EXISTS (SELECT FROM pg_catalog.pg_namespace WHERE nspname='kaname_bootstrap'),
+		NOT pg_catalog.pg_is_in_recovery() AND NOT EXISTS (
+			SELECT FROM (VALUES ('pg_catalog.pg_control_system()'), ('pg_catalog.pg_current_wal_insert_lsn()'),
+				('pg_catalog.pg_walfile_name(pg_catalog.pg_lsn)')) AS f(signature)
+			WHERE NOT pg_catalog.has_function_privilege(current_user, f.signature, 'EXECUTE')
+				OR NOT pg_catalog.has_function_privilege($1::oid, f.signature, 'EXECUTE')
+		)`, roleOID).Scan(&evidence.HasBootstrap, &allowed); err != nil || !allowed {
+		return evidence, err
+	}
+	// These functions are optional for login checks. Start a new statement
+	// only after checking grants, so a restricted role can skip all of them.
+	err := db.QueryRow(ctx, `SELECT system_identifier,
+		pg_catalog.left(pg_catalog.pg_walfile_name(pg_catalog.pg_current_wal_insert_lsn()), 8)
+		FROM pg_catalog.pg_control_system()`).Scan(&evidence.SystemID, &evidence.Timeline)
+	return evidence, err
+}
 
 func openCheckedConnection(ctx context.Context, dsn string, role databaseRole) (*pgx.Conn, databaseEvidence, error) {
 	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
@@ -99,12 +164,7 @@ func openCheckedConnection(ctx context.Context, dsn string, role databaseRole) (
 	if err != nil {
 		return nil, databaseEvidence{}, errors.New("PostgreSQL connection or certificate verification failed")
 	}
-	var access databaseAccess
-	err = conn.QueryRow(ctx, databaseAccessQuery).Scan(
-		&access.evidence.User, &access.database, &access.evidence.HasSchema, &access.writable,
-		&access.directLogin, &access.elevated, &access.canUseTemporary, &access.ownsDatabase, &access.canCreateSchemas,
-		&access.canManageSchema, &access.inheritsOrHasRoles, &access.hasMembers, &access.canPrepareMigrations,
-	)
+	access, err := scanDatabaseAccess(conn.QueryRow(ctx, databaseAccessQuery))
 	if err != nil {
 		_ = conn.Close(ctx)
 		return nil, databaseEvidence{}, authorityDatabaseError("inspect PostgreSQL connection and role privileges", err)
@@ -113,6 +173,17 @@ func openCheckedConnection(ctx context.Context, dsn string, role databaseRole) (
 		_ = conn.Close(ctx)
 		return nil, databaseEvidence{}, err
 	}
+	continuity, err := readDatabaseContinuity(ctx, conn, access.evidence.Target.RoleOID)
+	if err != nil {
+		var permission *pgconn.PgError
+		if !errors.As(err, &permission) || permission.Code != "42501" {
+			_ = conn.Close(ctx)
+			return nil, databaseEvidence{}, authorityDatabaseError("inspect PostgreSQL restart evidence", err)
+		}
+		// A concurrent revoke can take effect after the ACL read.
+		continuity.SystemID, continuity.Timeline = 0, ""
+	}
+	access.evidence.Continuity = continuity
 	return conn, access.evidence, nil
 }
 

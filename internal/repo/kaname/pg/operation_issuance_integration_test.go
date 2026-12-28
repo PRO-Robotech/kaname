@@ -6,12 +6,17 @@ package pg_test
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/multitracer"
+	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/stretchr/testify/require"
 	rpcstatus "google.golang.org/genproto/googleapis/rpc/status"
 	"google.golang.org/grpc"
@@ -29,9 +34,117 @@ import (
 	"github.com/PRO-Robotech/kaname/internal/apps/kaname/shared"
 	"github.com/PRO-Robotech/kaname/internal/domain"
 	"github.com/PRO-Robotech/kaname/internal/repo/kaname/pg"
-	"github.com/PRO-Robotech/kaname/internal/testsupport/momentclock"
 	iamv1 "github.com/PRO-Robotech/kaname/pkg/api/kaname/cloud/iam/v1"
 )
+
+// The signed command writes the client and audit inside a PL/pgSQL
+// exception block. PostgreSQL gives both a subtransaction xmin and releases
+// its XID lock before the top-level COMMIT. Bracket that COMMIT on a second
+// connection and verify which backend owned the final operation version.
+type issuanceCommits struct {
+	db        *pgxpool.Pool
+	mu        sync.Mutex
+	writers   map[uint32]string
+	confirmed map[string]int
+	err       error
+}
+type issuanceCommitKey struct{}
+type issueCommit struct{ op, client, xid string }
+
+func (c *issuanceCommits) TraceQueryStart(ctx context.Context, conn *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	pid := conn.PgConn().PID()
+	if strings.Contains(data.SQL, "kaname.record_operation_issuance_v1(") {
+		id, _ := data.Args[0].(string)
+		c.writers[pid] = id
+	}
+	id := c.writers[pid]
+	if id == "" {
+		return ctx
+	}
+	if strings.EqualFold(strings.TrimSpace(data.SQL), "rollback") {
+		delete(c.writers, pid)
+	}
+	if !strings.EqualFold(strings.TrimSpace(data.SQL), "commit") {
+		return ctx
+	}
+	delete(c.writers, pid)
+	// Inspect the admission through the observer. No row written by the
+	// effect command may have escaped before this COMMIT.
+	var raw []byte
+	var m iamv1.IssueUserTokenMetadata
+	err := c.db.QueryRow(ctx, `SELECT metadata_data FROM kaname.operations
+	   WHERE id=$1 AND NOT done AND execution_token IS NOT NULL AND execution_effect IS NULL`, id).Scan(&raw)
+	if err != nil || proto.Unmarshal(raw, &m) != nil || m.KeyId == "" {
+		c.err = fmt.Errorf("issued credential already visible or missing pending admission")
+		return ctx
+	}
+	guard := issueCommit{op: id, client: m.KeyId}
+	err = c.db.QueryRow(ctx, `SELECT transactionid::text FROM pg_locks
+		 WHERE pid=$1 AND locktype='transactionid' AND granted AND mode='ExclusiveLock'
+		   AND NOT EXISTS(SELECT FROM ONLY kaname.user_oauth_clients WHERE id=$2)
+		   AND NOT EXISTS(SELECT FROM ONLY kaname.audit_outbox WHERE event_type='iam.user_token.issued'
+		      AND event_payload->>'resource_id'=$2)`, pid, m.KeyId).Scan(&guard.xid)
+	if err != nil {
+		c.err = err
+		return ctx
+	}
+	return context.WithValue(ctx, issuanceCommitKey{}, guard)
+}
+
+func (c *issuanceCommits) TraceQueryEnd(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryEndData) {
+	guard, ok := ctx.Value(issuanceCommitKey{}).(issueCommit)
+	if !ok || data.Err != nil {
+		return
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	var exact bool
+	err := c.db.QueryRow(ctx, `SELECT count(*)=1 FROM ONLY kaname.operations o,
+		ONLY kaname.user_oauth_clients k, ONLY kaname.audit_outbox a
+		WHERE o.id=$1 AND k.id=$2 AND a.event_type='iam.user_token.issued' AND a.event_payload->>'resource_id'=k.id
+		  AND o.done AND o.execution_token IS NOT NULL AND o.execution_effect='applied'
+		  AND o.execution_review IS NULL AND o.error_code IS NULL AND o.response_data IS NOT NULL
+		  AND o.xmin::text=$3 AND k.xmin=a.xmin`, guard.op, guard.client, guard.xid).Scan(&exact)
+	if err != nil {
+		c.err = err
+		return
+	}
+	if exact {
+		c.confirmed[guard.op]++
+	}
+}
+
+func observeIssuanceCommits(t *testing.T, r protocolRig, seat *pgxpool.Pool) (*pgxpool.Pool, *issuanceCommits) {
+	t.Helper()
+	watch := &issuanceCommits{db: r.admin, writers: make(map[uint32]string), confirmed: make(map[string]int)}
+	cfg := seat.Config()
+	cfg.ConnConfig.Tracer = multitracer.New(cfg.ConnConfig.Tracer, watch)
+	pool, err := pgxpool.NewWithConfig(r.ctx, cfg)
+	require.NoError(t, err)
+	t.Cleanup(pool.Close)
+	return pool, watch
+}
+
+func (c *issuanceCommits) requireUserIssue(t *testing.T, opID string) {
+	t.Helper()
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	require.NoError(t, c.err)
+	require.Equal(t, 1, c.confirmed[opID], "one observed COMMIT publishes the operation, issued token and audit")
+}
+
+func requireCommittedIssue(t *testing.T, r protocolRig, opID, clientID, table string) {
+	t.Helper()
+	var sameTransaction bool
+	require.NoError(t, r.admin.QueryRow(r.ctx, `SELECT o.done AND o.execution_token IS NOT NULL
+		AND o.execution_effect='applied' AND o.execution_review IS NULL AND o.error_code IS NULL
+		AND o.response_data IS NOT NULL AND o.xmin=c.xmin
+		FROM ONLY kaname.operations o, ONLY `+pgx.Identifier{"kaname", table}.Sanitize()+` c
+		WHERE o.id=$1 AND c.id=$2`, opID, clientID).Scan(&sameTransaction))
+	require.True(t, sameTransaction, "public issuance receipt and client must commit together")
+}
 
 // OH-14. Check the first commit, both public transports and history. Repeat
 // the receipt reads at a second server around cleanup of legacy responses.
@@ -40,6 +153,7 @@ func TestOperationTarget_CredentialDelivery(t *testing.T) {
 		t.Skip("integration: PostgreSQL")
 	}
 	ctx, pool := catalogPool(t)
+	rig := protocolRig{ctx: ctx, admin: pool}
 	l := operationLoginsWithScope(t, pool, true)
 	l.first = operationAssuredLogin(t, l.rig, l.first)
 	const sa = "sva00000000000000077"
@@ -50,7 +164,7 @@ func TestOperationTarget_CredentialDelivery(t *testing.T) {
 	tx := pg.NewPoolTxBeginner(pool)
 	audit := pg.NewAuditOutboxEmitter(pool)
 	keys := sakeys.NewIssueSAKeyUseCase(pg.NewSAOAuthClientRepo(pool), tx, repo).WithOwnIssuance().WithAuditEmitter(audit)
-	tokens := usertokens.NewIssueUserTokenUseCase(pg.NewUserOAuthClientRepo(pool), tx, repo).WithOwnIssuance().WithIssuanceClock(momentclock.Func(time.Now)).WithAuditEmitter(audit)
+	tokens := usertokens.NewIssueUserTokenUseCase(pg.NewUserOAuthClientRepo(pool), tx, repo).WithOwnIssuance().WithIssuanceClock(pg.NewSharedClock(pool)).WithAuditEmitter(audit)
 	// Even an author who can read the subject cannot retrieve credentials.
 	readable := func(_ context.Context, target domain.ResourceRef) (proto.Message, error) {
 		switch target {
@@ -105,27 +219,32 @@ func TestOperationTarget_CredentialDelivery(t *testing.T) {
 			t.Run(target.kind+"/"+kind.String(), func(t *testing.T) {
 				var direct *operationpb.Operation
 				var clean proto.Message
-				var private, secret string
+				var keyID, clientTable string
+				var hasPrivate, hasSecret bool
 				if target.kind == "iam.serviceAccount" {
 					reply, err := iamv1.NewSAKeyServiceClient(conn).Issue(call, &iamv1.IssueSAKeyRequest{ServiceAccountId: target.id, CredentialKind: kind})
 					require.NoError(t, err)
 					direct = reply
 					var issued iamv1.IssueSAKeyResponse
 					require.True(t, direct.GetDone() && direct.GetResponse() != nil && direct.GetResponse().UnmarshalTo(&issued) == nil)
-					private, secret = issued.PrivateKeyPem, issued.Secret
+					hasPrivate, hasSecret = issued.PrivateKeyPem != "", issued.Secret != ""
 					issued.PrivateKeyPem, issued.Secret = "", ""
 					clean = &issued
+					keyID, clientTable = issued.GetKeyId(), "service_account_oauth_clients"
 				} else {
 					direct = rest(t, http.MethodPost, "/iam/v1/users/"+target.id+"/tokens", `{"credentialKind":"`+kind.String()+`"}`)
 					var issued iamv1.IssueUserTokenResponse
 					require.True(t, direct.GetDone() && direct.GetResponse() != nil && direct.GetResponse().UnmarshalTo(&issued) == nil)
-					private, secret = issued.PrivateKeyPem, issued.Secret
+					hasPrivate, hasSecret = issued.PrivateKeyPem != "", issued.Secret != ""
 					issued.PrivateKeyPem, issued.Secret = "", ""
 					clean = &issued
+					keyID, clientTable = issued.GetKeyId(), "user_oauth_clients"
 				}
-				require.Equal(t, kind == iamv1.CredentialKind_CREDENTIAL_KIND_KEYPAIR, private != "")
-				require.Equal(t, kind == iamv1.CredentialKind_CREDENTIAL_KIND_SECRET, secret != "")
+				require.Equal(t, kind == iamv1.CredentialKind_CREDENTIAL_KIND_KEYPAIR, hasPrivate)
+				require.Equal(t, kind == iamv1.CredentialKind_CREDENTIAL_KIND_SECRET, hasSecret)
 				require.True(t, direct.Metadata == nil && direct.PrincipalId == "" && direct.Description == "")
+				require.NotEmpty(t, keyID)
+				requireCommittedIssue(t, rig, direct.Id, keyID, clientTable)
 				stored, err := repo.Get(ctx, direct.Id)
 				require.NoError(t, err)
 				require.True(t, stored.Done && stored.Response != nil)
@@ -207,7 +326,7 @@ func TestOperationTarget_CredentialDelivery(t *testing.T) {
 				require.Equal(t, actor.code, resp.Code)
 				if resp.Code == http.StatusOK {
 					var wire operationpb.Operation
-					require.NoError(t, protojson.Unmarshal(resp.Body.Bytes(), &wire))
+					require.True(t, protojson.Unmarshal(resp.Body.Bytes(), &wire) == nil)
 					require.True(t, proto.Equal(row.receipt, &wire))
 				}
 			}

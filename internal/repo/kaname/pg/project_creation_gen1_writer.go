@@ -11,6 +11,7 @@ import (
 	"maps"
 	"time"
 
+	"github.com/PRO-Robotech/kaname/internal/apps/kaname/shared"
 	"github.com/PRO-Robotech/kaname/internal/domain"
 	iamerr "github.com/PRO-Robotech/kaname/internal/errors"
 	"github.com/PRO-Robotech/kaname/internal/grantpolicy"
@@ -57,7 +58,10 @@ func (p *enrolledProjectCreation) CreateProject(ctx context.Context, target doma
 	}, func(ctx context.Context, attempt *projectCreationAttempt) error {
 		var err error
 		created, err = p.apply(ctx, attempt, target, actor, auditID)
-		return err
+		if err != nil {
+			return err
+		}
+		return shared.RecordOperationEffect(ctx, attempt.Tx)
 	})
 	if err != nil {
 		return domain.Project{}, projectCreationGen1Error(err, target)

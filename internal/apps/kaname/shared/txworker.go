@@ -44,6 +44,15 @@ func DoWithWriteTx[T any](
 	repo kanamerepo.Repository,
 	action func(ctx context.Context, w kanamerepo.Writer) (T, error),
 ) (T, error) {
+	return doWithWriteTx(ctx, repo, action, false)
+}
+
+func doWithWriteTx[T any](
+	ctx context.Context,
+	repo kanamerepo.Repository,
+	action func(context.Context, kanamerepo.Writer) (T, error),
+	operation bool,
+) (_ T, resultErr error) {
 	var zero T
 	if prepared, ok := repo.(kanamerepo.PreparedWriteRepository); ok {
 		var result T
@@ -66,9 +75,16 @@ func DoWithWriteTx[T any](
 	}
 	committed := false
 	defer func() {
-		if !committed {
-			_ = w.Rollback(ctx)
+		if committed {
+			return
 		}
+		if operation {
+			if err := RollbackOperationAttempt(ctx, w, resultErr); OperationCleanupFailed(err) {
+				resultErr = MapRepoErr(err)
+			}
+			return
+		}
+		_ = w.Rollback(ctx)
 	}()
 
 	result, err := action(ctx, w)
@@ -101,6 +117,34 @@ func DoWithWriteTxVoid(
 ) error {
 	_, err := DoWithWriteTx(ctx, repo, func(ctx context.Context, w kanamerepo.Writer) (struct{}, error) {
 		return struct{}{}, action(ctx, w)
+	})
+	return err
+}
+
+// DoWithOperationTx is for the principal mutation of an admitted operation.
+// The exact writer that ran the mutation must also record its receipt.
+// Discovery, preparation and post-commit projections use DoWithWriteTx.
+func DoWithOperationTx[T any](
+	ctx context.Context,
+	repo kanamerepo.Repository,
+	action func(context.Context, kanamerepo.Writer) (T, error),
+) (T, error) {
+	return doWithWriteTx(ctx, repo, func(attempt context.Context, w kanamerepo.Writer) (T, error) {
+		value, err := action(attempt, w)
+		if err == nil {
+			err = RecordOperationEffect(attempt, w)
+		}
+		return value, err
+	}, true)
+}
+
+func DoWithOperationTxVoid(
+	ctx context.Context,
+	repo kanamerepo.Repository,
+	action func(context.Context, kanamerepo.Writer) error,
+) error {
+	_, err := DoWithOperationTx(ctx, repo, func(attempt context.Context, w kanamerepo.Writer) (struct{}, error) {
+		return struct{}{}, action(attempt, w)
 	})
 	return err
 }

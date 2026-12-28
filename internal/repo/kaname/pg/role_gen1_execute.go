@@ -136,7 +136,7 @@ kaname._authority_role_gen1_apply_v1(jsonb_build_object('type',$1::text,'id',$2:
 			return err
 		}
 		out = roles[0]
-		return nil
+		return shared.RecordOperationEffect(ctx, a.tx)
 	})
 	if err != nil {
 		return domain.Role{}, err

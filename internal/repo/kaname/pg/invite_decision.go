@@ -579,6 +579,9 @@ func (p *InviteDecisions) once(ctx context.Context, in kaname.InviteDecisionInte
 	if err = ctx.Err(); err != nil {
 		return err
 	}
+	if err = shared.RecordOperationEffect(ctx, w); err != nil {
+		return err
+	}
 	stage = "commit-invite"
 	return w.Commit(ctx)
 }

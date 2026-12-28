@@ -6,7 +6,7 @@ package internal_iam_test
 import (
 	"context"
 	"encoding/json"
-	"errors"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -16,13 +16,13 @@ import (
 	"github.com/PRO-Robotech/corelib/operations"
 	"github.com/PRO-Robotech/corelib/principalwire"
 	"github.com/PRO-Robotech/kaname/internal/apps/kaname/api/humansession"
-	internaliam "github.com/PRO-Robotech/kaname/internal/apps/kaname/api/internal_iam"
 	"github.com/PRO-Robotech/kaname/internal/apps/kaname/shared"
 	"github.com/PRO-Robotech/kaname/internal/domain"
 	"github.com/PRO-Robotech/kaname/internal/edgecredential"
 	kanamepg "github.com/PRO-Robotech/kaname/internal/repo/kaname/pg"
 	"github.com/PRO-Robotech/kaname/internal/testsupport/momentclock"
 	iamv1 "github.com/PRO-Robotech/kaname/pkg/api/kaname/cloud/iam/v1"
+	"github.com/jackc/pgx/v5"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"google.golang.org/grpc"
@@ -59,64 +59,6 @@ func forwardedForceLogout(t *testing.T, ctx context.Context, uid domain.UserID, 
 	return forwarded
 }
 
-type commitProbeSessions struct {
-	internaliam.OwnSessions
-	lost            bool
-	entered, resume chan struct{}
-	abortCommit     chan struct{}
-	commits         int
-}
-
-func (p *commitProbeSessions) ForceLogoutWriter(ctx context.Context, uid domain.UserID, wait time.Duration) (internaliam.OwnSessionsWriter, error) {
-	w, err := p.OwnSessions.ForceLogoutWriter(ctx, uid, wait)
-	if err != nil {
-		return nil, err
-	}
-	return &commitProbeWriter{w, p}, nil
-}
-
-type commitProbeWriter struct {
-	internaliam.OwnSessionsWriter
-	probe *commitProbeSessions
-}
-
-func (w *commitProbeWriter) Commit(ctx context.Context) error {
-	p := w.probe
-	if p.entered != nil {
-		select {
-		case p.entered <- struct{}{}:
-		case <-ctx.Done():
-			return ctx.Err()
-		}
-		select {
-		case <-p.resume:
-		case <-ctx.Done():
-			return ctx.Err()
-		}
-	}
-	if p.abortCommit != nil {
-		// The writer loses its transaction. Cancel is already queued on
-		// its last row lock and commits before the transport reports loss.
-		if err := w.OwnSessionsWriter.Rollback(ctx); err != nil {
-			return err
-		}
-		select {
-		case <-p.abortCommit:
-			return errors.New("probe: COMMIT failed before being accepted")
-		case <-ctx.Done():
-			return ctx.Err()
-		}
-	}
-	if err := w.OwnSessionsWriter.Commit(ctx); err != nil {
-		return err
-	}
-	p.commits++
-	if p.lost {
-		return errors.New("probe: lost COMMIT acknowledgement")
-	}
-	return nil
-}
-
 type forceLogoutAdmissionCase struct {
 	name                                      string
 	partial, cancelFirst, loseACK, lateCancel bool
@@ -150,19 +92,7 @@ func checkAdmittedForceLogout(t *testing.T, tc forceLogoutAdmissionCase) {
 	client := seedForceLogoutOAuthClient(t, ctx, primary)
 	newLogin := func() (domain.HumanSessionID, string) {
 		t.Helper()
-		at := now.Add(-time.Minute)
-		sid := domain.HumanSessionID(ids.NewHyphenID("hss"))
-		w, err := sessions.Writer(ctx)
-		require.NoError(t, err)
-		defer func() { _ = w.Rollback(ctx) }()
-		_, found, err := w.LockPersonForLogin(ctx, admin)
-		require.NoError(t, err)
-		require.False(t, found)
-		require.NoError(t, w.InsertSession(ctx, domain.HumanSession{
-			ID: sid, UserID: admin, AuthenticatedAt: at, LastPresentedAt: at, ExpiresAt: at.Add(12 * time.Hour),
-			AssuranceLevel: "2", PresentedMethods: []string{"password", "totp"}, OperationScope: domain.OperationScope{Global: true},
-		}, domain.BearerDigest(freshBearerDigest(t))))
-		require.NoError(t, w.Commit(ctx))
+		sid := seedForceLogoutGlobalSession(t, ctx, sessions, admin, now.Add(-time.Minute))
 		ceremony := kanamepg.NewOAuthCeremonyRepo(primary)
 		family := issueForceLogoutOAuthFamily(t, ctx, ceremony, client, admin, sid)
 		jti := ids.NewID("tok")
@@ -193,16 +123,44 @@ func checkAdmittedForceLogout(t *testing.T, tc forceLogoutAdmissionCase) {
 	require.Zero(t, n)
 
 	if partial {
-		installRejectedSessionEnd(t, ctx, primary)
+		refuseForceLogoutTeardown(t, ctx, primary)
 	}
-	probe := &commitProbeSessions{OwnSessions: sessions, lost: tc.loseACK}
+	// Leave the real writer visible to the operation recorder. It uses the
+	// writer's PostgreSQL transaction to stage the outcome before COMMIT.
+	var commits, lost atomic.Int32
+	entered, resumeCommit, cancellationDone := make(chan struct{}), make(chan struct{}), make(chan struct{})
+	var abortErr error
+	probe := forceLogoutCommitTracer{
+		afterCommit: func(err error) {
+			if err == nil {
+				commits.Add(1)
+			}
+		},
+	}
+	if tc.loseACK {
+		probe.lost = &lost
+	}
 	if tc.lateCancel {
-		probe.entered, probe.resume = make(chan struct{}, 1), make(chan struct{})
+		probe.beforeCommit = func(ctx context.Context, conn *pgx.Conn) {
+			close(entered)
+			select {
+			case <-resumeCommit:
+			case <-ctx.Done():
+				return
+			}
+			if tc.abortCommit {
+				// Lose the writer connection before sending COMMIT. The
+				// queued cancel acquires the row after PostgreSQL rolls back.
+				abortErr = conn.PgConn().Close(ctx)
+				select {
+				case <-cancellationDone:
+				case <-ctx.Done():
+				}
+			}
+		}
 	}
-	if tc.abortCommit {
-		probe.abortCommit = make(chan struct{})
-	}
-	resume, terminal := startForceLogoutAtLoginBarrier(t, adminCtx, handler, probe, req)
+	writer := forceLogoutWriterWithCommitProbe(t, ctx, primary, probe)
+	resume, terminal := startForceLogoutAtLoginBarrier(t, adminCtx, handler, writer, req)
 	var id string
 	require.NoError(t, reader.QueryRow(ctx, `SELECT o.id FROM kaname.operations o
 		JOIN kaname.operation_admissions a ON a.operation_id=o.id
@@ -227,7 +185,7 @@ func checkAdmittedForceLogout(t *testing.T, tc forceLogoutAdmissionCase) {
 	close(resume)
 	if tc.lateCancel {
 		select {
-		case <-probe.entered:
+		case <-entered:
 		case <-ctx.Done():
 			t.Fatal(ctx.Err())
 		}
@@ -247,12 +205,12 @@ func checkAdmittedForceLogout(t *testing.T, tc forceLogoutAdmissionCase) {
 			return err == nil && waiting
 		}
 		waiting := assert.Eventually(t, blocked, time.Second, 5*time.Millisecond)
-		close(probe.resume)
+		close(resumeCommit)
 		require.True(t, waiting)
 		select {
 		case err := <-finished:
 			if tc.abortCommit {
-				close(probe.abortCommit)
+				close(cancellationDone)
 				require.NoError(t, err)
 			} else {
 				require.Equal(t, codes.FailedPrecondition, status.Code(err))
@@ -274,11 +232,17 @@ func checkAdmittedForceLogout(t *testing.T, tc forceLogoutAdmissionCase) {
 	stored := pollForceLogoutOperationToDone(t, ctx, operations.NewRepo(reader, "kaname"), id)
 	require.Equal(t, stored.Error.GetCode(), final.GetError().GetCode())
 	requireLiveBefore(t, ctx, sessions, later)
+	if tc.abortCommit {
+		require.NoError(t, abortErr, "the writer connection must close before the commit is sent")
+	}
+	if tc.loseACK {
+		require.EqualValues(t, 1, lost.Load(), "the driver must lose exactly one commit reply")
+	}
 	var cutoffs int
 	require.NoError(t, reader.QueryRow(ctx, `SELECT (SELECT count(*) FROM kaname.user_token_revocations WHERE user_id=$1 AND revoke_before=$2)
  + (SELECT count(*) FROM kaname.minted_token_revocations WHERE subject=$1 AND revoke_before=$2)`, target, cutoff).Scan(&cutoffs))
 	if cancelFirst || tc.abortCommit {
-		require.Zero(t, probe.commits)
+		require.Zero(t, commits.Load())
 		require.Equal(t, codes.FailedPrecondition, status.Code(reply.err))
 		require.Nil(t, reply.op)
 		require.Equal(t, int32(codes.Canceled), stored.Error.GetCode())
@@ -288,7 +252,7 @@ func checkAdmittedForceLogout(t *testing.T, tc forceLogoutAdmissionCase) {
 		requireLiveBefore(t, ctx, sessions, oldDigest)
 		return
 	}
-	require.Equal(t, 1, probe.commits)
+	require.EqualValues(t, 1, commits.Load()+lost.Load())
 	require.Equal(t, 2, cutoffs)
 	_, err = public.Cancel(readCtx, stop)
 	require.Equal(t, codes.FailedPrecondition, status.Code(err))

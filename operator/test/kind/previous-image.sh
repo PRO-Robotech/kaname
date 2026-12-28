@@ -97,6 +97,14 @@ compare_legacy_migrations() {
 compare_migrations() {
   local old=$1 current=$2
   test -s "$old" && test -s "$current" || return
+  if [[ $mode == operation ]]; then
+    if [[ $(wc -l < "$old") == 199 && $(wc -l < "$current") == 200 ]] &&
+      verify_invitation_suffix "$current" && head -n 199 "$current" | cmp -s "$old" -; then
+      return 0
+    fi
+    printf 'Operation upgrade requires the exact 199-file prefix followed by operation_execution.\n' >&2
+    return 1
+  fi
   if [[ $mode == role-output ]]; then
     if [[ $(wc -l < "$old") == 194 && $(wc -l < "$current") -ge 195 ]] &&
       verify_invitation_suffix "$current" && head -n 194 "$current" | cmp -s "$old" -; then
@@ -186,6 +194,8 @@ load_previous() {
     test "${pair[1]}" = "${KANAME_INVITATION_PRODUCT_SHA:?}"
   elif [[ $mode == role-output ]]; then
     test "${pair[1]}" = "${KANAME_ROLE_OUTPUT_PRODUCT_SHA:?}"
+  elif [[ $mode == operation ]]; then
+    test "${pair[1]}" = "${KANAME_OPERATION_PRODUCT_SHA:?}"
   fi
   test -s "$artifact/migrations.txt"
   migration_manifest . "$GITHUB_SHA" | cmp -s "$artifact/migrations.txt" -
@@ -208,6 +218,7 @@ if [[ ${BASH_SOURCE[0]} == "$0" ]]; then
         legacy) readonly name=kaname-legacy-product ;;
         invitation) readonly name=kaname-invitation-product ;;
         role-output) readonly name=kaname-role-output-product ;;
+        operation) readonly name=kaname-operation-product ;;
         *) exit 2 ;;
       esac
       readonly artifact="${RUNNER_TEMP:?}/$name"
@@ -217,6 +228,7 @@ if [[ ${BASH_SOURCE[0]} == "$0" ]]; then
         build:legacy) build_previous ".kind-legacy-product" "${KANAME_LEGACY_PRODUCT_SHA:?}" ;;
         build:invitation) build_previous ".kind-invitation-product" "${KANAME_INVITATION_PRODUCT_SHA:?}" ;;
         build:role-output) build_previous ".kind-role-output-product" "${KANAME_ROLE_OUTPUT_PRODUCT_SHA:?}" ;;
+        build:operation) build_previous ".kind-operation-product" "${KANAME_OPERATION_PRODUCT_SHA:?}" ;;
         load:*) load_previous ;;
       esac
       ;;

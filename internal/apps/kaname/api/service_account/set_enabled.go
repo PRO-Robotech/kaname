@@ -151,7 +151,7 @@ func (u *setEnabledServiceAccountUseCase) Execute(ctx context.Context, id domain
 
 	actor := authzguard.PrincipalUserID(ctx)
 	principal := operations.PrincipalFromContext(ctx)
-	operations.Run(ctx, u.opsRepo, op.ID, func(ctx context.Context) (*anypb.Any, error) {
+	shared.RunOperation(ctx, u.opsRepo, op.ID, func(ctx context.Context) (*anypb.Any, error) {
 		ctx = operations.WithPrincipal(ctx, principal)
 		return u.doSetEnabled(ctx, id, actor, eventType)
 	})
@@ -183,7 +183,7 @@ func (u *setEnabledServiceAccountUseCase) metadata(id domain.ServiceAccountID, a
 // asked for it, and «who tried, and when» is precisely what the trail is for —
 // a repeat that leaves no trace is a repeat nobody can see.
 func (u *setEnabledServiceAccountUseCase) doSetEnabled(ctx context.Context, id domain.ServiceAccountID, actor, eventType string) (*anypb.Any, error) {
-	updated, err := shared.DoWithWriteTx(ctx, u.stateRepo(id),
+	updated, err := shared.DoWithOperationTx(ctx, u.stateRepo(id),
 		func(ctx context.Context, w Writer) (domain.ServiceAccount, error) {
 			sa, serr := w.ServiceAccountsW().SetEnabled(ctx, id, u.enabled)
 			if serr != nil {

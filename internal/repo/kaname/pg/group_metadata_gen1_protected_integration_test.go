@@ -11,6 +11,7 @@ import (
 	"github.com/PRO-Robotech/corelib/operations"
 	"github.com/PRO-Robotech/kaname/internal/apps/kaname/api/access_binding/reconcile"
 	groupapp "github.com/PRO-Robotech/kaname/internal/apps/kaname/api/group"
+	"github.com/PRO-Robotech/kaname/internal/apps/kaname/shared"
 	"github.com/PRO-Robotech/kaname/internal/authzcascade"
 	"github.com/PRO-Robotech/kaname/internal/authzmodel"
 	"github.com/PRO-Robotech/kaname/internal/domain"
@@ -92,7 +93,8 @@ func TestGroupGen1ProtectedMetadataApplyGrantAndImmediateRevoke(t *testing.T) {
 	checkerPlan, err := authzmodel.New(r.bundle.ModelSource())
 	require.NoError(t, err)
 	checker := authzcascade.WrapAdmitted(relverdict.NewPreparedAsker(r.runtime, checkerPlan), personmarks.New(r.runtime))
-	ops := operations.NewRepo(r.runtime, "kaname")
+	ops, err := kanamepg.NewOperationRepo(r.runtime, shared.NewTerminalRefusalRepo(operations.NewRepo(r.runtime, "kaname")))
+	require.NoError(t, err)
 	h := groupapp.NewHandler(nil, groupapp.NewUpdateGroupUseCase(r.repo, ops), nil, nil, nil, nil, nil, nil).
 		WithEnrolledGroupMetadata(writer)
 
@@ -148,6 +150,7 @@ func TestGroupGen1ProtectedMetadataApplyGrantAndImmediateRevoke(t *testing.T) {
 				})
 				require.NoError(t, err)
 				done := awaitOperation(t, r.ctx, ops, op.GetId())
+				requireResourceOperationEffect(t, r, done.ID, want == codes.OK)
 				if want != codes.OK {
 					require.NotNil(t, done.Error)
 					require.Equal(t, int32(want), done.Error.Code, done.Error.Message)

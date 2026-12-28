@@ -20,6 +20,7 @@ import (
 	"github.com/PRO-Robotech/kaname/internal/domain"
 	"github.com/PRO-Robotech/kaname/internal/migrations"
 	kanamepg "github.com/PRO-Robotech/kaname/internal/repo/kaname/pg"
+	"github.com/PRO-Robotech/kaname/internal/testsupport/iamtemplate"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/stretchr/testify/require"
@@ -40,7 +41,7 @@ func TestBindingRegistrationCommitObserver(t *testing.T) {
 	// The shared pgtest server starts with fsync=off. Start this disposable
 	// server with durable WAL and apply the same embedded product migrations.
 	container, err := postgres.Run(ctx, "postgres:16-alpine",
-		postgres.WithDatabase("kaname_aa11_registration"),
+		postgres.WithDatabase("kacho_aa11_registration_template"),
 		postgres.BasicWaitStrategies(),
 		testcontainers.WithCmd("postgres", "-c", "fsync=on"))
 	testcontainers.CleanupContainer(t, container)
@@ -48,7 +49,7 @@ func TestBindingRegistrationCommitObserver(t *testing.T) {
 	dsn, err := container.ConnectionString(ctx, "sslmode=disable")
 	require.NoError(t, err)
 	dsn = pgtest.WithSearchPath(dsn, "kaname,public")
-	require.NoError(t, pgtest.Goose(migrations.FS)(ctx, dsn))
+	require.NoError(t, iamtemplate.Migrate(ctx, dsn))
 	t.Run("selector-role", func(t *testing.T) {
 		testBindingObserverRoleOrder(t, ctx, dsn, schema, run)
 	})

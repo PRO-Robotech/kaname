@@ -44,7 +44,7 @@ func TestReplicaReadinessRejectsUnknownMigration(t *testing.T) {
 	}
 	checkVersion(schema.Version)
 	operations.Start()
-	probes := buildReadiness(pool, metrics.NewRegistry())
+	probes := buildReadiness(pool, metrics.NewRegistry(), nil)
 	check := func(ready bool) {
 		t.Helper()
 		live := httptest.NewRecorder()

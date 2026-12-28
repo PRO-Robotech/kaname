@@ -85,12 +85,26 @@ func seedOwnLoginSession(t *testing.T, ctx context.Context, pool *pgxpool.Pool,
 	uid domain.UserID, digest string,
 ) domain.HumanSessionID {
 	t.Helper()
+	return seedOwnLoginSessionAt(t, ctx, pool, uid, digest, time.Now().UTC().Add(-time.Minute))
+}
+
+func seedOwnLoginSessionAt(t *testing.T, ctx context.Context, pool *pgxpool.Pool,
+	uid domain.UserID, digest string, at time.Time,
+) domain.HumanSessionID {
+	t.Helper()
 	repo := kanamepg.NewHumanSessionRepo(pool)
 	w, err := repo.Writer(ctx)
 	require.NoError(t, err, "открыть транзакцию записи сессии")
 	defer func() { _ = w.Rollback(ctx) }()
+	sessionID := insertOwnLoginSession(t, ctx, w, uid, digest, at, domain.OperationScope{})
+	require.NoError(t, w.Commit(ctx), "зафиксировать сессию")
+	return sessionID
+}
 
-	at := time.Now().UTC().Add(-time.Minute)
+func insertOwnLoginSession(t *testing.T, ctx context.Context, w humansession.Writer,
+	uid domain.UserID, digest string, at time.Time, scope domain.OperationScope,
+) domain.HumanSessionID {
+	t.Helper()
 	s := domain.HumanSession{
 		ID:               domain.HumanSessionID(ids.NewHyphenID("hss")),
 		UserID:           uid,
@@ -99,9 +113,9 @@ func seedOwnLoginSession(t *testing.T, ctx context.Context, pool *pgxpool.Pool,
 		ExpiresAt:        at.Add(12 * time.Hour),
 		AssuranceLevel:   "1",
 		PresentedMethods: []string{"password"},
+		OperationScope:   scope,
 	}
 	require.NoError(t, w.InsertSession(ctx, s, domain.BearerDigest(digest)), "положить сессию")
-	require.NoError(t, w.Commit(ctx), "зафиксировать сессию")
 	return s.ID
 }
 

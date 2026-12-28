@@ -13,7 +13,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/PRO-Robotech/corelib/pgtest"
-	"github.com/PRO-Robotech/kaname/internal/migrations"
+	"github.com/PRO-Robotech/kaname/internal/testsupport/iamtemplate"
 )
 
 // TestMain hands this package ONE Postgres instead of one per test.
@@ -37,11 +37,11 @@ func TestMain(m *testing.M) {
 	}))
 }
 
-// Goose closes its client before returning. PostgreSQL may still have the
+// Template setup closes its clients before returning. PostgreSQL may still have the
 // backend registered, which makes the first CREATE DATABASE ... TEMPLATE
 // fail with 55006. Wait once per package, without retrying any audit test.
 func migrateSAKeyTemplate(ctx context.Context, dsn string) error {
-	if err := pgtest.Goose(migrations.FS)(ctx, dsn); err != nil {
+	if err := iamtemplate.Migrate(ctx, dsn); err != nil {
 		return err
 	}
 	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)

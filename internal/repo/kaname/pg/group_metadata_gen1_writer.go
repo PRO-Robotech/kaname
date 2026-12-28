@@ -10,6 +10,7 @@ import (
 	"slices"
 	"time"
 
+	"github.com/PRO-Robotech/kaname/internal/apps/kaname/shared"
 	"github.com/PRO-Robotech/kaname/internal/domain"
 	iamerr "github.com/PRO-Robotech/kaname/internal/errors"
 	kaname "github.com/PRO-Robotech/kaname/internal/repo/kaname"
@@ -132,6 +133,9 @@ func (e *EnrolledGroupMetadataWriter) updateOnce(ctx context.Context, request me
 		return domain.Group{}, nil, err
 	}
 	if err := ctx.Err(); err != nil {
+		return domain.Group{}, nil, err
+	}
+	if err := shared.RecordOperationEffect(ctx, tx); err != nil {
 		return domain.Group{}, nil, err
 	}
 	*commitStarted = true

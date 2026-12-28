@@ -37,6 +37,7 @@ const (
 	bindingAccountCreateVersion      = 20261227065800
 	bindingInviteConfirmationVersion = 20261227065900
 	bindingAccountCertificateVersion = 20261227065930
+	operationExecutionVersion        = 20261227070000
 )
 
 // The delivery fence rejects every other backend. Read the baseline and
@@ -144,6 +145,7 @@ type deliveryRollbackStep struct {
 }
 
 var deliveryRollbackSteps = []deliveryRollbackStep{
+	{operationExecutionVersion, "20261227070000_operation_execution.sql", []string{"operations", "delivery_protocol"}},
 	{bindingAccountCertificateVersion, "20261227065930_binding_account_certificate.sql", nil},
 	{bindingInviteConfirmationVersion, "20261227065900_binding_invite_confirmation_delta.sql", []string{"binding_invite_confirmation_delta"}},
 	{bindingAccountCreateVersion, "20261227065800_binding_account_create_delta.sql", []string{"binding_account_create_delta"}},
@@ -491,8 +493,22 @@ $delivery_history$;
 	if len(locks) > 0 {
 		fmt.Fprintf(w, "LOCK TABLE %s IN ACCESS EXCLUSIVE MODE NOWAIT;\n", strings.Join(locks, ", "))
 	}
+	if latest >= operationExecutionVersion && oldest < operationExecutionVersion {
+		w.WriteString("LOCK TABLE ONLY kaname_reconcile.operation_transfer_receipt IN ACCESS EXCLUSIVE MODE NOWAIT;\n")
+	}
 	w.WriteString(migrations.SectionMarkerStem + "StatementBegin\n")
 	w.WriteString("DO $delivery_rollback$\nBEGIN\n")
+	if latest >= operationExecutionVersion && oldest < operationExecutionVersion {
+		w.WriteString(`    IF EXISTS (SELECT FROM ONLY kaname_reconcile.operation_transfer_receipt WHERE target_timeline IS NULL)
+        OR NOT EXISTS (SELECT FROM ONLY kaname.delivery_protocol WHERE singleton AND operation_seal IS NULL
+        AND (operation_instance,operation_timeline)=(SELECT instance_id,primary_timeline FROM kaname.operation_execution_instance)) THEN
+        RAISE EXCEPTION 'resolve operation transfer before rollback' USING ERRCODE='55000';
+    END IF;
+    IF EXISTS (SELECT FROM ONLY kaname.operations WHERE NOT done) THEN
+        RAISE EXCEPTION 'resolve pending operations before rollback' USING ERRCODE='55000';
+    END IF;
+`)
+	}
 	for _, table := range deliveryRollbackTables {
 		if table.debt != "" && slices.Contains(affected, table.name) {
 			fmt.Fprintf(w, "    IF EXISTS (SELECT FROM kaname.%s) THEN\n        RAISE EXCEPTION '%s' USING ERRCODE='55000';\n    END IF;\n", table.name, table.debt)

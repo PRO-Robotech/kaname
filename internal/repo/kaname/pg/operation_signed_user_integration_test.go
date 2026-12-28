@@ -85,6 +85,17 @@ func requireSignedUserAbsent(t *testing.T, r protocolRig, id string) {
 	require.True(t, absent)
 }
 
+func signedUserAdmissionCounts(t *testing.T, r protocolRig, target string) [3]int {
+	t.Helper()
+	var counts [3]int
+	require.NoError(t, r.admin.QueryRow(r.ctx, `SELECT
+		(SELECT count(*) FROM ONLY kaname.operations WHERE resource_id=$1),
+		(SELECT count(*) FROM ONLY kaname.operation_admissions WHERE target_type='iam.user' AND target_id=$1),
+		(SELECT count(*) FROM ONLY kaname.operation_user_reservations WHERE user_id=$1)`, target).
+		Scan(&counts[0], &counts[1], &counts[2]))
+	return counts
+}
+
 // The runtime has no access to the signed seat. Check both logins together,
 // including rollback if the target changes between reservation and insertion.
 func checkSignedUserAdmission(t *testing.T, r protocolRig, ctx context.Context, op operations.Operation, create func(context.Context, operations.Operation) error) {

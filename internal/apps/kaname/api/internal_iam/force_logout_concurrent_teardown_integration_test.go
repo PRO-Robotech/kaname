@@ -159,10 +159,6 @@ func (w observedOwnSessionsWriter) EmitAudit(ctx context.Context, ev outboxtypes
 	return err
 }
 
-func (w observedOwnSessionsWriter) FinishForceLogout(ctx context.Context, op operations.Operation) error {
-	return w.inner.FinishForceLogout(ctx, op)
-}
-
 func (w observedOwnSessionsWriter) Commit(ctx context.Context) error {
 	err := w.inner.Commit(ctx)
 	w.log.note(err)

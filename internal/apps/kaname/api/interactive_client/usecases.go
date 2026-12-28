@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"google.golang.org/grpc/status"
+	"google.golang.org/protobuf/types/known/anypb"
 
 	"github.com/PRO-Robotech/corelib/ids"
 	"github.com/PRO-Robotech/corelib/oauthceremony"
@@ -235,6 +236,11 @@ func (uc *CreateUseCase) Execute(ctx context.Context, req *iamv1.CreateInteracti
 	if err := uc.opsRepo.Create(ctx, op); err != nil {
 		return nil, fmt.Errorf("persist operation: %w", err)
 	}
+	ctx, stop, err := shared.StartOperation(ctx, uc.opsRepo, op.ID)
+	if err != nil {
+		return nil, err
+	}
+	defer stop()
 
 	fail := func(err error) error {
 		gerr := shared.MapRepoErr(err)
@@ -253,6 +259,10 @@ func (uc *CreateUseCase) Execute(ctx context.Context, req *iamv1.CreateInteracti
 		return fail(err)
 	}
 
+	_, active := shared.OperationExecutionFromContext(ctx)
+	if _, local := uc.provider.(localProvider); active && !local {
+		return nil, fail(iamerr.ErrUnavailable)
+	}
 	pc, err := uc.provider.Register(ctx, ProviderClientSpec{
 		Name:                   string(c.Name),
 		RedirectURIs:           c.RedirectURIs,
@@ -267,7 +277,9 @@ func (uc *CreateUseCase) Execute(ctx context.Context, req *iamv1.CreateInteracti
 	// Схема держит только одно направление; без этой проверки возможен клиент
 	// со способом секретом, которому нечего предъявить никогда.
 	if err := secretMaterialAgrees(pc); err != nil {
-		uc.releaseProviderClient(ctx, pc.ClientID, "registry answered a secret material that disagrees with the method")
+		if !active {
+			uc.releaseProviderClient(ctx, pc.ClientID, "registry answered a secret material that disagrees with the method")
+		}
 		return nil, failTraced(err)
 	}
 	c.ClientID = pc.ClientID
@@ -277,6 +289,16 @@ func (uc *CreateUseCase) Execute(ctx context.Context, req *iamv1.CreateInteracti
 
 	// Проверочное значение ложится ТЕМ ЖЕ оператором, что строка (Р5): второго
 	// писателя материала нет.
+	if active {
+		return commitClient(ctx, uc.repo, uc.opsRepo, &op, func(w ClientMutations) (domain.InteractiveClient, error) {
+			return w.Insert(ctx, c, pc.SecretVerifier)
+		}, func(saved domain.InteractiveClient) (*anypb.Any, *anypb.Any, error) {
+			if saved.ID != c.ID || saved.ClientID == "" || saved.ClientID != pc.ClientID {
+				return nil, nil, iamerr.ErrUnavailable
+			}
+			return createResponses(saved, pc.Secret)
+		})
+	}
 	created, err := uc.repo.Insert(ctx, c, pc.SecretVerifier)
 	if err != nil {
 		// Compensate the half-done registration. The compensating intent cannot
@@ -453,7 +475,21 @@ func (uc *UpdateUseCase) Execute(ctx context.Context, req *iamv1.UpdateInteracti
 	if err := uc.opsRepo.Create(ctx, op); err != nil {
 		return nil, fmt.Errorf("persist operation: %w", err)
 	}
+	ctx, stop, err := shared.StartOperation(ctx, uc.opsRepo, op.ID)
+	if err != nil {
+		return nil, err
+	}
+	defer stop()
 
+	if _, active := shared.OperationExecutionFromContext(ctx); active {
+		return commitClient(ctx, uc.repo, uc.opsRepo, &op, func(w ClientMutations) (domain.InteractiveClient, error) {
+			saved, err := w.Update(ctx, cur)
+			if err == nil && (saved.ID != cur.ID || saved.ClientID != cur.ClientID || !saved.CreatedAt.Equal(cur.CreatedAt)) {
+				return domain.InteractiveClient{}, iamerr.ErrUnavailable
+			}
+			return saved, err
+		}, ordinaryReply)
+	}
 	updated, err := uc.repo.Update(ctx, cur)
 	if err != nil {
 		gerr := shared.MapRepoErr(err)
@@ -510,7 +546,28 @@ func (uc *DeleteUseCase) Execute(ctx context.Context, id string) (*operationpb.O
 	if err := uc.opsRepo.Create(ctx, op); err != nil {
 		return nil, fmt.Errorf("persist operation: %w", err)
 	}
+	ctx, stop, err := shared.StartOperation(ctx, uc.opsRepo, op.ID)
+	if err != nil {
+		return nil, err
+	}
+	defer stop()
 
+	if _, active := shared.OperationExecutionFromContext(ctx); active {
+		return commitClient(ctx, uc.repo, uc.opsRepo, &op, func(w ClientMutations) (domain.InteractiveClient, error) {
+			if _, local := uc.provider.(localProvider); !local {
+				return domain.InteractiveClient{}, iamerr.ErrUnavailable
+			}
+			saved, existed, err := w.Delete(ctx, domain.InteractiveClientID(id))
+			if err != nil {
+				return domain.InteractiveClient{}, err
+			}
+			if existed && string(saved.ID) != id {
+				return domain.InteractiveClient{}, iamerr.ErrUnavailable
+			}
+			saved.ID = domain.InteractiveClientID(id)
+			return saved, nil
+		}, ordinaryReply)
+	}
 	removed, existed, err := uc.repo.Delete(ctx, domain.InteractiveClientID(id))
 	if err != nil {
 		gerr := shared.MapRepoErr(err)

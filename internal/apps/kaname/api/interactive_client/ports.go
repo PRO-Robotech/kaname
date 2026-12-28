@@ -30,6 +30,12 @@ type clientRepo interface {
 	// produced by the same code — a caller cannot re-derive a cursor from a page
 	// it has already truncated.
 	List(ctx context.Context, limit int, pageToken, nameFilter string) ([]domain.InteractiveClient, string, error)
+	ClientMutations
+}
+
+// ClientMutations permits the local registry to bind exactly one mutation
+// and its public operation receipt to the same transaction.
+type ClientMutations interface {
 	// Insert records the row AND, in the same statement, the verification value
 	// of the client's secret with the moment it was set (kaname#405, Р5). The
 	// zero material means "no secret" (a client with method `none`). There is no

@@ -195,7 +195,7 @@ func TestIntegration_ForceLogoutWhoseTeardownOutlivesTheRequestStillRecordsThePa
 	}
 	ctx := context.Background()
 	_, pool := newForceLogoutHandler(t)
-	h := ownPostureForceLogoutHandler(t, pool)
+	h := ownPostureForceLogoutHandler(t, pool).WithOperations(forceLogoutOperationRepo(t, pool))
 	uid := seedForceLogoutUser(t, ctx, pool)
 	digest := freshBearerDigest(t)
 	seedOwnLoginSession(t, ctx, pool, uid, digest)
@@ -216,6 +216,7 @@ func TestIntegration_ForceLogoutWhoseTeardownOutlivesTheRequestStillRecordsThePa
 		"срок запроса не истёк — проба судила бы не отказ по сроку, а что-то иное")
 
 	requirePartialOutcomeLanded(t, ctx, pool, sessions, uid, digest, err)
+	requireForceLogoutAtomicReceipt(t, ctx, pool, uid, codes.Unavailable, "could not end the login session")
 }
 
 // TestIntegration_ForceLogoutBlockedOnASessionRowLockAnswersWithinTheCallerBudget
@@ -227,7 +228,7 @@ func TestIntegration_ForceLogoutBlockedOnASessionRowLockAnswersWithinTheCallerBu
 	}
 	ctx := context.Background()
 	_, pool := newForceLogoutHandler(t)
-	h := ownPostureForceLogoutHandler(t, pool)
+	h := ownPostureForceLogoutHandler(t, pool).WithOperations(forceLogoutOperationRepo(t, pool))
 	uid := seedForceLogoutUser(t, ctx, pool)
 	digest := freshBearerDigest(t)
 	sid := seedOwnLoginSession(t, ctx, pool, uid, digest)
@@ -261,6 +262,7 @@ func TestIntegration_ForceLogoutBlockedOnASessionRowLockAnswersWithinTheCallerBu
 			"а не своим пределом, — вызывающий ответа не дождётся", elapsed)
 
 	requirePartialOutcomeLanded(t, ctx, pool, sessions, uid, digest, err)
+	requireForceLogoutAtomicReceipt(t, ctx, pool, uid, codes.Unavailable, "could not end the login session")
 }
 
 // TestIntegration_ForceLogoutUnderTheCallerBudgetWithoutALockEndsTheSession —

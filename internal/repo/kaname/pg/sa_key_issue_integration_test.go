@@ -16,8 +16,8 @@ import (
 	"testing"
 	"time"
 
+	operationpb "github.com/PRO-Robotech/corelib/api/corelib/operation"
 	"github.com/PRO-Robotech/corelib/ids"
-	"github.com/PRO-Robotech/corelib/operations"
 	"github.com/PRO-Robotech/kaname/internal/apps/kaname/api/access_binding/reconcile"
 	sakeys "github.com/PRO-Robotech/kaname/internal/apps/kaname/api/sa_keys"
 	"github.com/PRO-Robotech/kaname/internal/authzcascade"
@@ -29,6 +29,7 @@ import (
 	"github.com/PRO-Robotech/kaname/internal/repo/kaname/pg/relverdict"
 	"github.com/PRO-Robotech/kaname/internal/testsupport/bindingset"
 	iamv1 "github.com/PRO-Robotech/kaname/pkg/api/kaname/cloud/iam/v1"
+	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/stretchr/testify/require"
 	"google.golang.org/grpc/codes"
 )
@@ -41,6 +42,7 @@ func TestEnrolledSAKeyIssueRequiresHeldGrantForForeignRegistry(t *testing.T) {
 		[]string{editor, foreign})
 	require.NoError(t, err)
 	exposed := seedSA(t, r.ctx, owner, domain.AccountID(r.a), "sa-key-foreign-registry")
+	recoveryTarget := string(seedSA(t, r.ctx, owner, domain.AccountID(r.a), "sa-key-commit-recovery").ID)
 	plain := make(map[string]domain.ServiceAccountID)
 	for _, kind := range []string{"secret", "keypair", "federated"} {
 		for _, profile := range []string{"prepared", "active", "full"} {
@@ -72,6 +74,7 @@ func TestEnrolledSAKeyIssueRequiresHeldGrantForForeignRegistry(t *testing.T) {
 		require.NoError(t, engine.ReconcileBinding(r.ctx, id))
 	}
 
+	historyAdmin := seedCredentialHistoryAdmin(t, r)
 	require.NoError(t, owner.PrepareAuthorityBundle(r.ctx, r.bundle))
 	seat, seatName, _ := roleActorFiniteLogin(t, r)
 	bootstrapPEM := saKeyIssuePublicPEM(t)
@@ -105,7 +108,7 @@ func TestEnrolledSAKeyIssueRequiresHeldGrantForForeignRegistry(t *testing.T) {
 	allowed, err := door.Check(r.ctx, "user:"+editor, "v_update", "iam_service_account:"+string(exposed.ID))
 	require.NoError(t, err)
 	require.True(t, allowed, "the caller satisfies the route relation on the actual target")
-	ops := operations.NewRepo(r.runtime, "kaname")
+	ops := operationRecoveryRepo(t, r.runtime)
 
 	check := func(t *testing.T, ctx context.Context, writer sakeys.IssueWriter, suffix string) {
 		t.Helper()
@@ -156,6 +159,7 @@ func TestEnrolledSAKeyIssueRequiresHeldGrantForForeignRegistry(t *testing.T) {
 					}
 					require.Nil(t, done.Error)
 					require.Equal(t, [3]int{1, len(spec.trust), 1}, [3]int{count, trust, audits})
+					requireCommittedIssue(t, r, done.ID, id, "service_account_oauth_clients")
 					requirePublicIssueReads(t, declarerCtx(ctx, editor), ops, done)
 					response := new(iamv1.IssueSAKeyResponse)
 					require.NoError(t, done.Response.UnmarshalTo(response))
@@ -225,6 +229,36 @@ func TestEnrolledSAKeyIssueRequiresHeldGrantForForeignRegistry(t *testing.T) {
 		}
 		require.NoError(t, err)
 		check(t, r.ctx, writer, "prepared")
+	})
+	t.Run("commit-recovery", func(t *testing.T) {
+		route := credentialRecoveryRoute{
+			table: "kaname.service_account_oauth_clients", targetColumn: "sva_id", target: recoveryTarget, event: "iam.sa_key.issued", auditKey: "key_id",
+			actor: editor, outsider: foreign, admin: historyAdmin,
+			issuer: func(t *testing.T, runtime, executor *pgxpool.Pool) credentialRecoveryCall {
+				writer, err := kanamepg.NewStagedSAKeyIssueWriter(r.ctx, kanamepg.New(runtime, nil), kanamepg.New(executor, nil), r.bundle)
+				require.NoError(t, err)
+				uc := sakeys.NewIssueSAKeyUseCase(kanamepg.NewSAOAuthClientRepo(runtime), kanamepg.NewPoolTxBeginner(runtime), operationRecoveryRepo(t, runtime)).
+					WithOwnIssuance()
+				h := sakeys.NewHandler(uc, nil, nil)
+				h.RequireIssueWriter(writer)
+				return func(ctx context.Context, kind iamv1.CredentialKind, name string) (*operationpb.Operation, error) {
+					return h.Issue(ctx, &iamv1.IssueSAKeyRequest{ServiceAccountId: recoveryTarget, TtlSeconds: 3600, CredentialKind: kind, Name: name})
+				}
+			},
+		}
+		testCredentialCommitRecovery(t, r, seat, route)
+		t.Run("substituted-admissions", func(t *testing.T) {
+			testCredentialAdmissionSubstitutions(t, r, route)
+		})
+		t.Run("cancel-wins", func(t *testing.T) {
+			testCredentialIssueLosesFence(t, r, seat, route, true)
+		})
+		t.Run("recovery-wins", func(t *testing.T) {
+			testCredentialIssueLosesFence(t, r, seat, route, false)
+		})
+		t.Run("independent-admissions", func(t *testing.T) {
+			testCredentialIssueQuota(t, r, seat, route, "iam.serviceAccount.credential")
+		})
 	})
 	t.Run("active", func(t *testing.T) {
 		require.NoError(t, owner.ActivateAuthorityBundle(r.ctx, r.bundle))

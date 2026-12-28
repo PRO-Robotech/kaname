@@ -602,6 +602,10 @@ func (p *GrantPolicyWriters) bindingDecisionOnce(ctx context.Context, actor doma
 		}
 		return preparedEntryFailure(nil, rollback)
 	}
+	stage = "record-operation-effect"
+	if err = shared.RecordOperationEffect(ctx, w); err != nil {
+		return err
+	}
 	if enrolled != nil {
 		enrolled.commitStarted = true
 	}

@@ -469,8 +469,15 @@ func (u *IssueUserTokenUseCase) commitMapping(ctx context.Context, row domain.Us
 		return domain.UserOAuthClient{}, status.Error(codes.Internal, "credential issuance moment is not stamped")
 	}
 
+	ctx, witness := shared.NewIssueWitness(ctx, func(saved domain.UserOAuthClient) proto.Message {
+		return &iamv1.IssueUserTokenResponse{
+			Token: userTokenToProto(saved), ClientId: string(saved.ID), KeyId: string(saved.ID),
+			PublicKeyPem: saved.PublicKeyPEM, Algorithm: saved.KeyAlgorithm,
+		}
+	})
 	if u.writer != nil {
 		persisted, err := u.writer.IssueUserToken(ctx, actor, row)
+		persisted, err = witness.Resolve(ctx, persisted, err)
 		if err != nil {
 			return domain.UserOAuthClient{}, mapPGErrLogged(ctx, u.logger, "user_tokens.Issue.protected", err)
 		}
@@ -502,8 +509,15 @@ func (u *IssueUserTokenUseCase) commitMapping(ctx context.Context, row domain.Us
 			return domain.UserOAuthClient{}, mapPGErrLogged(ctx, u.logger, "user_tokens.Issue.emitAudit", aerr)
 		}
 	}
+	if err := shared.RecordIssue(ctx, tx, persisted); err != nil {
+		return domain.UserOAuthClient{}, mapPGErrLogged(ctx, u.logger, "user_tokens.Issue.confirm", err)
+	}
 	if err := tx.Commit(ctx); err != nil {
-		return domain.UserOAuthClient{}, mapPGErrLogged(ctx, u.logger, "user_tokens.Issue.commit", err)
+		saved, cause := witness.Resolve(ctx, persisted, err)
+		if cause != nil {
+			return domain.UserOAuthClient{}, mapPGErrLogged(ctx, u.logger, "user_tokens.Issue.commit", cause)
+		}
+		persisted = saved
 	}
 	committed = true
 	return persisted, nil
@@ -607,7 +621,7 @@ func (u *RevokeUserTokenUseCase) Execute(ctx context.Context, in RevokeInput) (*
 		return nil, err
 	}
 	actor := authzguard.PrincipalUserID(ctx)
-	operations.Run(ctx, u.opsRepo, op.ID, func(ctx context.Context) (*anypb.Any, error) {
+	shared.RunOperation(ctx, u.opsRepo, op.ID, func(ctx context.Context) (*anypb.Any, error) {
 		return u.doRevoke(ctx, in, actor)
 	})
 	return &op, nil
@@ -663,6 +677,9 @@ func (u *RevokeUserTokenUseCase) doRevoke(ctx context.Context, in RevokeInput, a
 		}); aerr != nil {
 			return nil, mapPGErrLogged(ctx, nil, "user_tokens.Revoke.emitAudit", aerr)
 		}
+	}
+	if err := shared.RecordOperationEffect(ctx, tx); err != nil {
+		return nil, mapPGErrLogged(ctx, nil, "user_tokens.Revoke.confirm", err)
 	}
 	if err := tx.Commit(ctx); err != nil {
 		return nil, mapPGErrLogged(ctx, nil, "user_tokens.Revoke.commit", err)

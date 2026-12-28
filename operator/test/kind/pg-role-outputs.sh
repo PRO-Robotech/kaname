@@ -7,8 +7,8 @@
 readonly pg_role_output_previous=ee5a48e2b9587b1365a5b15260df8d1362811109
 
 pg_role_output_installation_preserved() {
-  local history=$1 role_outputs=$2
-  pg_invitation_preserved "$history" "$current_catalog" "$registration" "$carrier" current "$role_outputs" &&
+  local history=$1 role_outputs=$2 review=${3:-}
+  pg_invitation_preserved "$history" "$current_catalog" "$registration" "$carrier" current "$role_outputs" "$review" &&
     test "$(pg_invitation_identity)" = "$identity"
 }
 
@@ -16,7 +16,69 @@ pg_role_output_down_bindings() {
   # These snapshots belong to this installation. The old and new bodies
   # of the account certificate exist at different schema boundaries.
   pg_invitation_down_suffix "$1" "$2" "$3" "$4" "$5" "$pg_invitation_retention" \
-    "$transition_confirmation" "$transition_certificate" "$transition_certificate_previous"
+    "$transition_confirmation" "$transition_certificate" "$transition_certificate_previous" "${head_certificate:-}"
+}
+
+pg_role_output_start_binding_up() {
+  # Queue a fresh holder before replacing the image. Its lock budget covers
+  # the binding migrations independently of the earlier COMMIT and Down.
+  pg_invitation_lock_start upgrade "$pg_lock_key" "$pg_lock_namespace" || return
+  pg_wait 20 'the next INIT holder queued for the binding migrations' pg_invitation_lock_state upgrade "$pg_lock_key" "$pg_lock_namespace" false || return
+  pg_invitation_release up-init || return
+  pg_wait 20 'the INIT barrier for the binding migrations' pg_invitation_lock_state upgrade "$pg_lock_key" "$pg_lock_namespace" true || return
+  pg_invitation_patch_image "$product_image" || return
+  pg_wait 90 'the candidate initializer held at INIT for the binding migrations' pg_invitation_initializer "$product_image" "$pg_lock_key" false
+}
+
+pg_role_output_observe_up() {
+  local versions=$1 role_outputs=$2 review=${3:-} schema=${1##*$'\n'} boundary
+  pg_invitation_applied "$versions" || return
+  latest_history=$(pg_invitation_history) || return
+  boundary=$(jq -er '.[-1].version_id' <<< "$transition_history") || return
+  test "$(jq -ce --argjson version "$boundary" 'map(select(.version_id <= $version))' <<< "$latest_history")" = "$transition_history" || return
+  pg_role_output_installation_preserved "$latest_history" "$role_outputs" "$review" || return
+  if (( schema >= pg_invitation_binding_confirmation )); then
+    test "$(pg_invitation_confirmation_catalog "$schema" pg_invitation_admin)" = "$transition_confirmation" || return
+    head_certificate=$(pg_invitation_certificate_catalog_at_head "$schema" \
+      "${transition_certificate:-$transition_certificate_previous}" pg_invitation_admin) || return
+  fi
+}
+
+pg_role_output_finish_up() {
+  local versions=$1 role_outputs=$2 old_image=$3 schema=${1##*$'\n'}
+  local pending_protocol pending_certificate pending_history review=''
+  if [[ $schema == "$pg_invitation_operation" ]]; then
+    # Arm AUTH just before releasing the fresh INIT holder. The initializer
+    # applies 200 under INIT and waits at AUTH before publishing the rollout.
+    pg_invitation_lock_start return-auth "$pg_mixed_authority_key" "$pg_lock_namespace" || return
+    pg_wait 20 'the AUTH barrier for the operation migration' pg_invitation_lock_state return-auth "$pg_mixed_authority_key" "$pg_lock_namespace" true || return
+  fi
+  pg_invitation_lock_state upgrade "$pg_lock_key" "$pg_lock_namespace" true || return
+  pg_invitation_release upgrade || return
+  if [[ $schema == "$pg_invitation_operation" ]]; then
+    pg_wait 130 'the operation migration committed and the initializer waiting at AUTH' \
+      pg_invitation_initializer "$product_image" "$pg_mixed_authority_key" false || return
+    pg_role_output_observe_up "$versions" "$role_outputs" true || return
+    pending_certificate=$head_certificate
+    pending_history=$latest_history
+    pending_protocol=$(pg_invitation_operation_protocol true) || return
+    if [[ -n $operation_protocol ]]; then
+      jq -e --argjson previous "$operation_protocol" '.epoch!=$previous.epoch and .instance!=$previous.instance' \
+        <<< "$pending_protocol" >/dev/null || return
+    fi
+    pg_invitation_lock_state return-auth "$pg_mixed_authority_key" "$pg_lock_namespace" true || return
+    pg_invitation_release return-auth || return
+    pg_invitation_confirm_operation "$old_image" "$pending_protocol" || return
+    review=false
+  fi
+  pg_invitation_rollout "$product_image" "$revision" || return
+  pg_wait 75 'the former 194 replicas retiring after Up' pg_mixed_image_retired "$invitation_uid" "$old_image" || return
+  pg_role_output_observe_up "$versions" "$role_outputs" "$review" || return
+  if [[ $schema == "$pg_invitation_operation" ]]; then
+    test "$head_certificate" = "$pending_certificate" && test "$latest_history" = "$pending_history" &&
+      test "$(pg_invitation_operation_protocol false)" = "$pending_protocol" || return
+    operation_protocol=$pending_protocol
+  fi
 }
 
 pg_role_output_original_login() (
@@ -82,7 +144,10 @@ pg_verify_role_output_upgrade() (
   local previous_history previous_catalog current_catalog registration carrier identity debt
   local after_history after_catalog latest_history reapplied_catalog reapplied_history
   local transition_history transition_confirmation transition_certificate_previous transition_certificate
+  local first_confirmation first_certificate_198 first_certificate_199 first_head_certificate
+  local operation_protocol='' head_certificate=''
   local old_id new_id mixed_old mixed_new old_peer new_peer old_process new_process old_port new_port
+  local rollback_image=$product_image rollback_sha=$revision rollback_image_id operation_down_fields=''
   local original_email original_resource pod port
   local -a invitation_old_pods invitation_old_processes invitation_old_ports original_rest_ports=()
   # shellcheck disable=SC2034 # forward and cleanup_forwards use the local array.
@@ -178,33 +243,29 @@ pg_verify_role_output_upgrade() (
   test "$(jq -c --argjson version "$pg_invitation_retention" 'map(select(.version_id <= $version))' <<< "$reapplied_history")" = "$previous_history"
   pg_role_output_installation_preserved "$reapplied_history" "$reapplied_catalog"
   pg_wait 35 'both 194 processes withdrawing again after repeat Up' pg_invitation_probe_old 503
-  # Hand INIT to a fresh holder before the four targeted migrations. The
-  # original holder has already covered the COMMIT and 194 rollback checks.
-  # Queue it before patching the image so the initializer cannot slip in.
-  pg_invitation_lock_start upgrade "$pg_lock_key" "$pg_lock_namespace"
-  pg_wait 20 'the next INIT holder queued for the binding migrations' pg_invitation_lock_state upgrade "$pg_lock_key" "$pg_lock_namespace" false
-  pg_invitation_release up-init
-  pg_wait 20 'the INIT barrier for the binding migrations' pg_invitation_lock_state upgrade "$pg_lock_key" "$pg_lock_namespace" true
-  pg_invitation_patch_image "$product_image"
-  pg_wait 90 'the candidate initializer held at INIT after repeat Up' pg_invitation_initializer "$product_image" "$pg_lock_key" false
+  pg_role_output_start_binding_up
   pg_invitation_up_binding_suffix "$versions" "$reapplied_history" "$registration" "$carrier" "$reapplied_catalog"
-  pg_invitation_lock_state upgrade "$pg_lock_key" "$pg_lock_namespace" true
-  pg_invitation_release upgrade
-  pg_invitation_rollout "$product_image" "$revision"
+  pg_role_output_finish_up "$versions" "$reapplied_catalog" "$old_image"
+  first_confirmation=$transition_confirmation
+  first_certificate_198=$transition_certificate_previous
+  first_certificate_199=$transition_certificate
+  first_head_certificate=$head_certificate
   new_id=$(kn get "kanameinstallation/$pg_invitation_name" -o 'jsonpath={.status.image}')
   [[ -n $old_id && -n $new_id && $old_id != "$new_id" ]]
-  pg_wait 75 'the 194 replicas retiring after the candidate rollout' pg_mixed_image_retired "$invitation_uid" "$old_image"
-  pg_invitation_applied "$versions"
-  latest_history=$(pg_invitation_history)
-  test "$(jq -c --argjson version "$(jq -er '.[-1].version_id' <<< "$transition_history")" \
-    'map(select(.version_id <= $version))' <<< "$latest_history")" = "$transition_history"
-  test "$(jq -c --argjson version "$pg_invitation_role_output" 'map(select(.version_id <= $version))' <<< "$latest_history")" = "$reapplied_history"
-  pg_role_output_installation_preserved "$latest_history" "$reapplied_catalog"
+  rollback_image_id=$new_id
   pg_invitation_lock_start init "$pg_lock_key" "$pg_lock_namespace"
   pg_wait 20 'the INIT barrier for the candidate rollback' pg_invitation_lock_state init "$pg_lock_key" "$pg_lock_namespace" true
-  kn patch "kanameinstallation/$pg_invitation_name" --type=merge -p '{"spec":{"restartToken":"role-output-before-down"}}' >/dev/null
-  pg_wait 90 'the candidate initializer held for rollback' pg_invitation_initializer "$product_image" "$pg_lock_key" false
+  if [[ $schema == "$pg_invitation_operation" ]]; then
+    pg_operation_begin_down
+  else
+    kn patch "kanameinstallation/$pg_invitation_name" --type=merge -p '{"spec":{"restartToken":"role-output-before-down"}}' >/dev/null
+    pg_wait 90 'the candidate initializer held for rollback' pg_invitation_initializer "$product_image" "$pg_lock_key" false
+  fi
   pg_role_output_down_bindings "$versions" "$latest_history" "$registration" "$carrier" "$reapplied_catalog"
+  if [[ $schema == "$pg_invitation_operation" ]]; then
+    test "$rollback_image" = "$(pg_operation_previous_image)"
+    operation_down_fields=" operation_previous=$rollback_sha operation_down_ready=503 operation_down_live=200 operation_down_worker=down operation_down_endpoints=0 operation_return_ready=2"
+  fi
   pg_invitation_down_step "$migration" "$pg_invitation_retention" \
     "$reapplied_history" "$registration" "$carrier" "$pg_invitation_retention" current "$reapplied_catalog"
   pg_invitation_applied "$retained_versions"
@@ -219,12 +280,12 @@ pg_verify_role_output_upgrade() (
   pg_invitation_lock_start next-init "$pg_lock_key" "$pg_lock_namespace"
   pg_wait 20 'the next INIT barrier for the mixed role output pair' pg_invitation_lock_state next-init "$pg_lock_key" "$pg_lock_namespace" false
   pg_invitation_release return-auth
-  pg_wait 90 'both real builds serving together on 065500' pg_mixed_ready_pair "$invitation_uid" "$old_image" "$product_image"
+  pg_wait 90 'both real builds serving together on 065500' pg_mixed_ready_pair "$invitation_uid" "$old_image" "$rollback_image"
   pg_wait 90 'the second 194 initializer kept behind the mixed pair' pg_invitation_initializer "$old_image" "$pg_lock_key" false
   mixed_old=$(pg_mixed_ready_pod "$invitation_uid" "$old_image")
-  mixed_new=$(pg_mixed_ready_pod "$invitation_uid" "$product_image")
+  mixed_new=$(pg_mixed_ready_pod "$invitation_uid" "$rollback_image")
   pg_mixed_assert_pods "$old_image" 1 "$mixed_old" "$old_id" "$old_sha" "$pg_invitation_name"
-  pg_mixed_assert_pods "$product_image" 1 "$mixed_new" "$new_id" "$revision" "$pg_invitation_name"
+  pg_mixed_assert_pods "$rollback_image" 1 "$mixed_new" "$rollback_image_id" "$rollback_sha" "$pg_invitation_name"
   old_peer=$(jq -er '.items[0].metadata.name' <<< "$mixed_old")
   new_peer=$(jq -er '.items[0].metadata.name' <<< "$mixed_new")
   old_process=$(pg_invitation_process "$old_peer")
@@ -243,23 +304,36 @@ pg_verify_role_output_upgrade() (
   pg_role_output_installation_preserved "$previous_history" "$previous_catalog"
   pg_invitation_release next-init
   pg_invitation_rollout "$old_image" "$old_sha"
-  pg_wait 75 'the candidate retiring after the 194 return' pg_mixed_image_retired "$invitation_uid" "$product_image"
+  pg_wait 75 'the candidate retiring after the 194 return' pg_mixed_image_retired "$invitation_uid" "$rollback_image"
 
-  pg_invitation_patch_image "$product_image"
-  pg_invitation_rollout "$product_image" "$revision"
-  pg_wait 75 'the old build retiring after the final reapplication' pg_mixed_image_retired "$invitation_uid" "$old_image"
-  pg_invitation_applied "$versions"
-  latest_history=$(pg_invitation_history)
+  pg_invitation_lock_start up-init "$pg_lock_key" "$pg_lock_namespace"
+  pg_wait 20 'the INIT barrier before the final 195 reapplication' pg_invitation_lock_state up-init "$pg_lock_key" "$pg_lock_namespace" true
+  pg_invitation_migrate up "$pg_invitation_role_output" 120s
+  pg_invitation_applied "$role_output_versions"
+  reapplied_history=$(pg_invitation_history)
   reapplied_catalog=$(pg_invitation_role_output_catalog pg_invitation_admin)
   pg_invitation_role_output_reapplied "$reapplied_catalog" "$after_catalog"
-  test "$(jq -c --argjson version "$pg_invitation_retention" 'map(select(.version_id <= $version))' <<< "$latest_history")" = "$previous_history"
-  pg_role_output_installation_preserved "$latest_history" "$reapplied_catalog"
+  test "$(jq -c --argjson version "$pg_invitation_retention" 'map(select(.version_id <= $version))' <<< "$reapplied_history")" = "$previous_history"
+  pg_role_output_installation_preserved "$reapplied_history" "$reapplied_catalog"
+  pg_role_output_start_binding_up
+  pg_invitation_up_binding_suffix "$versions" "$reapplied_history" "$registration" "$carrier" "$reapplied_catalog"
+  if (( schema >= pg_invitation_binding_confirmation )); then
+    pg_invitation_confirmation_catalog_reapplied "$transition_confirmation" "$first_confirmation"
+    test "$transition_certificate_previous" = "$first_certificate_198"
+    test "$transition_certificate" = "$first_certificate_199"
+  fi
+  pg_role_output_finish_up "$versions" "$reapplied_catalog" "$old_image"
+  test "$head_certificate" = "$first_head_certificate"
   # A newly queued role can occupy authority during reconciliation. Exercise
   # the current schema after the final Up, outside the controlled Down.
   new_peer=$(pg_mixed_ready_pod "$invitation_uid" "$product_image" | jq -er '.items[0].metadata.name')
   pg_invitation_journey "$new_peer" "$new_peer" "$invitation_dir/pki" pg_invitation_admin current role-output
   pg_invitation_applied "$versions"
+  if [[ $schema == "$pg_invitation_operation" ]]; then
+    test "$(pg_invitation_operation_protocol false)" = "$operation_protocol"
+    pg_role_output_installation_preserved "$latest_history" "$reapplied_catalog" false
+  fi
   assert_no_installation_jobs "$invitation_uid"
   kn delete "kanameinstallation/$pg_invitation_name" --timeout=2m >/dev/null
-  stamp "I04 Kind cnpg role output rollout revision=$revision previous=$old_sha schema_version=$schema transition=194,195,194,195 pre_commit_ready=200 canceled_ready=200 committed_ready=503 committed_live=200 committed_endpoint=false restored_ready=200 same_process=true mixed_ready=2 busy=55P03 role_create=true role_update=true peer_read=true catalog_ledger_debt_preserved=true"
+  stamp "I04 Kind cnpg role output rollout revision=$revision previous=$old_sha schema_version=$schema transition=194,195,194,195 pre_commit_ready=200 canceled_ready=200 committed_ready=503 committed_live=200 committed_endpoint=false restored_ready=200 same_process=true mixed_ready=2 busy=55P03 role_create=true role_update=true peer_read=true catalog_ledger_debt_preserved=true$operation_down_fields"
 )

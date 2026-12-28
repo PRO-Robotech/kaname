@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/PRO-Robotech/corelib/operations"
+	"github.com/PRO-Robotech/kaname/internal/apps/kaname/shared"
 	"github.com/PRO-Robotech/kaname/internal/authzguard"
 	"github.com/PRO-Robotech/kaname/internal/authzsnapshot"
 	"github.com/PRO-Robotech/kaname/internal/domain"
@@ -140,7 +141,10 @@ func (p *UserTokenIssueWriter) IssueUserToken(ctx context.Context, caller operat
 	err = executePreparedAttempts(ctx, func(attempt context.Context) (*preparedUserTokenIssue, error) {
 		return p.open(attempt, conn, auth, questions, row, audit)
 	}, func(attempt context.Context, prepared *preparedUserTokenIssue) error {
-		return prepared.consumer.apply(attempt)
+		if err := prepared.consumer.apply(attempt); err != nil {
+			return err
+		}
+		return shared.RecordIssue(attempt, prepared.tx, row)
 	})
 	if err != nil {
 		if preparedCleanupFailed(err) {

@@ -398,6 +398,12 @@ func (p *MetadataMutationWriters) openMetadataTx(ctx context.Context, request me
 				}
 			}
 		}
+		if err == nil && request.operation != nil {
+			err = chargeNativePolicyBudget(stage.plan.nativeBudget, 6, 6)
+			if err == nil {
+				err = request.operation.verifyAdmission(ctx, tx, stage.request.catalogRef())
+			}
+		}
 		if err == nil {
 			var semantic *semanticAuthorityWriteTx
 			semantic, err = p.finalizeMetadataAuthorization(ctx, w, stage, finalRead)

@@ -9,7 +9,6 @@ import (
 	"testing"
 
 	"github.com/PRO-Robotech/corelib/ids"
-	"github.com/PRO-Robotech/corelib/operations"
 	bindingapp "github.com/PRO-Robotech/kaname/internal/apps/kaname/api/access_binding"
 	"github.com/PRO-Robotech/kaname/internal/authzguard"
 	"github.com/PRO-Robotech/kaname/internal/domain"
@@ -18,6 +17,8 @@ import (
 	"github.com/PRO-Robotech/kaname/internal/repo/kaname/pg/relverdict"
 	"github.com/PRO-Robotech/kaname/internal/service"
 	iamv1 "github.com/PRO-Robotech/kaname/pkg/api/kaname/cloud/iam/v1"
+	"github.com/jackc/pgx/v5/multitracer"
+	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/stretchr/testify/require"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
@@ -86,7 +87,7 @@ func TestFullBindingProtectedCreateUsesExactNativeScope(t *testing.T) {
 			r.repo, _ = fullContractActivate(t, r)
 			writers, err := kanamepg.NewGrantPolicyWriters(r.ctx, r.repo, r.bundle)
 			require.NoError(t, err)
-			ops := operations.NewRepo(r.runtime, "kaname")
+			ops := bindingOperationRepo(t, r)
 			create := bindingapp.NewCreateAccessBindingUseCase(r.repo, ops, rolePolicyCatalog(t, r)).WithBindingDecisions(writers)
 			input := domain.AccessBinding{RoleID: role, ResourceType: domain.ResourceType(scope.Type), ResourceID: scope.ID,
 				Scope: domain.DeriveFromResourceType(scope.Type), Target: domain.AccessTarget{AllInScope: true},
@@ -123,10 +124,11 @@ func TestFullBindingProtectedCreateUsesExactNativeScope(t *testing.T) {
 			input.AccessLabels = domain.Labels{"local": "yes"}
 			op, err = create.Execute(declarerCtx(r.ctx, actor), input)
 			require.NoError(t, err)
-			require.Nil(t, awaitOperation(t, r.ctx, ops, op.ID).Error)
+			created := awaitOperation(t, r.ctx, ops, op.ID)
 			var id domain.AccessBindingID
 			require.NoError(t, r.admin.QueryRow(r.ctx, `SELECT id FROM ONLY kaname.access_bindings
  WHERE role_id=$1 AND subject_id=$2`, role, recipient).Scan(&id))
+			requireBindingOperationApplied(t, r, created, string(id))
 			row := bindingRow(t, r, id)
 			require.Equal(t, scope, domain.ScopeAnchor{Type: string(row.ResourceType), ID: row.ResourceID})
 			require.Equal(t, input.Labels, row.Labels)
@@ -203,10 +205,17 @@ func testProtectedBindingUpdateNativeScopeRetainsThenRevokesOnCommit(t *testing.
 				MatchLabels: map[string]string{"ordinary": "yes"},
 			})
 			r = bindingFunctionalRequestRig(t, r, base)
-			ops := operations.NewRepo(r.runtime, "kaname")
+			ops := bindingOperationRepo(t, r)
 			var useCase *bindingapp.UpdateAccessBindingUseCase
+			var noOpBarrier *bindingNoopPrepareBarrier
 			if gen1 {
-				pool, _, _ := roleActorFiniteLogin(t, r)
+				seat, _, _ := roleActorFiniteLogin(t, r)
+				noOpBarrier = &bindingNoopPrepareBarrier{started: make(chan struct{}), release: make(chan struct{}, 1)}
+				cfg := seat.Config()
+				cfg.ConnConfig.Tracer = multitracer.New(cfg.ConnConfig.Tracer, noOpBarrier)
+				pool, err := pgxpool.NewWithConfig(r.ctx, cfg)
+				require.NoError(t, err)
+				t.Cleanup(pool.Close)
 				install, err := r.admin.Begin(r.ctx)
 				require.NoError(t, err)
 				defer policyFixtureRollback(install)
@@ -245,7 +254,7 @@ func testProtectedBindingUpdateNativeScopeRetainsThenRevokesOnCommit(t *testing.
 				require.NoError(t, err)
 				done := awaitOperation(t, r.ctx, ops, op.GetId())
 				if want == codes.OK {
-					require.Nil(t, done.Error)
+					requireBindingOperationApplied(t, r, done, string(target))
 				} else {
 					require.NotNil(t, done.Error)
 					require.Equal(t, int32(want), done.Error.Code, done.Error.Message)
@@ -257,6 +266,22 @@ func testProtectedBindingUpdateNativeScopeRetainsThenRevokesOnCommit(t *testing.
 			require.Empty(t, bindingRow(t, r, target).Labels)
 			require.Empty(t, bindingRow(t, r, target).AccessLabels)
 			update(mixed, map[string]string{"ordinary": "yes"}, map[string]string{"managed": "yes"}, codes.OK)
+			readPhysicalState := func() string {
+				t.Helper()
+				var image string
+				require.NoError(t, r.admin.QueryRow(r.ctx, `SELECT jsonb_build_array(b.xmin::text,b.ctid::text,to_jsonb(b),
+					(SELECT count(*) FROM ONLY kaname.audit_outbox WHERE event_payload->>'binding_id'=b.id),
+					(SELECT count(*) FROM ONLY kaname.resource_reconcile_outbox WHERE object_type='iam.accessBinding' AND object_id=b.id))::text
+					FROM ONLY kaname.access_bindings b WHERE b.id=$1`, target).Scan(&image))
+				return image
+			}
+			beforeNoop := readPhysicalState()
+			update([]string{"accessLabels"}, nil, map[string]string{"managed": "yes"}, codes.OK)
+			require.Equal(t, beforeNoop, readPhysicalState())
+			if noOpBarrier != nil {
+				r = bindingFunctionalRequestRig(t, r, base)
+				requireBindingNoopPreservesConcurrentProtection(t, r, h, declarerCtx(r.ctx, actor), ops, target, noOpBarrier)
+			}
 			engine := bindingStageEngine(t, r, nil)
 			subject := "user:" + holder
 			object := "iam_access_binding:" + string(target)

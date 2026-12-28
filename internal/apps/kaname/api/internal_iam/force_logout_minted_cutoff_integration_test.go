@@ -32,10 +32,12 @@ import (
 	"time"
 
 	"github.com/golang-jwt/jwt/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/stretchr/testify/require"
 
 	iamv1 "github.com/PRO-Robotech/kaname/pkg/api/kaname/cloud/iam/v1"
 
+	"github.com/PRO-Robotech/kaname/internal/apps/kaname/api/humansession"
 	"github.com/PRO-Robotech/kaname/internal/domain"
 	kanamepg "github.com/PRO-Robotech/kaname/internal/repo/kaname/pg"
 	"github.com/PRO-Robotech/kaname/internal/tokenrevocation"
@@ -66,12 +68,19 @@ func TestIntegration_ForceLogoutRevokesTheMintedTokenAtPresentation(t *testing.T
 	}
 	ctx := context.Background()
 	_, pool := newForceLogoutHandler(t)
-	h := ownPostureForceLogoutHandler(t, pool)
+	h := ownPostureForceLogoutHandler(t, pool).WithOperations(forceLogoutOperationRepo(t, pool))
 	uid := seedForceLogoutUser(t, ctx, pool)
+	foreign := seedForceLogoutUser(t, ctx, pool)
+	seedOwnLoginSession(t, ctx, pool, foreign, outcomeSessionDigestA)
+	readerPool, err := pgxpool.NewWithConfig(ctx, pool.Config())
+	require.NoError(t, err)
+	t.Cleanup(readerPool.Close)
+	reader := kanamepg.NewHumanSessionRepo(readerPool)
+	requireLiveBefore(t, ctx, reader, outcomeSessionDigestA)
 
 	// Авторитет отзыва — ТОТ ЖЕ, что провязан публичному слушателю
 	// (`presentedcred.Config.Revocations`).
-	authority := kanamepg.NewMintedTokenRevocationRepo(pool)
+	authority := kanamepg.NewMintedTokenRevocationRepo(readerPool)
 
 	issued := time.Now().UTC().Add(-time.Minute)
 	claims := personalTokenClaims(uid, issued)
@@ -88,6 +97,9 @@ func TestIntegration_ForceLogoutRevokesTheMintedTokenAtPresentation(t *testing.T
 		Reason: "admin-force-logout",
 	})
 	require.NoError(t, err, "принудительный выход")
+	require.Equal(t, humansession.SessionFound, resolveReason(t, ctx, reader, outcomeSessionDigestA))
+	seedOwnLoginSessionAt(t, ctx, pool, uid, outcomeSessionDigestB, time.Now().UTC())
+	require.Equal(t, humansession.SessionFound, resolveReason(t, ctx, reader, outcomeSessionDigestB))
 
 	// ПРЕДМЕТ: после выхода тот же токен предъявлением не проходит.
 	revoked, err = tokenrevocation.Revoked(ctx, authority, claims)

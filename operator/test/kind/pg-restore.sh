@@ -398,6 +398,9 @@ pg_restore_verify_application() (
   local response_before response_xmins response_modified response_method
   local signing_before signing_pending signing_since signing_started=$SECONDS
   local new_oids=false restore_p8_observed=false restore_p8
+  local backup_kind=logical
+  if [[ $method = Physical ]]; then backup_kind=physical; fi
+  if [[ $require_expired == true ]]; then new_oids=true; fi
   local invitation_database=$database
   # shellcheck disable=SC2034 # forward and cleanup_forwards use this array.
   forwards=()
@@ -447,6 +450,10 @@ pg_restore_verify_application() (
   assert_no_installation_jobs "$uid"
   stamp "$method restore reached KeyRecoveryRequired and blocked application startup and replacement keys"
 
+  # The generated key gate still holds the application. Reconcile the full
+  # source history before any synthetic change to a restored operation.
+  pg_restore_attach_writer "$database" "$name" "$uid" "$backup_kind"
+
   test "$(pg_response_triple_snapshot pg_restore_sql "$run" "$database")" = "$response_before"
   pg_active_resume pg_restore_sql "$database"
   response_modified=$(pg_response_triple_release pg_restore_sql "$run" "$database")
@@ -457,7 +464,13 @@ pg_restore_verify_application() (
   fi
   kn patch "$resource" --type=json --patch '[{"op":"replace","path":"/spec/access/encryptionKeys/source",
     "value":{"secret":{"name":"kaname-authn"}}}]'
+  pg_wait 150 'owner review for the attached backup on the new installation' \
+    pg_restore_confirm_writer "$database" "$name" "$uid" "$backup_kind"
   kn wait --for=condition=Ready "$resource" --timeout=180s
+  pg_restore_source_fenced
+  pg_restore_attached "$database" "$(pg_restore_binding "$name" "$uid")" "$backup_kind" active
+  local restore_method=${method,,}
+  stamp "L06 Kind writer restored revision=$revision method=${restore_method// /-} new_role_oids=$new_oids source_fenced=true evidence_verified=true previous_epoch_closed=true active=true"
   kn get "$resource" -o json | jq -e --arg uid "$uid" --arg endpoint "$pg_host:6433" '
     .metadata.generation as $generation | .status as $status |
     .metadata.uid == $uid and $status.observedGeneration == $generation and
@@ -563,7 +576,6 @@ pg_restore_verify_application() (
   pg_restore_compare_source
   response_method=${method,,}
   pg_signing_observed "$signing_before" "$signing_pending" "$signing_since" pg_restore_sql "$database"
-  if [[ $require_expired == true ]]; then new_oids=true; fi
   stamp "K07 Kind external signing restore revision=$revision method=${response_method// /-} active=1 retired=2 observed=1 preserved_observation=1 early_removal_rows=0 new_role_oids=$new_oids duration_s=$((SECONDS-signing_started))"
   if [[ $method == 'Fresh-cluster logical' ]]; then
     stamp "I05 Kind external invitation restore revision=$revision method=fresh-cluster-logical new_role_oids=true activation=true project_create=true source_unchanged=true role_output_acl=true"
@@ -591,6 +603,7 @@ pg_verify_restore() {
   certificate_catalog=$(pg_invitation_certificate_catalog "$shared_schema" pg_admin)
 
   suffix=$(openssl rand -hex 4)
+  pg_restore_seal_source
   pg_restore_physical
   pg_restore_assert_state kaname
   pg_restore_sql kaname "$(pg_restore_identity_sql)" | cmp -s "$work/pg-external-identity" -

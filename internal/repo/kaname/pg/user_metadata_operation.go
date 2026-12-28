@@ -10,6 +10,7 @@ import (
 	"slices"
 
 	"github.com/PRO-Robotech/corelib/operations"
+	"github.com/PRO-Robotech/kaname/internal/apps/kaname/shared"
 	"github.com/PRO-Robotech/kaname/internal/authzguard"
 	"github.com/PRO-Robotech/kaname/internal/domain"
 	"github.com/PRO-Robotech/kaname/internal/dto/toproto"
@@ -165,7 +166,7 @@ func (w *userAccessLabelsWriter) UpdateUserAccessLabels(ctx context.Context, id 
 		}
 		result = actual
 		changed = a.mode != "noop"
-		return nil
+		return shared.RecordOperationEffect(ctx, a.Tx)
 	})
 	if err != nil {
 		return operations.Operation{}, false, err

@@ -80,6 +80,17 @@ func (s *SessionRevocationsAdapter) RevokeTx(ctx context.Context, rev domain.Ses
 		return domain.SessionRevocation{}, err
 	}
 	defer func() { _ = tx.Rollback(ctx) }() // no-op after Commit
+	recorded, err := s.writeJTITx(ctx, tx, rev, revokedBy)
+	if err != nil {
+		return domain.SessionRevocation{}, err
+	}
+	if err = tx.Commit(ctx); err != nil {
+		return domain.SessionRevocation{}, err
+	}
+	return recorded, nil
+}
+
+func (s *SessionRevocationsAdapter) writeJTITx(ctx context.Context, tx pgx.Tx, rev domain.SessionRevocation, revokedBy domain.UserID) (domain.SessionRevocation, error) {
 	recorded, err := s.repo.RevokeWithAdminTx(ctx, tx, rev, revokedBy)
 	if err != nil {
 		return domain.SessionRevocation{}, err
@@ -94,9 +105,6 @@ func (s *SessionRevocationsAdapter) RevokeTx(ctx context.Context, rev domain.Ses
 		"token_jti":    recorded.TokenJTI,
 	}
 	if err := s.emitAuditTx(ctx, tx, sessionAuditEventRevoked, payload); err != nil {
-		return domain.SessionRevocation{}, err
-	}
-	if err := tx.Commit(ctx); err != nil {
 		return domain.SessionRevocation{}, err
 	}
 	return recorded, nil
@@ -138,6 +146,13 @@ func (s *SessionRevocationsAdapter) RevokeAllUserTokensTx(
 		return err
 	}
 	defer func() { _ = tx.Rollback(ctx) }() // no-op after Commit
+	if err := s.writeCutoffTx(ctx, tx, userID, revokeBefore, reason, revokedBy); err != nil {
+		return err
+	}
+	return tx.Commit(ctx)
+}
+
+func (s *SessionRevocationsAdapter) writeCutoffTx(ctx context.Context, tx pgx.Tx, userID domain.UserID, revokeBefore time.Time, reason string, revokedBy domain.UserID) error {
 	if err := s.userRepo.UpsertRevokeAllTx(ctx, tx, domain.UserTokenRevocation{
 		UserID:       userID,
 		RevokeBefore: revokeBefore,
@@ -159,10 +174,7 @@ func (s *SessionRevocationsAdapter) RevokeAllUserTokensTx(
 		"subject_id":   string(userID),
 		"reason":       reason,
 	}
-	if err := s.emitAuditTx(ctx, tx, SessionAuditEventAllRevoked, payload); err != nil {
-		return err
-	}
-	return tx.Commit(ctx)
+	return s.emitAuditTx(ctx, tx, SessionAuditEventAllRevoked, payload)
 }
 
 // IsRevoked делегирует.

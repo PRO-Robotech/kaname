@@ -184,6 +184,7 @@ import (
 
 	"github.com/PRO-Robotech/kaname/internal/catalog"
 	"github.com/PRO-Robotech/kaname/internal/manifest"
+	"github.com/PRO-Robotech/kaname/internal/transaction"
 )
 
 var (
@@ -475,6 +476,14 @@ func (v *VerbApplier) WithObserver(obs Observer) *VerbApplier {
 // собранный литералом `VerbApplier{}` ядра не имеет, и молчаливое «применение
 // прошло» здесь было бы худшим из исходов.
 func (v *VerbApplier) Apply(ctx context.Context, req Request) (Report, error) {
+	return v.ApplyWithOperationResult(ctx, req, nil)
+}
+
+// ApplyWithOperationResult records a successful verb outcome while the catalog
+// changes and all of their checks are still in the same transaction.
+func (v *VerbApplier) ApplyWithOperationResult(ctx context.Context, req Request,
+	record func(context.Context, transaction.Tx, Report) error,
+) (Report, error) {
 	if v == nil || v.core == nil {
 		return Report{}, fmt.Errorf("%w: применитель глагола собран литералом, а не "+
 			"конструктором: исполнителя транзакций у него нет", ErrWriteFailed)
@@ -483,7 +492,7 @@ func (v *VerbApplier) Apply(ctx context.Context, req Request) (Report, error) {
 	if err != nil {
 		return Report{Module: moduleNameOf(req.Manifest)}, err
 	}
-	rep, err := v.core.apply(ctx, req.Manifest, conf)
+	rep, err := v.core.apply(ctx, req.Manifest, conf, record)
 	if err != nil {
 		return rep, err
 	}
@@ -503,7 +512,7 @@ func (v *VerbApplier) Apply(ctx context.Context, req Request) (Report, error) {
 // Причина снятия пишется В СТРОКУ: снятая строка без причины — строка, за
 // которую никто не отвечает, а `retired_reason` для того и заведена.
 func (a *Applier) Apply(ctx context.Context, m *manifest.Manifest) (Report, error) {
-	return a.apply(ctx, m, nil)
+	return a.apply(ctx, m, nil, nil)
 }
 
 // moduleNameOf — имя модуля манифеста, устойчивое к отсутствию манифеста.
@@ -521,7 +530,9 @@ func moduleNameOf(m *manifest.Manifest) string {
 //
 // `conf` непуст ровно на пути глагола: подтверждение и потолки суть вход
 // глагола, и путь старта их не имеет by construction (см. `confirm.go`).
-func (a *Applier) apply(ctx context.Context, m *manifest.Manifest, conf *confirmation) (Report, error) {
+func (a *Applier) apply(ctx context.Context, m *manifest.Manifest, conf *confirmation,
+	record func(context.Context, transaction.Tx, Report) error,
+) (Report, error) {
 	// АКТОР — ПЕРВЫМ, до чтения манифеста и до открытия транзакции.
 	//
 	// «Кто применяет» есть предусловие глагола, а не деталь записи: применение
@@ -562,7 +573,17 @@ func (a *Applier) apply(ctx context.Context, m *manifest.Manifest, conf *confirm
 			return fmt.Errorf("%w: замок каталога: %w", ErrWriteFailed, lerr)
 		}
 
-		return a.applyLocked(ctx, w, declared, m, who, conf, &rep)
+		if err := a.applyLocked(ctx, w, declared, m, who, conf, &rep); err != nil {
+			return err
+		}
+		if record == nil || rep.Revision.Outcome.Refused() {
+			return nil
+		}
+		tx, err := catalogOperationTx(w)
+		if err != nil {
+			return err
+		}
+		return record(ctx, tx, rep)
 	})
 	// Доклад — ПОСЛЕ закрытия транзакции и на обоих исходах: строки, сосчитанные
 	// откаченной транзакцией, в базе не появились, а «отказов ноль» без
@@ -572,6 +593,14 @@ func (a *Applier) apply(ctx context.Context, m *manifest.Manifest, conf *confirm
 		return rep, err
 	}
 	return rep, nil
+}
+
+func catalogOperationTx(w CatalogWriter) (transaction.Tx, error) {
+	writer, ok := w.(interface{ CatalogOperationTx() transaction.Tx })
+	if !ok {
+		return nil, fmt.Errorf("%w: catalog writer cannot record an operation result", ErrWriteFailed)
+	}
+	return writer.CatalogOperationTx(), nil
 }
 
 // applyLocked исполняет изменения с удерживаемым замком каталога.

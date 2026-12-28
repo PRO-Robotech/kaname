@@ -10,6 +10,7 @@ import (
 	"github.com/PRO-Robotech/kaname/internal/domain"
 	iamerr "github.com/PRO-Robotech/kaname/internal/errors"
 	kaname "github.com/PRO-Robotech/kaname/internal/repo/kaname"
+	iamv1 "github.com/PRO-Robotech/kaname/pkg/api/kaname/cloud/iam/v1"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/stretchr/testify/require"
 	"google.golang.org/grpc/codes"
@@ -56,7 +57,9 @@ func TestDelegationPolicyRetryRestartsWholeAttemptAndClosesBeforeReopen(t *testi
 		return domain.GrantDelegation{ID: "committed"}, nil
 	})
 	require.NoError(t, err)
-	require.Equal(t, domain.GrantDelegationID("committed"), out.ID)
+	var delegation iamv1.GrantDelegation
+	require.NoError(t, out.UnmarshalTo(&delegation))
+	require.Equal(t, "committed", delegation.GetId())
 	require.Equal(t, []string{"open", "body", "rollback", "open", "body", "commit"}, f.trace)
 	require.Equal(t, 1, f.commits)
 	require.Equal(t, 1, f.rollbacks)

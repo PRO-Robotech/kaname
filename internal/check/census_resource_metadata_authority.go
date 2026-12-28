@@ -372,7 +372,9 @@ func metadataUpdateDispatch(files map[string]*ast.File) bool {
 	execute := routeMethod(use, "updateUseCase", "Execute")
 	if file == nil || use == nil ||
 		!childAuthorityImports(file, map[string]string{"authzguard": "internal/authzguard", "iamv1": "pkg/api/kaname/cloud/iam/v1"}) ||
-		!childAuthorityImports(use, map[string]string{"authzguard": "internal/authzguard", "kaname": "internal/repo/kaname"}) ||
+		!childAuthorityImports(use, map[string]string{
+			"authzguard": "internal/authzguard", "kaname": "internal/repo/kaname", "shared": "internal/apps/kaname/shared",
+		}) ||
 		routeImport(use, "operations") != "github.com/PRO-Robotech/corelib/operations" || !routeAliasUnshadowed(use, "operations") ||
 		!metadataWholeBody(routeFunction(use, "NewUpdateUseCase"),
 			"if writer == nil || ops == nil { return nil, kaname.ErrSemanticIdentityUnavailable }", "return &updateUseCase{writer, ops}, nil") ||
@@ -389,28 +391,33 @@ func metadataUpdateDispatch(files map[string]*ast.File) bool {
 			"return shared.OperationToProto(op), nil") {
 		return false
 	}
-	// Субъект, ключ мутации и запись pending происходят до передачи writer.
+	// Writer получает контекст той попытки, которая захватила созданную операцию.
 	admission := childAuthorityStatementIndex(execute,
 		"p, err := authzguard.RequirePublicPrincipalACR(ctx, metadataUpdateRequiredACR)", "if err != nil { return nil, err }",
 		"ctx = operations.WithPrincipal(ctx, p)", "root := domain.ResourceRef{Type: in.ResourceType, ID: in.ResourceID}")
-	mutation := childAuthorityStatementIndex(execute,
+	mutation := []string{
 		"pending.ResourceID = key", "if err = u.ops.Create(ctx, pending); err != nil { return nil, shared.MapRepoErrAt(ctx, err) }",
+		"ctx, stop, err := shared.StartOperation(ctx, u.ops, pending.ID)",
+		"if err != nil { return nil, unconfirmedOperation(pending.ID) }", "defer stop()",
 		"op, err := u.writer.UpdateResourceMetadata(ctx, root, in.Labels, in.AccessLabels, in.UpdateMask, pending)",
-		"if err == nil { return metadataOperationResult(op, pending, root) }")
-	if admission != 0 || mutation <= admission || !routeBindingUntouched(execute, "u", "writer") ||
-		!routeBindingUntouched(execute, "u", "ops") || !metadataUpdateResults(use, execute, mutation) {
+		"if err == nil { return metadataOperationResult(op, pending, root) }",
+	}
+	mutationAt := childAuthorityStatementIndex(execute, mutation...)
+	if admission != 0 || mutationAt <= admission || !routeBindingUntouched(execute, "u", "writer") ||
+		!routeBindingUntouched(execute, "u", "ops") ||
+		!metadataUpdateResults(use, execute, mutationAt+len(mutation)-1) {
 		return false
 	}
 	bindings := routeLocalBindings(execute)
-	return bindings["ctx"] == 2 && bindings["root"] == 1 && bindings["pending"] == 1 &&
+	return bindings["ctx"] == 3 && bindings["stop"] == 1 && bindings["root"] == 1 && bindings["pending"] == 1 &&
 		bindings["p"] == 1 && bindings["op"] == 1 && bindings["stored"] == 1 &&
 		metadataExclusiveFieldWrites(files, metadataApp, "writer", nil, nil)
 }
 
 // Оба успешных пути должны подтверждать завершённую операцию. После ошибки
 // writer допустимо свериться с хранилищем только по ID и проверенному владельцу.
-func metadataUpdateResults(file *ast.File, execute *ast.FuncDecl, mutation int) bool {
-	writerResult := execute.Body.List[mutation+3].(*ast.IfStmt).Body.List[0]
+func metadataUpdateResults(file *ast.File, execute *ast.FuncDecl, writerResultAt int) bool {
+	writerResult := execute.Body.List[writerResultAt].(*ast.IfStmt).Body.List[0]
 	reconcile := childAuthorityStatementIndex(execute,
 		"cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)",
 		"markErr := u.ops.MarkError(cleanup, pending.ID, status.Convert(cause).Proto())",
@@ -419,7 +426,7 @@ func metadataUpdateResults(file *ast.File, execute *ast.FuncDecl, mutation int) 
 		"stored, readErr := u.ops.GetOwned(read, pending.ID, operations.OwnerFromPrincipal(p))",
 		"if readErr != nil { return nil, unconfirmedOperation(pending.ID) }",
 		"return metadataOperationResult(stored, pending, root)")
-	if reconcile <= mutation+3 || reconcile+9 != len(execute.Body.List) {
+	if reconcile <= writerResultAt || reconcile+9 != len(execute.Body.List) {
 		return false
 	}
 	ownedResult := execute.Body.List[reconcile+8]
@@ -597,6 +604,7 @@ func metadataPreparedExecutor(protocol, prepared *ast.File) bool {
 		childAuthorityText(write.Type) != signature+") error" ||
 		childAuthorityText(execute.Type) != signature+", commit bool) error" ||
 		routeImport(prepared, "context") != "context" || !routeAliasUnshadowed(prepared, "context") ||
+		!childAuthorityImports(prepared, map[string]string{"shared": "internal/apps/kaname/shared"}) ||
 		!metadataPGXImport(prepared) ||
 		!metadataWholeBody(routeFunction(prepared, "preparedEntryFailure"),
 			"if cleanup == nil || cleanup == pgx.ErrTxClosed { return cause }",
@@ -678,6 +686,7 @@ func metadataPreparedAttempt(attempt *ast.FuncLit) bool {
  cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
  defer cancel()
  err = preparedEntryFailure(err, tx.Rollback(cleanup))
+ shared.ObserveOperationCleanup(attemptCtx, err)
 }()`, "if err = ctx.Err(); err != nil { return err }")
 	commitAt := childAuthorityStatementIndex(fn, "if err = action(attemptCtx, tx); err != nil { return err }",
 		"if err = ctx.Err(); err != nil { return err }", "if !commit { return nil }", "commitStarted = true",

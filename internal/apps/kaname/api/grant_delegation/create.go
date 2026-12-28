@@ -136,7 +136,7 @@ func (u *CreateGrantDelegationUseCase) execute(ctx context.Context, in CreateInp
 	if err := u.opsRepo.Create(ctx, op); err != nil {
 		return nil, err
 	}
-	operations.Run(ctx, u.opsRepo, op.ID, func(ctx context.Context) (*anypb.Any, error) {
+	shared.RunOperation(ctx, u.opsRepo, op.ID, func(ctx context.Context) (*anypb.Any, error) {
 		res, derr := u.doCreate(ctx, d, actor, installation, op.ID)
 		if derr != nil && u.logger != nil {
 			u.logger.Error("grant_delegation create operation failed", "op", op.ID, "err", derr,
@@ -356,7 +356,7 @@ func requireDelegateVisibility(ctx context.Context, delegate *domain.ServiceAcco
 // (Р5). Второе действующее делегирование пары — 23505, `ALREADY_EXISTS` (Д1).
 func (u *CreateGrantDelegationUseCase) doCreate(ctx context.Context, d domain.GrantDelegation, actor string, installation bool, opID string) (*anypb.Any, error) {
 	d.CreatedAt = time.Now().UTC()
-	created, err := doDelegationWriteTx(ctx, delegationWriteRepo{Repo: u.repo, factory: u.authorityWriter, configured: u.authorityConfigured, mutation: delegationCreate, proposed: d}, func(ctx context.Context, w Writer) (domain.GrantDelegation, error) {
+	return doDelegationWriteTx(ctx, delegationWriteRepo{Repo: u.repo, factory: u.authorityWriter, configured: u.authorityConfigured, mutation: delegationCreate, proposed: d}, func(ctx context.Context, w Writer) (domain.GrantDelegation, error) {
 		d.CreatedAt = delegationDecisionAt(w, d.CreatedAt)
 		var transaction installationTransaction
 		if installation {
@@ -446,10 +446,6 @@ func (u *CreateGrantDelegationUseCase) doCreate(ctx context.Context, d domain.Gr
 		}
 		return out, nil
 	})
-	if err != nil {
-		return nil, err
-	}
-	return marshalGD(created)
 }
 
 // delegationModule проверяет декларации всех ролей, их правила и общий модуль

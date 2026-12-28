@@ -391,11 +391,17 @@ installation_failure() {
 }
 
 deploy() {
+  local external_database='' initial_installation uid generation
   assert_kind_context
   kind load docker-image --name "$cluster" "$product_image" "$operator_image" || return 75
   k apply -f "$repo/operator/config/namespace.yaml"
   install_support
-  if [[ $profile = external* ]]; then install_external_postgres; fi
+  if [[ $profile = external* ]]; then
+    install_external_postgres
+    if [[ -f $repo/internal/migrations/20261227070000_operation_execution.sql ]]; then
+      external_database=$(pg_wait 30 'the original empty external database' external_cold_database) || return
+    fi
+  fi
   stamp 'Applying native operator manifests'
   install_operator
   case "$scenario" in
@@ -404,14 +410,22 @@ deploy() {
     external-csi) pg_lock_start ;;
   esac
   stamp 'Applying KanameInstallation'
-  installation | kn apply --server-side -f -
+  if [[ -n $external_database ]]; then
+    initial_installation=$(installation | kn apply --server-side -f - -o json) || return
+    uid=$(jq -er '.metadata.uid | strings | select(test("^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$"))' <<< "$initial_installation") || return
+    generation=$(jq -er '.metadata.generation | numbers | select(.>0)' <<< "$initial_installation") || return
+  else
+    installation | kn apply --server-side -f -
+  fi
   case "$scenario" in
     own) prepare_own_identities ;;
     cnpg) pg_resume_controller ;;
+    external)
+      if [[ -n $external_database ]]; then prepare_external_operation "$uid" "$generation" "$external_database"; fi ;;
     external-csi)
       pg_expect_missing_mount kaname kaname-runtime
       k apply -f "$fixtures/product-csi.yaml"
-      pg_lock_verify ;;
+      pg_lock_verify "$external_database" "${uid:-}" "${generation:-}" ;;
   esac
   kn wait --for=condition=Ready kanameinstallation/kaname --timeout=12m
   kn rollout status deploy/kaname-api --timeout=2m
@@ -590,10 +604,14 @@ source "$fixtures/pg-checks.sh"
 source "$fixtures/pg-credentials.sh"
 source "$fixtures/pg-preflight.sh"
 source "$fixtures/pg-lock.sh"
+source "$fixtures/pg-operation-owner.sh"
+source "$fixtures/pg-operation-restore.sh"
+source "$fixtures/pg-operation-ha.sh"
 source "$fixtures/pg-ha.sh"
 source "$fixtures/pg-mixed.sh"
 source "$fixtures/pg-legacy.sh"
 source "$fixtures/pg-invitation.sh"
+source "$fixtures/pg-operation-upgrade.sh"
 source "$fixtures/pg-role-outputs.sh"
 source "$fixtures/pg-ref.sh"
 source "$fixtures/pg-restore.sh"
@@ -629,7 +647,7 @@ case "${1:-}" in
       pg_record_external
     fi
     stamp 'Starting TLS lifecycle checks on the tested installation'
-    verify_tls_lifecycle
+    verify_tls_lifecycle test
     case "$profile" in
       cnpg-ha) pg_verify_ha ;;
       external) pg_verify_restore ;;

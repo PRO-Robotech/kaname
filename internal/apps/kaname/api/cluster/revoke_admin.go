@@ -12,25 +12,10 @@ package cluster
 //  1. Sync validation: subject_type (USER | SERVICE_ACCOUNT) + per-type
 //     subject_id format.
 //  2. Persist Operation (done=false) so the returned id is always queryable.
-//  3. Begin TX → Revoke (CAS with self-revoke / last-admin / already-revoked guards) →
-//     EmitDeleteTx (FGA outbox) → commit. On failure → MarkError the op.
-//  4. Map sentinel errors (ErrSelfRevoke → FailedPrecondition,
-//     ErrLastAdmin → FailedPrecondition, ErrNotFound → NotFound).
-//  5. Complete the Operation (done=true) with the full metadata (the revoked
-//     grant id) and the declared response (ClusterAdminGrant).
-//
-// Synchronous pattern: same as GrantAdmin. The mutation is a single CAS UPDATE
-// on one row and completes in milliseconds — no async worker needed. Tests
-// check status.Code(err) on the direct handler return value, which requires
-// synchronous execution.
-//
-// «Synchronous» is about latency, NOT about skipping the persisted transition:
-// the Operation row is created (done=false) and then flipped by a terminal
-// write, exactly as in GrantAdmin. It used to be built in memory with
-// done=true/response set and handed to Create — but Create writes `done` as the
-// literal false and writes no response columns at all, so the RPC answered
-// done:true over a row that said done=f, response_data=NULL, and a client
-// following the documented poll protocol never finished.
+//  3. Revoke and commit the FGA outbox, audit and exact operation result in
+//     the same transaction.
+//  4. Map sentinel errors (ErrSelfRevoke and ErrLastAdmin to FailedPrecondition,
+//     ErrNotFound to NotFound) or return the committed terminal response.
 
 import (
 	"context"
@@ -122,8 +107,8 @@ func (uc *RevokeAdminUseCase) Execute(
 	// GrantAdmin: the id handed to the caller must ALWAYS be queryable, and
 	// persisting after the mutation left a committed revoke whose operation row
 	// never existed when Create failed. The revoked grant.ID is not knowable
-	// yet, so the initial metadata carries only subject_id; the terminal write
-	// below replaces it with the full one.
+	// yet, so the initial metadata carries only subject_id. The transaction
+	// attaches the revoked grant ID to the exact metadata before commit.
 	op, oerr := operations.NewFromContext(ctx,
 		domain.PrefixOperationIAM,
 		fmt.Sprintf("Revoke cluster admin from %s %s", styp, subjectID),
@@ -136,9 +121,14 @@ func (uc *RevokeAdminUseCase) Execute(
 		return nil, fmt.Errorf("persist operation: %w", err)
 	}
 
-	// Perform domain mutation synchronously.
-	grant, err := uc.doRevoke(ctx, styp, sid, principal)
+	ctx, stop, err := shared.StartOperation(ctx, uc.opsRepo, op.ID)
 	if err != nil {
+		return nil, err
+	}
+	defer stop()
+
+	result, err := uc.doRevoke(ctx, styp, sid, principal)
+	if err != nil && !result.confirmed(ctx) {
 		// Record the terminal failure on the already-persisted op so a poll sees
 		// a real error rather than a row that never completes. MapRepoErr is
 		// idempotent on already-mapped sentinels and collapses any unmapped
@@ -149,30 +139,20 @@ func (uc *RevokeAdminUseCase) Execute(
 		return nil, gerr
 	}
 
-	// Complete the Operation: done=true, metadata replaced by the full one (the
-	// revoked grant id), response = the declared ClusterAdminGrant.
-	meta, resp, merr := revokeOperationPayload(subjectID, grant)
-	if merr != nil {
-		return nil, merr
-	}
-	if err := uc.opsRepo.MarkDoneWithMetadata(ctx, op.ID, meta, resp); err != nil {
-		// Non-fatal for the caller: the revoke committed and the row exists, so a
-		// poll answers (done=false) and never NotFound. It is NOT self-healing —
-		// the IAM orphan-resolver has no arm for cluster-admin metadata and skips
-		// such rows — so this is logged loudly, never swallowed (CWE-390).
+	if err := uc.opsRepo.MarkDoneWithMetadata(ctx, op.ID, result.metadata, result.response); err != nil {
 		slog.ErrorContext(ctx, "cluster RevokeAdmin: operation complete failed",
 			"operation_id", op.ID, "err", err.Error())
 	}
 	op.Done = true
-	op.Metadata = meta
-	op.Response = resp
+	op.Metadata = result.metadata
+	op.Response = result.response
 
 	return shared.OperationToProto(&op), nil
 }
 
 // revokeOperationPayload — the terminal (metadata, response) pair declared by
 // `InternalClusterService.RevokeAdmin` (metadata: RevokeClusterAdminMetadata,
-// response: ClusterAdminGrant — the soft-revoked row, granted_until set).
+// response: ClusterAdminGrant for the soft-revoked row).
 func revokeOperationPayload(subjectID string, grant domain.ClusterAdminGrant) (meta, resp *anypb.Any, err error) {
 	meta, err = anypb.New(&iamv1.RevokeClusterAdminMetadata{
 		ClusterAdminGrantId: string(grant.ID),
@@ -194,31 +174,11 @@ func (uc *RevokeAdminUseCase) doRevoke(
 	subjectType domain.GrantSubjectType,
 	subject domain.SubjectID,
 	principalID string,
-) (domain.ClusterAdminGrant, error) {
-	if runner, ok := uc.txb.(AdminDecisionRunner); ok {
-		intent, err := adminMutationIntent(ctx, AdminActionRevoke, subjectType, subject)
-		if err != nil {
-			return domain.ClusterAdminGrant{}, err
-		}
-		return runner.RunAdminDecision(ctx, intent, func(ctx context.Context, tx service.Tx) (domain.ClusterAdminGrant, error) {
+) (adminOperationResult, error) {
+	return runAdminOperation(ctx, uc.txb, AdminActionRevoke, subjectType, subject,
+		func(ctx context.Context, tx service.Tx) (domain.ClusterAdminGrant, error) {
 			return uc.revokeInTx(ctx, tx, subjectType, subject, principalID)
-		})
-	}
-	tx, err := uc.txb.Begin(ctx)
-	if err != nil {
-		return domain.ClusterAdminGrant{}, fmt.Errorf("begin tx: %w", err)
-	}
-	defer func() { _ = tx.Rollback(ctx) }() // no-op after Commit
-
-	grant, err := uc.revokeInTx(ctx, tx, subjectType, subject, principalID)
-	if err != nil {
-		return domain.ClusterAdminGrant{}, err
-	}
-
-	if err := tx.Commit(ctx); err != nil {
-		return domain.ClusterAdminGrant{}, fmt.Errorf("commit: %w", err)
-	}
-	return grant, nil
+		}, revokeOperationPayload)
 }
 
 // revokeInTx не завершает TX: configured runner повторяет всю попытку вместе с Commit.

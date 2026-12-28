@@ -21,6 +21,7 @@ import (
 	"github.com/PRO-Robotech/kaname/internal/repo/kaname/pg/fga_outbox"
 	iamv1 "github.com/PRO-Robotech/kaname/pkg/api/kaname/cloud/iam/v1"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/stretchr/testify/require"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
@@ -30,18 +31,24 @@ import (
 func TestUserTokenIssueRPCEnrolledFullWriterCommitsAndRefusesFallback(t *testing.T) {
 	r, owner := writerProtocolRigBeforePreparation(t)
 	user := string(mustSeedUser(t, r.ctx, r.admin, "enrolled-user-token"))
+	recoveryOwner := string(mustSeedUser(t, r.ctx, r.admin, "issue-recovery-owner"))
 	outsider := string(mustSeedUser(t, r.ctx, r.admin, "enrolled-user-token-outsider"))
 	folded := string(mustSeedUser(t, r.ctx, r.admin, "enrolled-user-token-role-editor"))
 	seed := tokenStorageTx(t, r.ctx, r.admin)
-	_, err := seed.Exec(r.ctx, `UPDATE kaname.users SET email_verified_at=transaction_timestamp() WHERE id IN ($1,$2,$3)`, user, outsider, folded)
+	_, err := seed.Exec(r.ctx, `UPDATE kaname.users SET email_verified_at=transaction_timestamp() WHERE id IN ($1,$2,$3,$4)`, user, outsider, folded, recoveryOwner)
 	require.NoError(t, err)
-	require.NoError(t, fga_outbox.EmitWriteTx(r.ctx, seed, []clients.RelationTuple{{User: "user:" + user, Relation: "subject", Object: "iam_user:" + user}}))
+	require.NoError(t, fga_outbox.EmitWriteTx(r.ctx, seed, []clients.RelationTuple{
+		{User: "user:" + user, Relation: "subject", Object: "iam_user:" + user},
+		{User: "user:" + recoveryOwner, Relation: "subject", Object: "iam_user:" + recoveryOwner},
+	}))
 	seedUserTokenLegacyHolder(t, r, seed, folded, "vpc.network.*.update")
 	require.NoError(t, seed.Commit(r.ctx))
 	sevenCRUDSystemRelation(t, r, user, "account", r.b, "viewer")
 	presentation := newUserTokenIssuePresentation(t, r, user, outsider)
+	historyAdmin := seedCredentialHistoryAdmin(t, r)
 	require.NoError(t, owner.PrepareAuthorityBundle(r.ctx, r.bundle))
 	seat, name, _ := roleActorFiniteLogin(t, r)
+	seat, commits := observeIssuanceCommits(t, r, seat)
 	ordinary, _ := fullContractActivate(t, r)
 	repo := kanamepg.New(seat, nil)
 	contract, err := kanamepg.NewFullWriterContract(r.ctx, repo, r.bundle)
@@ -109,7 +116,7 @@ func TestUserTokenIssueRPCEnrolledFullWriterCommitsAndRefusesFallback(t *testing
 	require.False(t, ordinaryCanExecute)
 	writer, err := kanamepg.NewEnrolledUserTokenIssueWriter(r.ctx, enrolled, 0, "")
 	require.NoError(t, err)
-	ops := shared.NewTerminalRefusalRepo(operations.NewRepo(r.runtime, "kaname"))
+	ops := operationRecoveryRepo(t, r.runtime)
 	uc := usertokens.NewIssueUserTokenUseCase(kanamepg.NewUserOAuthClientRepo(r.runtime), kanamepg.NewPoolTxBeginner(r.runtime), ops).
 		WithIssuanceClock(kanamepg.NewSharedClock(r.runtime)).WithOwnIssuance().WithIssueWriter(writer)
 	handler := usertokens.NewHandler(uc, nil, nil)
@@ -134,6 +141,7 @@ func TestUserTokenIssueRPCEnrolledFullWriterCommitsAndRefusesFallback(t *testing
 		op, err := handler.Issue(call, &iamv1.IssueUserTokenRequest{UserId: user, TtlSeconds: 3600, CredentialKind: kind})
 		require.NoError(t, err)
 		response := requireUserTokenDirectIssue(t, call, ops, op, kind)
+		commits.requireUserIssue(t, op.GetId())
 		presentation.requirePortableHolder(t, r, response, user)
 		var exact bool
 		require.NoError(t, r.admin.QueryRow(r.ctx, `SELECT EXISTS(SELECT FROM kaname.user_oauth_clients c
@@ -141,6 +149,37 @@ func TestUserTokenIssueRPCEnrolledFullWriterCommitsAndRefusesFallback(t *testing
  WHERE c.id=$1 AND c.user_id=$2 AND a.event_payload->>'actor'=$2)`, response.GetToken().GetId(), user).Scan(&exact))
 		require.True(t, exact)
 	}
+	t.Run("commit-recovery", func(t *testing.T) {
+		route := credentialRecoveryRoute{
+			table: "kaname.user_oauth_clients", targetColumn: "user_id", target: recoveryOwner, event: "iam.user_token.issued", auditKey: "resource_id",
+			actor: recoveryOwner, outsider: outsider, admin: historyAdmin,
+			issuer: func(t *testing.T, runtime, executor *pgxpool.Pool) credentialRecoveryCall {
+				roles := groupCreationRoleWriters(t, r, ordinary, executor)
+				writer, err := kanamepg.NewEnrolledUserTokenIssueWriter(r.ctx, roles, 0, "")
+				require.NoError(t, err)
+				ops := operationRecoveryRepo(t, runtime)
+				uc := usertokens.NewIssueUserTokenUseCase(kanamepg.NewUserOAuthClientRepo(runtime), kanamepg.NewPoolTxBeginner(runtime), ops).
+					WithIssuanceClock(kanamepg.NewSharedClock(runtime)).WithOwnIssuance().WithIssueWriter(writer)
+				h := usertokens.NewHandler(uc, nil, nil)
+				return func(ctx context.Context, kind iamv1.CredentialKind, name string) (*operationpb.Operation, error) {
+					return h.Issue(ctx, &iamv1.IssueUserTokenRequest{UserId: recoveryOwner, TtlSeconds: 3600, CredentialKind: kind, Name: name})
+				}
+			},
+		}
+		testCredentialCommitRecovery(t, r, seat, route)
+		t.Run("substituted-admissions", func(t *testing.T) {
+			testCredentialAdmissionSubstitutions(t, r, route)
+		})
+		t.Run("cancel-wins", func(t *testing.T) {
+			testCredentialIssueLosesFence(t, r, seat, route, true)
+		})
+		t.Run("recovery-wins", func(t *testing.T) {
+			testCredentialIssueLosesFence(t, r, seat, route, false)
+		})
+		t.Run("independent-admissions", func(t *testing.T) {
+			testCredentialIssueQuota(t, r, seat, route, "iam.user.credential")
+		})
+	})
 	active, err := owner.BootstrapCatalogPublication(r.ctx, r.bundle, nil)
 	require.NoError(t, err)
 	snapshot, err := kanamepg.NewCatalogRepo(r.runtime).LoadActivePublication(call)

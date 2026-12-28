@@ -8,9 +8,8 @@ package module
 // # Конверт ТЕРМИНАЛЕН, и это форма всей службы, а не удобство
 //
 // Строка операции сохраняется `done=false` ДО мутации — чтобы её id был
-// запрашиваем всегда, — мутация исполняется синхронно в одной транзакции
-// применителя, затем строка переводится в терминальное состояние вместе с
-// метаданными и ответом, и вызывающий получает конверт уже с `done = true`.
+// запрашиваем всегда. Применитель фиксирует мутацию и терминальные метаданные
+// с ответом одной транзакцией, и вызывающий получает конверт с `done = true`.
 // Полла не требуется.
 //
 // Асинхронного исполнителя у iam нет вовсе; завести здесь первого в дереве
@@ -30,6 +29,7 @@ import (
 	"fmt"
 	"log/slog"
 
+	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/types/known/anypb"
 
@@ -43,6 +43,7 @@ import (
 	"github.com/PRO-Robotech/kaname/internal/apps/kaname/shared"
 	"github.com/PRO-Robotech/kaname/internal/domain"
 	iamerr "github.com/PRO-Robotech/kaname/internal/errors"
+	"github.com/PRO-Robotech/kaname/internal/service"
 )
 
 // ApplyUseCase — приводит строки каталога модуля к объявленному доставленным
@@ -125,25 +126,22 @@ func (uc *ApplyUseCase) Execute(
 		return nil, fmt.Errorf("persist operation: %w", err)
 	}
 
-	rep, aerr := uc.applier.Apply(ctx, req)
-	if aerr != nil {
-		gerr := applyRefusal(module, aerr)
-		// Терминальный отказ записывается на уже сохранённую строку операции,
-		// чтобы полл видел настоящую ошибку, а не отсутствие строки; вызывающему
-		// при этом отдаётся СИНХРОННАЯ ошибка — см. шапку файла.
+	ctx, stop, err := shared.StartOperation(ctx, uc.opsRepo, op.ID)
+	if err != nil {
+		return nil, err
+	}
+	defer stop()
+
+	meta, resp, err := uc.applyOperation(ctx, module, req)
+	if err != nil {
+		gerr := applyRefusal(module, err)
+		if resolved, ok := status.FromError(err); ok {
+			gerr = resolved.Err()
+		}
 		_ = uc.opsRepo.MarkError(ctx, op.ID, status.Convert(gerr).Proto())
 		return nil, gerr
 	}
-
-	meta, resp, merr := applyOperationPayload(module, rep)
-	if merr != nil {
-		return nil, merr
-	}
 	if err := uc.opsRepo.MarkDoneWithMetadata(ctx, op.ID, meta, resp); err != nil {
-		// Для вызывающего не фатально: транзакция применителя закоммичена, строка
-		// операции существует, поэтому полл отвечает, а не отдаёт «нет такой».
-		// Само-исцеления здесь НЕТ — резолвер сирот метаданные этого типа не
-		// разбирает намеренно, — поэтому отказ логируется громко, а не глотается.
 		if uc.logger != nil {
 			uc.logger.ErrorContext(ctx, "применение каталога модуля: завершить операцию не удалось",
 				slog.String("operation_id", op.ID),
@@ -156,6 +154,39 @@ func (uc *ApplyUseCase) Execute(
 	op.Response = resp
 
 	return shared.OperationToProto(&op), nil
+}
+
+func (uc *ApplyUseCase) applyOperation(ctx context.Context, module string, req modulecatalog.Request) (*anypb.Any, *anypb.Any, error) {
+	if _, tracked := shared.OperationExecutionFromContext(ctx); !tracked {
+		rep, err := uc.applier.Apply(ctx, req)
+		if err != nil {
+			return nil, nil, err
+		}
+		return applyOperationPayload(module, rep)
+	}
+	applier, ok := uc.applier.(interface {
+		ApplyWithOperationResult(context.Context, modulecatalog.Request,
+			func(context.Context, service.Tx, modulecatalog.Report) error) (modulecatalog.Report, error)
+	})
+	if !ok {
+		return nil, nil, status.Error(codes.Unavailable, shared.UnavailableMessage)
+	}
+	var meta, reply *anypb.Any
+	_, err := applier.ApplyWithOperationResult(ctx, req, func(ctx context.Context, tx service.Tx, report modulecatalog.Report) error {
+		var err error
+		meta, reply, err = applyOperationPayload(module, report)
+		if err != nil {
+			return err
+		}
+		return shared.RecordOperationResult(ctx, tx, meta, reply)
+	})
+	if err != nil && (reply == nil || shared.ConfirmOperationResult(ctx, meta, reply) != nil) {
+		return nil, nil, err
+	}
+	if reply == nil {
+		return nil, nil, status.Error(codes.Unavailable, shared.UnavailableMessage)
+	}
+	return meta, reply, nil
 }
 
 // applyRefusal — отказ применителя, приведённый к конвенции ответа.

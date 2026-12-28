@@ -14,12 +14,12 @@ import (
 	"testing"
 
 	"github.com/PRO-Robotech/corelib/pgtest"
-	"github.com/PRO-Robotech/kaname/internal/migrations"
+	"github.com/PRO-Robotech/kaname/internal/testsupport/iamtemplate"
 )
 
 func TestMain(m *testing.M) {
 	pgtest.Run(m, pgtest.Config{
 		Name:    "iam",
-		Migrate: pgtest.Goose(migrations.FS),
+		Migrate: iamtemplate.Migrate,
 	})
 }

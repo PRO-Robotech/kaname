@@ -164,6 +164,16 @@ func newRootCmd(migrationsFS fs.FS) *cobra.Command {
 		// Отказ по неизвестной подкоманде производит общий пакет — тем же текстом,
 		// что и прямая форма, и с перечнем известных подкоманд.
 		Args: cobraargs.OnlyKnownCommands,
+		PersistentPreRunE: func(cmd *cobra.Command, _ []string) error {
+			if _, managed := os.LookupEnv(managedUpEnv); managed && cmd.Name() != "up" {
+				return errManagedUpCommand
+			}
+			if _, managed := os.LookupEnv(managedAuthorityEnv); managed &&
+				(cmd.Parent() == nil || cmd.Parent().Name() != "authority-bundle") {
+				return errManagedAuthorityCommand
+			}
+			return nil
+		},
 		RunE: func(cmd *cobra.Command, args []string) error {
 			_ = cmd.Help()
 			// Сентинел общий: своя редакция того же текста разошлась бы молча.
@@ -179,6 +189,7 @@ func newRootCmd(migrationsFS fs.FS) *cobra.Command {
 		newUpCmd(opts, migrationsFS),
 		newDownCmd(opts, migrationsFS),
 		newStatusCmd(opts, migrationsFS),
+		newOperationWriterCmd(opts, migrationsFS),
 		newAuthorityBundleCmd(opts),
 	)
 	// Дополнения оболочки cobra доводит сама; у прямой формы такой команды нет и
@@ -199,6 +210,13 @@ func newUpCmd(opts *rootOptions, migrationsFS fs.FS) *cobra.Command {
 		Args:  cobraargs.NoExtraArguments,
 		Short: "Apply migrations up to latest (or --target version)",
 		RunE: func(cmd *cobra.Command, args []string) error {
+			if raw, managed := os.LookupEnv(managedUpEnv); managed {
+				if opts.dialect != defaultDialect || cmd.Flags().Changed("target") ||
+					cmd.Flags().Changed("fresh-iori-history") {
+					return errManagedUpCommand
+				}
+				return runManagedUp(cmd.Context(), opts, migrationsFS, raw)
+			}
 			if freshIORIHistory && target != "" {
 				return errors.New("--fresh-iori-history requires the complete initial migration")
 			}

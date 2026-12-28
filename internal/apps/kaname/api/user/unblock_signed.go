@@ -93,7 +93,7 @@ func (u *signedUserUnblockUseCase) execute(ctx context.Context, id domain.UserID
 	}
 
 	workerOps := &atomicUserOperationRepo{Repo: u.opsRepo, opID: op.ID}
-	operations.Run(ctx, workerOps, op.ID, func(ctx context.Context) (*anypb.Any, error) {
+	shared.RunOperation(ctx, workerOps, op.ID, func(ctx context.Context) (*anypb.Any, error) {
 		response, err := writer.UnblockUser(ctx, actor, id, home, op.ID)
 		if errors.Is(err, kaname.ErrCapturedProducerInsufficient) {
 			return nil, status.Error(codes.PermissionDenied, "Grant authority denied")

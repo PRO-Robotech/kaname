@@ -22,7 +22,6 @@ import (
 	"github.com/PRO-Robotech/kaname/internal/modelcompose"
 	kaname "github.com/PRO-Robotech/kaname/internal/repo/kaname"
 	kanamepg "github.com/PRO-Robotech/kaname/internal/repo/kaname/pg"
-	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/spf13/cobra"
 )
 
@@ -31,6 +30,9 @@ import (
 func newAuthorityBundleCmd(opts *rootOptions) *cobra.Command {
 	root := &cobra.Command{Use: "authority-bundle", Short: "Явное управление согласованным bundle и drain", Args: cobraargs.OnlyKnownCommands,
 		RunE: func(*cobra.Command, []string) error { return migratorcli.ErrNoCommand }}
+	root.PersistentPreRunE = func(cmd *cobra.Command, args []string) error {
+		return managedAuthorityPreRun(root, cmd, args)
+	}
 	root.AddCommand(newAddAccessLabelCmd(opts), newIssueInitialAccessLabelApplyCmd(opts))
 	root.AddCommand(newEnrollCredentialWritersCmd(opts), newEnrollUserUnblockCmd(opts),
 		newEnrollRoleGen1Cmd(opts), newEnrollProjectCreateGen1Cmd(opts), newEnrollServiceAccountWritersCmd(opts),
@@ -77,7 +79,7 @@ func newAuthorityBundleCmd(opts *rootOptions) *cobra.Command {
 			}
 			ctx, cancel := context.WithTimeout(cmd.Context(), 30*time.Second)
 			defer cancel()
-			pool, err := pgxpool.New(ctx, dsn)
+			pool, err := openAuthorityPool(ctx, dsn, false, "")
 			if err != nil {
 				return err
 			}

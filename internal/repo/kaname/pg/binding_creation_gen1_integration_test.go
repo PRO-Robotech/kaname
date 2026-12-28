@@ -66,7 +66,7 @@ func TestEnrolledGen1BindingProtectedCreateUsesExactNativeScope(t *testing.T) {
 					login, r.role).Scan(&parentInsert, &childInsert, &fullPrepare, &ordinaryApply))
 				require.False(t, parentInsert || childInsert || fullPrepare || ordinaryApply)
 
-				ops := operations.NewRepo(r.runtime, "kaname")
+				ops := bindingOperationRepo(t, r)
 				create := bindingapp.NewCreateAccessBindingUseCase(r.repo, ops, rolePolicyCatalog(t, r))
 				h := bindingapp.NewHandler(create, nil, nil, nil, nil, nil, nil)
 				h.WithEnrolledBindingCreation(writer)
@@ -93,9 +93,9 @@ func TestEnrolledGen1BindingProtectedCreateUsesExactNativeScope(t *testing.T) {
 				op, err = h.Create(declarerCtx(r.ctx, actor), req)
 				require.NoError(t, err)
 				done := awaitOperation(t, r.ctx, ops, op.Id)
-				require.Nil(t, done.Error)
 				var meta iamv1.CreateAccessBindingMetadata
 				require.NoError(t, op.GetMetadata().UnmarshalTo(&meta))
+				requireBindingOperationApplied(t, r, done, meta.AccessBindingId)
 				requireBindingCreateEffects(t, r, meta.AccessBindingId, actor, scope, []string{recipient, second}, true)
 				row := bindingRow(t, r, domain.AccessBindingID(meta.AccessBindingId))
 				require.Equal(t, scope, domain.ScopeAnchor{Type: string(row.ResourceType), ID: row.ResourceID})

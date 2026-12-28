@@ -28,6 +28,10 @@ type projectCompletion struct {
 	saved *anypb.Any
 }
 
+func (c *projectCompletion) OperationExecutionBackend() operations.Repo {
+	return c.projectOperationRepo
+}
+
 func (c *projectCompletion) MarkDone(_ context.Context, id string, reply *anypb.Any) error {
 	if id != c.id || reply == nil || reply != c.saved {
 		return kaname.ErrSourceUnconfirmed

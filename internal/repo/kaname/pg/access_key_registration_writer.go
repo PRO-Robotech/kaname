@@ -11,6 +11,7 @@ import (
 	"time"
 
 	accesskeys "github.com/PRO-Robotech/kaname/internal/apps/kaname/api/access_keys"
+	"github.com/PRO-Robotech/kaname/internal/apps/kaname/shared"
 	"github.com/PRO-Robotech/kaname/internal/authzguard"
 	"github.com/PRO-Robotech/kaname/internal/authzplan"
 	"github.com/PRO-Robotech/kaname/internal/authzsnapshot"
@@ -159,7 +160,10 @@ func (p *AccessKeyRegistrationWriter) RegisterAccessKey(ctx context.Context, com
 		const query = `SELECT ` + accessKeyCols + ` FROM kaname.authority_access_key_registration_execute_v1($1)`
 		var err error
 		persisted, err = scanAccessKey(w.tx.QueryRow(ctx, query, w.fence.decisionAt))
-		return err
+		if err != nil {
+			return err
+		}
+		return shared.RecordOperationEffect(ctx, w.tx)
 	})
 	if err != nil {
 		return zero, accessKeyRegistrationError(err, key.ID)

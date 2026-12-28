@@ -355,7 +355,7 @@ func (u *CreateAccountUseCase) Execute(ctx context.Context, a domain.Account) (*
 	request.Account = a
 	request.DefaultProjectID = domain.ProjectID(defaultProjID)
 	crudPrincipal := operations.PrincipalFromContext(ctx)
-	operations.Run(ctx, u.opsRepo, op.ID, func(ctx context.Context) (*anypb.Any, error) {
+	shared.RunOperation(ctx, u.opsRepo, op.ID, func(ctx context.Context) (*anypb.Any, error) {
 		ctx = attachOperation(ctx)
 		ctx = operations.WithPrincipal(ctx, crudPrincipal)
 		return u.doCreate(ctx, request, actor)
@@ -389,7 +389,7 @@ func (u *CreateAccountUseCase) doCreate(ctx context.Context, request kanamerepo.
 		account domain.Account
 		binding domain.AccessBinding
 	}
-	result, err := shared.DoWithWriteTx(ctx, u.crudRepo(request), func(ctx context.Context, w Writer) (createdAccountAttempt, error) {
+	result, err := shared.DoWithOperationTx(ctx, u.crudRepo(request), func(ctx context.Context, w Writer) (createdAccountAttempt, error) {
 		// ПЕРВЫЙ ОПЕРАТОР — ключевой замок строки владельца (kaname#664, KN664-40).
 		// Снятие личности берёт ту же строку на изменение первым оператором, и две
 		// транзакции сериализуются на ней: создание, пришедшее после снятия,

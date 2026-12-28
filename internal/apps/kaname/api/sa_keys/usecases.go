@@ -394,8 +394,11 @@ func (u *IssueSAKeyUseCase) Execute(ctx context.Context, in IssueInput) (*operat
 
 	if len(in.TrustedSubjects) > 0 {
 		// Федеративное удостоверение не содержит одноразового материала.
-		operations.Run(ctx, u.opsRepo, op.ID, func(ctx context.Context) (*anypb.Any, error) {
-			return u.doIssueFederated(ctx, keyID, in, actor)
+		if err := shared.CheckCredentialAdmission(ctx, u.opsRepo, &op); err != nil {
+			return nil, err
+		}
+		shared.RunOperation(ctx, u.opsRepo, op.ID, func(ctx context.Context) (*anypb.Any, error) {
+			return u.doIssueFederated(shared.WithIssueAdmission(ctx, op.Metadata), keyID, in, actor)
 		})
 		return &op, nil
 	}
@@ -626,12 +629,19 @@ func (u *IssueSAKeyUseCase) commitMapping(ctx context.Context, row domain.Servic
 	// Подстановка стоит в ОДНОЙ точке — той, через которую проходит КАЖДЫЙ вид
 	// выпуска: рассыпанная по видам, она разошлась бы между ними молча.
 	row.Name = domain.OAuthClientName(corevalidate.NameOrDefault(string(row.Name), string(row.ID)))
+	ctx, witness := shared.NewIssueWitness(ctx, func(saved domain.ServiceAccountOAuthClient) proto.Message {
+		return &iamv1.IssueSAKeyResponse{
+			Key: saClientToProto(saved), ClientId: string(saved.ID), KeyId: string(saved.ID),
+			PublicKeyPem: saved.PublicKeyPEM, Algorithm: saved.KeyAlgorithm, Audiences: saved.DeclaredAudiences,
+		}
+	})
 	if u.issueWriter != nil {
 		subject := grantpolicy.Actor(ctx)
 		if string(subject.ID) != actor {
 			return domain.ServiceAccountOAuthClient{}, authzguard.PermissionDenied()
 		}
 		persisted, err := u.issueWriter.IssueSAKey(ctx, subject, row)
+		persisted, err = witness.Resolve(ctx, persisted, err)
 		return persisted, mapPGErrLogged(ctx, u.logger, "sa_keys.Issue.protectedWrite", err)
 	}
 	if u.requiresIssueWriter {
@@ -676,8 +686,15 @@ func (u *IssueSAKeyUseCase) commitMapping(ctx context.Context, row domain.Servic
 			return domain.ServiceAccountOAuthClient{}, mapPGErrLogged(ctx, u.logger, "sa_keys.Issue.emitAudit", aerr)
 		}
 	}
+	if err := shared.RecordIssue(ctx, tx, persisted); err != nil {
+		return domain.ServiceAccountOAuthClient{}, mapPGErrLogged(ctx, u.logger, "sa_keys.Issue.confirm", err)
+	}
 	if err := tx.Commit(ctx); err != nil {
-		return domain.ServiceAccountOAuthClient{}, mapPGErrLogged(ctx, u.logger, "sa_keys.Issue.commit", err)
+		saved, cause := witness.Resolve(ctx, persisted, err)
+		if cause != nil {
+			return domain.ServiceAccountOAuthClient{}, mapPGErrLogged(ctx, u.logger, "sa_keys.Issue.commit", cause)
+		}
+		persisted = saved
 	}
 	committed = true
 	return persisted, nil
@@ -772,7 +789,7 @@ func (u *RevokeSAKeyUseCase) Execute(ctx context.Context, in RevokeInput) (*oper
 	// Capture the verified caller principal SYNCHRONOUSLY (anti-spoofing,
 	// acceptance 5.2-40) — the audit actor is never a request-body field.
 	actor := authzguard.PrincipalUserID(ctx)
-	operations.Run(ctx, u.opsRepo, op.ID, func(ctx context.Context) (*anypb.Any, error) {
+	shared.RunOperation(ctx, u.opsRepo, op.ID, func(ctx context.Context) (*anypb.Any, error) {
 		return u.doRevoke(ctx, in, actor)
 	})
 	return &op, nil
@@ -857,6 +874,9 @@ func (u *RevokeSAKeyUseCase) doRevoke(ctx context.Context, in RevokeInput, actor
 		}); aerr != nil {
 			return nil, mapPGErrLogged(ctx, u.logger, "sa_keys.Revoke.emitAudit", aerr)
 		}
+	}
+	if err := shared.RecordOperationEffect(ctx, tx); err != nil {
+		return nil, mapPGErrLogged(ctx, u.logger, "sa_keys.Revoke.confirm", err)
 	}
 	if err := tx.Commit(ctx); err != nil {
 		return nil, mapPGErrLogged(ctx, u.logger, "sa_keys.Revoke.commit", err)

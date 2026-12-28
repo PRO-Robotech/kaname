@@ -12,6 +12,7 @@ import (
 	"github.com/PRO-Robotech/corelib/ids"
 	"github.com/PRO-Robotech/corelib/operations"
 	saapp "github.com/PRO-Robotech/kaname/internal/apps/kaname/api/service_account"
+	"github.com/PRO-Robotech/kaname/internal/apps/kaname/shared"
 	"github.com/PRO-Robotech/kaname/internal/authzcascade"
 	"github.com/PRO-Robotech/kaname/internal/authzmodel"
 	"github.com/PRO-Robotech/kaname/internal/domain"
@@ -107,7 +108,8 @@ func TestServiceAccountCreationEnrolledPublicOperation(t *testing.T) {
 	method, ok := r.bundle.ContainerVerb("iam.serviceAccount", "create")
 	require.True(t, ok)
 	require.Equal(t, "account", method.ParentType)
-	ops := operations.NewRepo(r.runtime, "kaname")
+	ops, err := kanamepg.NewOperationRepo(r.runtime, shared.NewTerminalRefusalRepo(operations.NewRepo(r.runtime, "kaname")))
+	require.NoError(t, err)
 	run := func(t *testing.T, ctx context.Context, repo *kanamepg.Repository, command saapp.ServiceAccountCreateCommand, prefix string) {
 		t.Helper()
 		allowed, err := door.Check(ctx, "user:"+editor, method.Relation, "account:"+r.a)
@@ -144,6 +146,7 @@ func TestServiceAccountCreationEnrolledPublicOperation(t *testing.T) {
 				op, err := handler.Create(declarerCtx(ctx, tc.issuer), req)
 				require.NoError(t, err)
 				done := awaitOperation(t, ctx, ops, op.GetId())
+				requireResourceOperationEffect(t, r, done.ID, tc.refusal == "")
 				require.Equal(t, tc.issuer, done.CreatedBy)
 				require.Equal(t, tc.issuer, done.Principal.ID)
 				require.Equal(t, "user", done.Principal.Type)

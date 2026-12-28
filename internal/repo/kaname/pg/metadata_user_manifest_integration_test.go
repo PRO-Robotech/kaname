@@ -14,7 +14,7 @@ import (
 )
 
 func TestUserMetadataGen1RequiresCoherentManifestVersion(t *testing.T) {
-	for _, suffix := range []string{"_native_batch_registration_points.sql", "_binding_verification_delta.sql"} {
+	for _, suffix := range []string{"_native_batch_registration_points.sql", "_binding_verification_delta.sql", "_operation_execution.sql"} {
 		t.Run(suffix, func(t *testing.T) {
 			requireCoherentMetadataTransition(t, suffix)
 		})
@@ -43,6 +43,9 @@ func requireCoherentMetadataTransition(t *testing.T, suffix string) {
 		"kaname._authority_full_contract_storage_v3()",
 		"kaname._authority_metadata_user_exports_v1(oid,boolean)",
 		"kaname.authority_metadata_user_install_v1(regrole,regrole,boolean)",
+	}
+	if suffix == "_operation_execution.sql" {
+		routines[0] = "kaname._authority_metadata_user_operation_triggers_v1()"
 	}
 	readDefinitions := func() []string {
 		t.Helper()

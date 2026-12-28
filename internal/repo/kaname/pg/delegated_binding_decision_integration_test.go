@@ -121,11 +121,12 @@ func (d delegatedBindingWorld) createUC(t *testing.T, runner kaname.BindingDecis
 		WithBindingDecisions(runner).WithDelegatedGrantPath(bindingapp.NewDelegatedGrantPath(d.r.repo, d.door)).
 		WithRegisteredKeys(kanamepg.NewRegisteredKeys(d.r.runtime)).WithReconciler(engine)
 }
-func (d delegatedBindingWorld) createBinding(t *testing.T, uc *bindingapp.CreateAccessBindingUseCase, in domain.AccessBinding) string {
+func (d delegatedBindingWorld) createBinding(t *testing.T, uc *bindingapp.CreateAccessBindingUseCase, in domain.AccessBinding) (string, *operations.Operation) {
 	t.Helper()
 	op, err := uc.Execute(d.actor, in)
 	require.NoError(t, err)
-	require.Nil(t, awaitDelegatedOperation(t, d.r.ctx, d.ops, op.ID).Error)
+	done := awaitDelegatedOperation(t, d.r.ctx, d.ops, op.ID)
+	require.Nil(t, done.Error)
 	var id string
 	var version int
 	require.NoError(t, d.r.runtime.QueryRow(d.r.ctx, `SELECT id,grant_capability_version FROM kaname.access_bindings WHERE delegation_id=$1 AND subject_id=$2 AND revoked_at IS NULL`, d.gd, string(in.Subjects[0].ID)).Scan(&id, &version))
@@ -140,11 +141,12 @@ func (d delegatedBindingWorld) createBinding(t *testing.T, uc *bindingapp.Create
 	allowed, e := d.door.Check(d.r.ctx, "service_account:"+d.delegationUCWorld.input.DelegateID, "v_get", "registry_registry:"+in.Target.Resources[0].ID)
 	require.NoError(t, e)
 	require.False(t, allowed, "делегат не получает выданный доступ себе")
-	return id
+	return id, done
 }
 
 func TestDelegatedBindingDecisionActualCreateAxesAndTypedAdmission(t *testing.T) {
 	d := delegatedBindingFixture(t, false)
+	d.ops = bindingOperationRepo(t, d.r)
 	uc := d.createUC(t, d.writers)
 	t.Run("serialization conflict before operation", func(t *testing.T) {
 		// A writer in the other account changes the full population while
@@ -209,7 +211,8 @@ func TestDelegatedBindingDecisionActualCreateAxesAndTypedAdmission(t *testing.T)
 	bad.Target = domain.AccessTarget{Resources: []domain.ResourceRef{{Type: "registry.registries", ID: "absent-d5-object"}}}
 	_, err = uc.Execute(d.actor, bad)
 	require.Equal(t, codes.PermissionDenied, status.Code(err))
-	id := d.createBinding(t, uc, d.input)
+	id, done := d.createBinding(t, uc, d.input)
+	requireBindingOperationApplied(t, d.r, done, id)
 	require.Equal(t, domain.GrantDelegationID(d.gd), bindingRow(t, d.r, domain.AccessBindingID(id)).DelegationID)
 	var count int
 	require.NoError(t, d.r.runtime.QueryRow(d.r.ctx, `SELECT count(*) FROM kaname.access_bindings WHERE delegation_id=$1`, d.gd).Scan(&count))
@@ -305,7 +308,7 @@ func TestDelegatedBindingDecisionPublicCreatePhantomRestagesRevoke(t *testing.T)
 	require.NoError(t, err)
 	stageWait(t, d.r, barrier.reached)
 	// Настоящий public Create, не прямой INSERT phantom.
-	id := d.createBinding(t, d.createUC(t, d.writers), d.input)
+	id, _ := d.createBinding(t, d.createUC(t, d.writers), d.input)
 	// Завершение операции и первый native fact ещё не означают, что staged
 	// postcommit дописал весь ledger. Штатный повторный проход ждёт того же
 	// binding lock и завершает материализацию до снимка; revoke всё ещё на barrier.
@@ -348,7 +351,7 @@ func TestDelegatedBindingDecisionCreatorExpiryAfterActualGDWait(t *testing.T) {
 			d := delegatedBindingFixture(t, true)
 			earlier := d.input
 			earlier.Subjects = []domain.Subject{{Type: domain.SubjectTypeServiceAccount, ID: domain.SubjectID(d.otherRecipient)}}
-			existing := d.createBinding(t, d.createUC(t, d.writers), earlier)
+			existing, _ := d.createBinding(t, d.createUC(t, d.writers), earlier)
 			barrier := delegatedWorkerBarrier(t, d)
 			op, err := d.createUC(t, barrier).Execute(d.actor, d.input)
 			require.NoError(t, err)

@@ -192,6 +192,8 @@ func (p *BindingStageParticipant) withdrawBindingOnce(ctx context.Context, stage
 		if err = guardExpiryAttempt(ctx, w.tx, id); err != nil {
 			return domain.AccessBinding{}, err
 		}
+	} else if err = shared.RecordOperationEffect(ctx, w); err != nil {
+		return domain.AccessBinding{}, err
 	}
 	if err = w.Commit(ctx); err != nil {
 		return domain.AccessBinding{}, err

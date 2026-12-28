@@ -23,12 +23,18 @@ func TestLRORecorder_MetricsAreLive(t *testing.T) {
 	rec.SetInflight(3)
 	rec.IncReconcileRuns()
 	rec.IncOrphansRecovered("recovered")
+	rec.IncExecutionReviewAdded("unknown")
+	rec.IncExecutionReviewAdded("synthetic-id")
+	rec.IncReconcileProtocolUnavailable()
 
 	got := gatherCounter(t, reg, "kaname_lro_terminal_write_failures_total")
 	require.Equal(t, 2.0, got, "terminal-write failures must be recorded, not dropped")
 	require.Equal(t, 3.0, gatherGauge(t, reg, "kaname_lro_inflight"), "inflight gauge must be live")
 	require.Equal(t, 1.0, gatherCounter(t, reg, "kaname_lro_reconcile_runs_total"))
+	require.Equal(t, 1.0, gatherCounter(t, reg, "kaname_lro_reconcile_protocol_unavailable_total"))
+	require.Zero(t, gatherCounter(t, reg, "kaname_lro_reconcile_errors_total"))
 	require.Equal(t, 1.0, gatherCounter(t, reg, "kaname_lro_orphans_recovered_total"))
+	require.Equal(t, 1.0, gatherCounter(t, reg, LROExecutionReviewAddedMetric))
 }
 
 func gatherCounter(t *testing.T, r *Registry, name string) float64 {

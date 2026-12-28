@@ -37,6 +37,8 @@ func TestAuthorityNeedsActivation(t *testing.T) {
 func TestAuthorityCommandPassesCredentialsOnlyInEnvironment(t *testing.T) {
 	t.Setenv("MIGRATOR_DSN", "stale-owner")
 	t.Setenv(authorityExecutorDSNEnv, "stale-executor")
+	t.Setenv(managedUpEnv, "stale-up")
+	t.Setenv(managedAuthorityEnv, "stale-authority")
 	const ownerDSN = "postgres://migration:owner-password@db/kaname"
 	const executorDSN = "postgres://executor:executor-password@db/kaname"
 
@@ -45,6 +47,11 @@ func TestAuthorityCommandPassesCredentialsOnlyInEnvironment(t *testing.T) {
 	want := []string{migratorPath, "authority-bundle", "enroll-module-seed", "--executor-dsn-from-env", authorityExecutorDSNEnv}
 	if !slices.Equal(command.Args, want) {
 		t.Fatal("authority command arguments included unexpected data")
+	}
+	for _, key := range []string{managedUpEnv, managedAuthorityEnv} {
+		if slices.ContainsFunc(command.Environ(), func(entry string) bool { return strings.HasPrefix(entry, key+"=") }) {
+			t.Fatalf("authority command inherited %s", key)
+		}
 	}
 	for key, value := range map[string]string{"MIGRATOR_DSN": ownerDSN, authorityExecutorDSNEnv: executorDSN} {
 		values := command.Environ()

@@ -87,7 +87,7 @@ func (u *DeleteAccountUseCase) Execute(ctx context.Context, id domain.AccountID)
 }
 
 func (u *DeleteAccountUseCase) doDelete(ctx context.Context, id domain.AccountID, actor string) (*anypb.Any, error) {
-	if err := shared.DoWithWriteTxVoid(ctx, u.crudRepo(id),
+	if err := shared.DoWithOperationTxVoid(ctx, u.crudRepo(id),
 		func(ctx context.Context, w Writer) error {
 			// ПЕРВЫЙ ОПЕРАТОР — замок строки аккаунта и перечень его участников
 			// (kaname#664, Р6). Членства уходят каскадом ключа

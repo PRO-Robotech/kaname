@@ -123,7 +123,7 @@ func TestIntegration_ForceLogoutRecordsHowManyOwnSessionsItEnded(t *testing.T) {
 	}
 	ctx := context.Background()
 	_, pool := newForceLogoutHandler(t)
-	h := ownPostureForceLogoutHandler(t, pool)
+	h := ownPostureForceLogoutHandler(t, pool).WithOperations(forceLogoutOperationRepo(t, pool))
 	uid := seedForceLogoutUser(t, ctx, pool)
 	seedOwnLoginSession(t, ctx, pool, uid, outcomeSessionDigestA)
 	seedOwnLoginSession(t, ctx, pool, uid, outcomeSessionDigestB)
@@ -136,6 +136,7 @@ func TestIntegration_ForceLogoutRecordsHowManyOwnSessionsItEnded(t *testing.T) {
 		Reason: "admin-force-logout",
 	})
 	require.NoError(t, err, "принудительный выход")
+	requireForceLogoutAtomicReceipt(t, ctx, pool, uid, codes.OK, "")
 
 	// Запись обязана говорить то, что случилось в базе, — поэтому сперва
 	// утверждается само случившееся.
@@ -158,7 +159,7 @@ func TestIntegration_ForceLogoutWithNoLiveSessionRecordsZeroAsAnOutcome(t *testi
 	}
 	ctx := context.Background()
 	_, pool := newForceLogoutHandler(t)
-	h := ownPostureForceLogoutHandler(t, pool)
+	h := ownPostureForceLogoutHandler(t, pool).WithOperations(forceLogoutOperationRepo(t, pool))
 	uid := seedForceLogoutUser(t, ctx, pool)
 
 	_, err := h.ForceLogout(forceLogoutAdminCtx(), &iamv1.ForceLogoutRequest{
@@ -166,6 +167,7 @@ func TestIntegration_ForceLogoutWithNoLiveSessionRecordsZeroAsAnOutcome(t *testi
 		Reason: "admin-force-logout",
 	})
 	require.NoError(t, err, "выход того, у кого нет живой сессии, — законный исход, а не отказ")
+	requireForceLogoutAtomicReceipt(t, ctx, pool, uid, codes.OK, "")
 
 	record := requireOneForceLogoutRecord(t, ctx, pool, uid)
 	require.Equal(t, "ended", record["session_teardown"],
@@ -185,20 +187,21 @@ func TestIntegration_ForceLogoutWhoseTeardownFailsKeepsTheCutoffAndRecordsTheFai
 	}
 	ctx := context.Background()
 	_, pool := newForceLogoutHandler(t)
-	h := ownPostureForceLogoutHandler(t, pool)
+	h := ownPostureForceLogoutHandler(t, pool).WithOperations(forceLogoutOperationRepo(t, pool))
 	uid := seedForceLogoutUser(t, ctx, pool)
 	seedOwnLoginSession(t, ctx, pool, uid, outcomeSessionDigestA)
 	sessions := kanamepg.NewHumanSessionRepo(pool)
 	requireLiveBefore(t, ctx, sessions, outcomeSessionDigestA)
 
-	installRejectedSessionEnd(t, ctx, pool)
-
+	refuseForceLogoutTeardown(t, ctx, pool)
 	_, err := h.ForceLogout(forceLogoutAdminCtx(), &iamv1.ForceLogoutRequest{
 		UserId: string(uid),
 		Reason: "admin-force-logout",
 	})
 	require.Error(t, err, "неснятая сессия не имеет права читаться как состоявшийся выход")
 	require.Equal(t, codes.Unavailable, status.Code(err))
+	require.Equal(t, "could not end the login session", status.Convert(err).Message())
+	requireForceLogoutAtomicReceipt(t, ctx, pool, uid, codes.Unavailable, "could not end the login session")
 
 	// Отказ пришёл от снятия, и снятия не было: запись сессии жива.
 	require.Equal(t, humansession.SessionFound, resolveReason(t, ctx, sessions, outcomeSessionDigestA),
@@ -225,8 +228,30 @@ func TestIntegration_ForceLogoutWhoseTeardownFailsKeepsTheCutoffAndRecordsTheFai
 		"запись несостоявшегося снятия не имеет права нести число снятых: %v", record)
 }
 
-func installRejectedSessionEnd(t *testing.T, ctx context.Context, pool *pgxpool.Pool) {
+func requireForceLogoutAtomicReceipt(t *testing.T, ctx context.Context, pool *pgxpool.Pool, uid domain.UserID, wantCode codes.Code, wantMessage string) {
 	t.Helper()
+	var done, sameCommit bool
+	var effect, message string
+	var code int32
+	require.NoError(t, pool.QueryRow(ctx, `
+		SELECT o.done, o.execution_effect, COALESCE(o.error_code,0), COALESCE(o.error_message,''),
+		       o.xmin=u.xmin AND o.xmin=m.xmin AND o.xmin=a.xmin
+		FROM ONLY kaname.operations o
+		JOIN ONLY kaname.user_token_revocations u ON u.user_id=$1
+		JOIN ONLY kaname.minted_token_revocations m ON m.subject=$1
+		JOIN ONLY kaname.audit_outbox a ON a.event_type='iam.session.force_logout' AND a.event_payload->>'subject_id'=$1
+		WHERE o.metadata_type='type.googleapis.com/kaname.cloud.iam.v1.ForceLogoutMetadata' AND o.done`, uid).
+		Scan(&done, &effect, &code, &message, &sameCommit))
+	require.True(t, done)
+	require.Equal(t, "applied", effect)
+	require.Equal(t, int32(wantCode), code)
+	require.Equal(t, wantMessage, message)
+	require.True(t, sameCommit, "the exact outcome, both cutoff rows and audit must have the same transaction ID")
+}
+
+func refuseForceLogoutTeardown(t *testing.T, ctx context.Context, pool *pgxpool.Pool) {
+	t.Helper()
+
 	// Снятие отвергает база: отметка окончания записи сессии не принимается.
 	_, err := pool.Exec(ctx, `
 		CREATE FUNCTION kaname.probe_refuse_session_end() RETURNS trigger

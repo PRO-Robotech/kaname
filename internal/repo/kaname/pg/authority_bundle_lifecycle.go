@@ -18,6 +18,7 @@ import (
 	"github.com/PRO-Robotech/kaname/internal/grantcoverage"
 	"github.com/PRO-Robotech/kaname/internal/granteffect"
 	kaname "github.com/PRO-Robotech/kaname/internal/repo/kaname"
+	"github.com/PRO-Robotech/kaname/internal/repo/kaname/pg/initializationtx"
 )
 
 const authorityLifecycleDeadline = 30 * time.Second
@@ -31,7 +32,7 @@ func (r *Repository) authorityLifecycle(ctx context.Context, action func(context
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		tx, err := r.master.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted})
+		tx, err := initializationtx.Begin(ctx, r.master.BeginTx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted})
 		if err != nil {
 			return err
 		}

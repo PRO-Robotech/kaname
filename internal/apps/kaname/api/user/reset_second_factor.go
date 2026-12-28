@@ -170,7 +170,7 @@ func (u *ResetSecondFactorUseCase) Execute(ctx context.Context, id domain.UserID
 		return nil, err
 	}
 	actor := authzguard.PrincipalUserID(ctx)
-	operations.Run(ctx, u.opsRepo, op.ID, func(ctx context.Context) (*anypb.Any, error) {
+	shared.RunOperation(ctx, u.opsRepo, op.ID, func(ctx context.Context) (*anypb.Any, error) {
 		return u.doReset(ctx, current, actor)
 	})
 	return &op, nil
@@ -246,11 +246,18 @@ func (u *ResetSecondFactorUseCase) doReset(ctx context.Context, subject domain.U
 	}); err != nil {
 		return nil, shared.MapRepoErr(err)
 	}
+	response, err := marshalUser(subject)
+	if err != nil {
+		return nil, err
+	}
+	if err := shared.RecordOperationEffect(ctx, w); err != nil {
+		return nil, shared.MapRepoErrAt(ctx, err)
+	}
 	if err := w.Commit(ctx); err != nil {
 		return nil, shared.MapRepoErr(err)
 	}
 	committed = true
-	return marshalUser(subject)
+	return response, nil
 }
 
 // notEnrolledRefusal — один отказ на «строки нет» и «только pending» (матрица

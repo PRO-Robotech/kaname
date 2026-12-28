@@ -343,6 +343,13 @@ type activeActiveUpgradeSchemaEntry struct{ name, definition string }
 // The fingerprints compare definitions using names instead of database-local OIDs.
 func activeActiveUpgradeSchema(t *testing.T, r protocolRig) []activeActiveUpgradeSchemaEntry {
 	t.Helper()
+	return activeActiveUpgradeSchemaWithReaddedColumns(t, r, nil)
+}
+
+// PostgreSQL retains dropped column slots. Only a named re-added column
+// can have a different physical position in a logical round-trip comparison.
+func activeActiveUpgradeSchemaWithReaddedColumns(t *testing.T, r protocolRig, readded []string) []activeActiveUpgradeSchemaEntry {
+	t.Helper()
 	rows, err := r.admin.Query(r.ctx, `WITH namespaces AS (
 		SELECT * FROM pg_namespace WHERE nspname='public' OR nspname='kaname' OR left(nspname,7)='kaname_'
 	), relations AS (
@@ -374,7 +381,9 @@ func activeActiveUpgradeSchema(t *testing.T, r protocolRig) []activeActiveUpgrad
 		UNION ALL
 		SELECT 'sequence '||r.qualified, jsonb_build_array(s.seqstart,s.seqincrement,s.seqmin,s.seqmax,s.seqcache,s.seqcycle)
 		FROM pg_sequence s JOIN relations r ON r.oid=s.seqrelid
-	) SELECT name,encode(sha256(convert_to(definition::text,'UTF8')),'hex') FROM definitions ORDER BY name COLLATE "C"`)
+	) SELECT name,encode(sha256(convert_to((CASE WHEN name LIKE 'column %' AND name=ANY($1::text[])
+		THEN definition - 0 ELSE definition END)::text,'UTF8')),'hex')
+	FROM definitions ORDER BY name COLLATE "C"`, readded)
 	require.NoError(t, err)
 	defer rows.Close()
 	var objects []activeActiveUpgradeSchemaEntry

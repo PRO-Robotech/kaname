@@ -20,6 +20,10 @@ type atomicUserOperationRepo struct {
 	committedResponse *anypb.Any
 }
 
+func (r *atomicUserOperationRepo) OperationExecutionBackend() operations.Repo {
+	return r.Repo
+}
+
 func (r *atomicUserOperationRepo) ClaimForExecution(ctx context.Context, id string) (bool, error) {
 	if claimer, ok := r.Repo.(interface {
 		ClaimForExecution(context.Context, string) (bool, error)

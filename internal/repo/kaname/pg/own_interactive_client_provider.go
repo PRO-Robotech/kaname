@@ -165,6 +165,9 @@ func NewOwnInteractiveClientProvider(store ClientSecretStore, hasher ClientSecre
 	return &OwnInteractiveClientProvider{clients: store, hasher: hasher}, nil
 }
 
+// LocalClientRegistry confirms that Register performs no external write.
+func (*OwnInteractiveClientProvider) LocalClientRegistry() {}
+
 // Register чеканит идентификатор клиента, его секрет и проверочное значение
 // секрета и объявляет форму его выдачи.
 //

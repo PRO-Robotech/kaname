@@ -291,7 +291,7 @@ verify_tls_lifecycle() {
   case "$profile" in
     cnpg) verify_secret_renewal "$uid"; verify_source_switches "$uid" ;;
     cnpg-ha) verify_secret_renewal "$uid" ;;
-    external) verify_existing_secrets; product_tests edge-only; verify_external_preservation ;;
+    external) verify_existing_secrets; product_tests edge-only; verify_external_preservation "${1:-}" ;;
     external-csi) verify_csi_renewal "$uid" ;;
   esac
 }

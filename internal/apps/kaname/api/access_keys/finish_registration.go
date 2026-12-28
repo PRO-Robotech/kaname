@@ -178,7 +178,7 @@ func (uc *FinishRegistrationUseCase) Execute(ctx context.Context, in FinishRegis
 	if err := uc.ops.Create(ctx, op); err != nil {
 		return nil, err
 	}
-	operations.Run(ctx, uc.ops, op.ID, func(ctx context.Context) (*anypb.Any, error) {
+	shared.RunOperation(ctx, uc.ops, op.ID, func(ctx context.Context) (*anypb.Any, error) {
 		if uc.writerRequired {
 			return uc.commitProtected(ctx, key, user, ch, in.Actor)
 		}
@@ -252,6 +252,9 @@ func (uc *FinishRegistrationUseCase) commit(ctx context.Context, key domain.Acce
 	}
 	if err := emitKeyAudit(ctx, w, AuditAccessKeyRegistered, persisted, user.AccountID, actor); err != nil {
 		return nil, mapStoreErr(uc.deps, "access_keys.FinishRegistration.audit", err)
+	}
+	if err := shared.RecordOperationEffect(ctx, w); err != nil {
+		return nil, mapStoreErr(uc.deps, "access_keys.FinishRegistration.confirm", err)
 	}
 	if err := w.Commit(ctx); err != nil {
 		return nil, mapStoreErr(uc.deps, "access_keys.FinishRegistration.commit", err)

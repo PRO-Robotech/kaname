@@ -1244,7 +1244,7 @@ SELECT nextval(pg_get_serial_sequence('kaname.recovery_dispatch','id'))`)
 	})
 	require.NoError(t, cli("up"))
 	initial.generation, initial.leased = paused.generation, false
-	initial.version = bindingAccountCertificateVersion
+	initial.version = operationExecutionVersion
 	require.Equal(t, initial, snapshot(), "reapplying the fence preserves the owner-controlled pause")
 	require.Equal(t, invitation, personalCatalog())
 	require.Equal(t, sentReceipts, receipts())
@@ -1254,6 +1254,80 @@ SELECT nextval(pg_get_serial_sequence('kaname.recovery_dispatch','id'))`)
 	_, err = legacy.Exec(ctx, legacyClaim)
 	requireSQLState(err, "55000")
 	require.NoError(t, legacy.Close(ctx))
+
+	t.Run("standalone-up-attaches-only-the-reviewed-original-writer", func(t *testing.T) {
+		writer, foreign := strings.Repeat("a", 64), strings.Repeat("b", 64)
+		run := func(dsn, binding, action string, extra ...string) (string, error) {
+			args := append([]string{"operation-writer", action, "--binding", binding, "--dsn", dsn}, extra...)
+			out, _, err := runCommandFS(t, migrations.FS, args, nil)
+			return strings.TrimSpace(out), err
+		}
+		assertClosed := func(bound bool) {
+			withOwner(func(conn *pgx.Conn) {
+				var ok bool
+				require.NoError(t, conn.QueryRow(ctx, `SELECT response_review_pending AND operation_approved_epoch IS NULL
+					AND NOT leased AND NOT pending AND operation_seal IS NULL
+					AND CASE WHEN $1 THEN operation_attachment=$2 ELSE operation_attachment IS NULL END
+					FROM ONLY kaname.delivery_protocol WHERE singleton`, bound, writer).Scan(&ok))
+				require.True(t, ok)
+				_, err := conn.Exec(ctx, `UPDATE ONLY kaname.delivery_protocol
+					SET leased=true,pending=false,response_review_pending=false WHERE singleton`)
+				requireSQLState(err, "23514")
+			})
+		}
+		assertClosed(false)
+		_, err := run(runtimeURL.String(), writer, "inspect")
+		require.ErrorIs(t, err, errWriterUnconfirmed)
+		digest, err := run(ownerDSN, writer, "inspect")
+		require.NoError(t, err)
+		require.True(t, managedUpDigest(digest))
+		_, err = run(ownerDSN, writer, "attach")
+		require.Error(t, err)
+		_, err = run(ownerDSN, foreign, "attach", "--review", digest)
+		require.ErrorIs(t, err, errWriterChanged)
+		_, err = run(runtimeURL.String(), writer, "attach", "--review", digest)
+		require.ErrorIs(t, err, errWriterUnconfirmed)
+		withOwner(func(conn *pgx.Conn) {
+			_, err := conn.Exec(ctx, "SELECT pg_advisory_lock($1,$2)", managedUpLockNamespace, managedUpAuthorityLock)
+			require.NoError(t, err)
+			_, err = run(ownerDSN, writer, "attach", "--review", digest)
+			require.ErrorContains(t, err, "handoff is busy")
+		})
+		awaitClientExit(t)
+		exec("UPDATE ONLY kaname.delivery_protocol SET pending=pending WHERE singleton")
+		_, err = run(ownerDSN, writer, "attach", "--review", digest)
+		require.ErrorIs(t, err, errWriterChanged)
+		rowReview, err := run(ownerDSN, writer, "inspect")
+		require.NoError(t, err)
+		require.NotEqual(t, digest, rowReview)
+		exec("INSERT INTO public.goose_db_version(version_id,is_applied) VALUES (20261227065600,false)")
+		_, err = run(ownerDSN, writer, "attach", "--review", rowReview)
+		require.ErrorIs(t, err, errWriterUnconfirmed)
+		exec("DELETE FROM public.goose_db_version WHERE version_id=20261227065600 AND NOT is_applied")
+		exec("INSERT INTO public.goose_db_version(version_id,is_applied) VALUES (20261227065600,true)")
+		_, err = run(ownerDSN, writer, "attach", "--review", rowReview)
+		require.ErrorIs(t, err, errWriterChanged)
+		assertClosed(false)
+		latest, err := run(ownerDSN, writer, "inspect")
+		require.NoError(t, err)
+		confirmed, err := run(ownerDSN, writer, "attach", "--review", latest)
+		require.NoError(t, err)
+		require.Equal(t, "attached", confirmed)
+		assertClosed(true)
+		after := reviewSnapshot()
+		// If the first response was lost, inspect and replay cannot activate or rebind.
+		confirmed, err = run(ownerDSN, writer, "inspect")
+		require.NoError(t, err)
+		require.Equal(t, "attached", confirmed)
+		confirmed, err = run(ownerDSN, writer, "attach", "--review", latest)
+		require.NoError(t, err)
+		require.Equal(t, "attached", confirmed)
+		_, err = run(ownerDSN, foreign, "attach", "--review", latest)
+		require.ErrorIs(t, err, errWriterUnconfirmed)
+		require.Equal(t, after, reviewSnapshot())
+		// Remove only the extra ledger entry introduced by this fixture.
+		exec("DELETE FROM public.goose_db_version WHERE id=(SELECT max(id) FROM public.goose_db_version WHERE version_id=20261227065600)")
+	})
 
 	// Exercise the whole dependent range through the real Goose runner. A
 	// second Up must see neither holes nor stale ledger rows from the group.
@@ -1266,16 +1340,75 @@ SELECT nextval(pg_get_serial_sequence('kaname.recovery_dispatch','id'))`)
 		requireUnchanged(err, "55000")
 		// The real observation trigger requires the owner to clear the review
 		// barrier. No previous issuer is running on this isolated database.
-		require.EqualValues(t, 1, exec("UPDATE ONLY kaname.delivery_protocol SET response_review_pending=false WHERE singleton"))
+		require.EqualValues(t, 1, exec("UPDATE ONLY kaname.delivery_protocol SET response_review_pending=false, operation_approved_epoch=operation_epoch WHERE singleton AND operation_attachment=repeat('a',64)"))
 		require.EqualValues(t, 1, exec(`UPDATE ONLY kaname.token_signing_keys
 SET retirement_seen_at=clock_timestamp() WHERE kid='rollback-key'`))
-		require.EqualValues(t, 1, exec("UPDATE ONLY kaname.delivery_protocol SET response_review_pending=true WHERE singleton"))
+		require.EqualValues(t, 1, exec("UPDATE ONLY kaname.delivery_protocol SET response_review_pending=true, operation_approved_epoch=NULL WHERE singleton"))
 		intact = reviewSnapshot()
 		err = rollbackRange()
 		require.ErrorContains(t, err, "observed signing key retirement window")
 		requireUnchanged(err, "55000")
 	})
 	ageRetirement()
+	t.Run("sealed-source-blocks-every-down", func(t *testing.T) {
+		require.EqualValues(t, 1, exec("UPDATE ONLY kaname.delivery_protocol SET operation_seal=gen_random_uuid() WHERE singleton"))
+		intact = reviewSnapshot()
+		for _, down := range []func() error{plainDown, rollbackRange} {
+			err := down()
+			require.ErrorContains(t, err, "resolve operation transfer")
+			requireUnchanged(err, "55000")
+		}
+		require.EqualValues(t, 1, exec("UPDATE ONLY kaname.delivery_protocol SET operation_seal=NULL WHERE singleton AND operation_seal IS NOT NULL"))
+	})
+	t.Run("execution-debt-blocks-every-down", func(t *testing.T) {
+		const id = "rollback-execution"
+		const admission = "INSERT INTO kaname.operations (id,description) VALUES ('" + id + "','synthetic pending')"
+		// The paused installation cannot accept new work. Reproduce an
+		// unfinished admission left by the previous version instead.
+		withOwner(func(conn *pgx.Conn) {
+			_, err := conn.Exec(ctx, admission)
+			requireSQLState(err, "55000")
+		})
+		require.NoError(t, plainDown())
+		require.EqualValues(t, roleOutputReservationVersion, snapshot().version)
+		require.EqualValues(t, 1, exec(admission))
+		require.NoError(t, cli("up"))
+		require.Equal(t, initial, snapshot())
+		state := func() string {
+			var row string
+			withOwner(func(conn *pgx.Conn) {
+				require.NoError(t, conn.QueryRow(ctx, `SELECT md5(jsonb_build_array(
+					o.xmin::text, to_jsonb(o))::text) FROM ONLY kaname.operations o WHERE id=$1`, id).Scan(&row))
+			})
+			return row
+		}
+		intact = reviewSnapshot()
+		for _, phase := range []struct{ name, sql string }{
+			{"prior", ""},
+			{"owned", `execution_token=gen_random_uuid(),execution_started_at=now(),execution_due_at=now()+interval '30 seconds',
+				(execution_instance,execution_epoch)=(SELECT operation_instance,operation_epoch
+					FROM ONLY kaname.delivery_protocol WHERE singleton)`},
+			{"committed", "execution_effect='applied'"},
+		} {
+			t.Run(phase.name, func(t *testing.T) {
+				if phase.sql != "" {
+					require.EqualValues(t, 1, exec("UPDATE ONLY kaname.operations SET "+phase.sql+" WHERE id='"+id+"'"))
+				}
+				before := state()
+				for _, down := range []func() error{plainDown, rollbackRange} {
+					err := down()
+					require.ErrorContains(t, err, "resolve pending operations")
+					requireUnchanged(err, "55000")
+					require.Equal(t, before, state())
+				}
+			})
+		}
+		require.EqualValues(t, 1, exec("UPDATE ONLY kaname.operations SET done=true WHERE id='"+id+"'"))
+		require.NoError(t, plainDown())
+		require.EqualValues(t, roleOutputReservationVersion, snapshot().version)
+		require.NoError(t, cli("up"))
+		require.Equal(t, initial, snapshot())
+	})
 	// Both owners selected the same plan. The first commits its entire
 	// rollback before the second starts executing the captured SQL.
 	stale, err := deliveryRollbackSource(migrations.FS, beforeProtocol, true)

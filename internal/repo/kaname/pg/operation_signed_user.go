@@ -73,7 +73,7 @@ func insertSignedUserOperation(ctx context.Context, tx pgx.Tx, query string, arg
 		}
 	}
 	if _, err := tx.Exec(ctx, query, args...); err != nil {
-		return err
+		return mapOperationAdmissionErr(err)
 	}
 	if proof != "" {
 		var consumed bool

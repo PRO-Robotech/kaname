@@ -8,7 +8,6 @@ import (
 	"errors"
 	"time"
 
-	"github.com/PRO-Robotech/corelib/operations"
 	"github.com/PRO-Robotech/kaname/internal/authzguard"
 	"github.com/PRO-Robotech/kaname/internal/domain"
 	"github.com/PRO-Robotech/kaname/internal/granteffect"
@@ -23,7 +22,7 @@ import (
 type AccountSuspensionControl struct {
 	policy   AccountAccessPolicy
 	sessions *HumanSessionRepo
-	terminal operations.Repo
+	ops      *OperationRepo
 }
 
 func NewAccountSuspensionControl(ctx context.Context, repo *Repository, bundle *granteffect.Bundle, ops *OperationRepo) (*AccountSuspensionControl, error) {
@@ -72,7 +71,7 @@ func BindAccountSuspensionControl(ctx context.Context, ops *OperationRepo, polic
 	if err != nil || !ready {
 		return nil, accessUnavailable()
 	}
-	c := &AccountSuspensionControl{policy: policy, sessions: ops.sessions, terminal: ops.FullRepo}
+	c := &AccountSuspensionControl{policy: policy, sessions: ops.sessions, ops: ops}
 	ops.suspension = c
 	return c, nil
 }

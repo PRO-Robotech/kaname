@@ -52,7 +52,7 @@ pg_legacy_rollout() {
 }
 
 pg_legacy_readyz() {
-  local port=$1 expected=$2 code name=${3:-$pg_legacy_name} directory=${4:-$legacy_dir}
+  local port=$1 expected=$2 code name=${3:-$pg_legacy_name} directory=${4:-$legacy_dir} dependency=${5:-schema-version}
   local host="$name-internal.kaname.svc.cluster.local"
   code=$(curl -sS --max-time 8 --cacert "$directory/pki/ca.crt" --noproxy "$host" \
     --resolve "$host:$port:127.0.0.1" -o "$directory/readiness.json" -w '%{http_code}' \
@@ -61,8 +61,8 @@ pg_legacy_readyz() {
   if [[ $code == 200 ]]; then
     jq -e '.status == "ready"' "$directory/readiness.json" >/dev/null
   else
-    jq -e '.status == "not_ready" and
-      any(.dependencies[]?; .name == "schema-version" and .status == "down") and
+    jq -e --arg dependency "$dependency" '.status == "not_ready" and
+      any(.dependencies[]?; .name == $dependency and .status == "down") and
       all(.dependencies[]?; .name != "database")' "$directory/readiness.json" >/dev/null
   fi
 }

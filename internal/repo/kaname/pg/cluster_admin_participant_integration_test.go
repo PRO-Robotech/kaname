@@ -6,19 +6,25 @@ package pg_test
 import (
 	"context"
 	"errors"
+	"io"
 	"testing"
 	"time"
 
 	"github.com/PRO-Robotech/corelib/operations"
 	clusterapp "github.com/PRO-Robotech/kaname/internal/apps/kaname/api/cluster"
+	"github.com/PRO-Robotech/kaname/internal/apps/kaname/shared"
 	"github.com/PRO-Robotech/kaname/internal/domain"
 	kanamepg "github.com/PRO-Robotech/kaname/internal/repo/kaname/pg"
 	"github.com/PRO-Robotech/kaname/internal/service"
 	iamv1 "github.com/PRO-Robotech/kaname/pkg/api/kaname/cloud/iam/v1"
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/stretchr/testify/require"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
+	"google.golang.org/protobuf/proto"
+	"google.golang.org/protobuf/types/known/anypb"
 )
 
 type clusterParticipantFixture struct {
@@ -135,6 +141,135 @@ func TestClusterAdminParticipantActualUCPreparedAndStrict(t *testing.T) {
 			f.native(t, f.target, true)
 			require.Equal(t, 3, f.auditCount(t, f.target))
 			authorityWaitReleased(t, f.r.runtime)
+		})
+	}
+}
+
+type clusterAdminOperationProbe struct {
+	*kanamepg.OperationRepo
+	t *testing.T
+	r protocolRig
+}
+
+func (p clusterAdminOperationProbe) MarkDoneWithMetadata(ctx context.Context, id string, meta, response *anypb.Any) error {
+	p.t.Helper()
+	// The receipt is already terminal before the legacy completion call.
+	stored, err := p.Get(ctx, id)
+	require.NoError(p.t, err)
+	require.True(p.t, stored.Done)
+	require.Nil(p.t, stored.Error)
+	require.True(p.t, proto.Equal(meta, stored.Metadata))
+	require.True(p.t, proto.Equal(response, stored.Response))
+	requireResourceOperationEffect(p.t, p.r, id, true)
+	err = p.OperationRepo.MarkDoneWithMetadata(ctx, id, meta, response)
+	require.NoError(p.t, err)
+	return err
+}
+
+type clusterAdminCommitReplyLoss struct {
+	service.TxBeginner
+	rollback bool
+	lost     int
+}
+
+func (b *clusterAdminCommitReplyLoss) Begin(ctx context.Context) (service.Tx, error) {
+	tx, err := b.TxBeginner.Begin(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return clusterAdminLostCommitReply{Tx: tx.(pgx.Tx), owner: b}, nil
+}
+
+type clusterAdminLostCommitReply struct {
+	pgx.Tx
+	owner *clusterAdminCommitReplyLoss
+}
+
+func (t clusterAdminLostCommitReply) Commit(ctx context.Context) error {
+	finish := t.Tx.Commit
+	if t.owner.rollback {
+		finish = t.Tx.Rollback
+	}
+	if err := finish(ctx); err != nil {
+		return err
+	}
+	t.owner.lost++
+	return io.ErrUnexpectedEOF
+}
+
+func TestClusterAdminOperationsCommitExactResults(t *testing.T) {
+	for _, name := range []string{"protected", "direct-commit-reply-lost", "direct-rollback-reply-lost"} {
+		t.Run(name, func(t *testing.T) {
+			f := newClusterParticipantFixture(t, name == "protected")
+			ops, err := kanamepg.NewOperationRepo(f.r.runtime, shared.NewTerminalRefusalRepo(operations.NewRepo(f.r.runtime, "kaname")))
+			require.NoError(t, err)
+			probe := clusterAdminOperationProbe{OperationRepo: ops, t: t, r: f.r}
+			var txb service.TxBeginner = f.participant
+			var loss *clusterAdminCommitReplyLoss
+			if name != "protected" {
+				writerPool, err := pgxpool.NewWithConfig(f.r.ctx, f.r.runtime.Config())
+				require.NoError(t, err)
+				t.Cleanup(writerPool.Close)
+				loss = &clusterAdminCommitReplyLoss{
+					TxBeginner: kanamepg.NewPoolTxBeginner(writerPool),
+					rollback:   name == "direct-rollback-reply-lost",
+				}
+				txb = loss
+			}
+			writer := kanamepg.NewClusterAdminGrantWriter(f.r.runtime)
+			emitter := kanamepg.NewFGAOutboxEmitter()
+			audit := kanamepg.NewAuditOutboxEmitter(f.r.runtime)
+			door := delegationNativeDoor{f.r}
+			grant := clusterapp.NewGrantAdminUseCase(writer, kanamepg.NewClusterAdminGrantReader(f.r.runtime), emitter, txb, probe).
+				WithSubjectStateReader(kanamepg.NewSubjectStateReader(f.r.runtime)).WithAdminChecker(door).WithAuditEmitter(audit)
+			revoke := clusterapp.NewRevokeAdminUseCase(writer, emitter, txb, probe).WithAdminChecker(door).WithAuditEmitter(audit)
+
+			first, err := grant.Execute(f.ctx(), iamv1.ClusterGrantSubjectType_USER, f.target)
+			if loss != nil && loss.rollback {
+				require.Error(t, err)
+				require.Nil(t, first)
+				require.Equal(t, 1, loss.lost)
+				f.assertAbsent(t)
+				var failedID string
+				require.NoError(t, f.r.admin.QueryRow(f.r.ctx, `SELECT id FROM ONLY kaname.operations
+					WHERE principal_id=$1 AND done AND error_code IS NOT NULL`, f.actor).Scan(&failedID))
+				requireResourceOperationEffect(t, f.r, failedID, false)
+				return
+			}
+			require.NoError(t, err)
+			require.True(t, first.GetDone())
+			var granted iamv1.GrantClusterAdminMetadata
+			require.NoError(t, first.GetMetadata().UnmarshalTo(&granted))
+			require.Equal(t, f.target, granted.GetSubjectId())
+			require.NotEmpty(t, granted.GetClusterAdminGrantId())
+			require.Equal(t, 1, f.auditCount(t, f.target))
+
+			again, err := grant.Execute(f.ctx(), iamv1.ClusterGrantSubjectType_USER, f.target)
+			require.NoError(t, err)
+			require.NotEqual(t, first.GetId(), again.GetId())
+			require.True(t, proto.Equal(first.GetMetadata(), again.GetMetadata()))
+			require.True(t, proto.Equal(first.GetResponse(), again.GetResponse()))
+			require.Equal(t, 1, f.auditCount(t, f.target))
+
+			last, err := revoke.Execute(f.ctx(), iamv1.ClusterGrantSubjectType_USER, f.target)
+			require.NoError(t, err)
+			require.True(t, last.GetDone())
+			var revoked iamv1.RevokeClusterAdminMetadata
+			require.NoError(t, last.GetMetadata().UnmarshalTo(&revoked))
+			require.Equal(t, granted.GetClusterAdminGrantId(), revoked.GetClusterAdminGrantId())
+			var grantResult iamv1.ClusterAdminGrant
+			require.NoError(t, last.GetResponse().UnmarshalTo(&grantResult))
+			require.Equal(t, revoked.GetClusterAdminGrantId(), grantResult.GetId())
+			require.Equal(t, f.target, grantResult.GetSubjectId())
+			var revokedAt time.Time
+			require.NoError(t, f.r.admin.QueryRow(f.r.ctx, `SELECT granted_until FROM ONLY kaname.cluster_admin_grants WHERE id=$1`,
+				grantResult.GetId()).Scan(&revokedAt))
+			require.False(t, revokedAt.IsZero())
+			require.Equal(t, 2, f.auditCount(t, f.target))
+			f.native(t, f.target, false)
+			if loss != nil {
+				require.Equal(t, 3, loss.lost)
+			}
 		})
 	}
 }

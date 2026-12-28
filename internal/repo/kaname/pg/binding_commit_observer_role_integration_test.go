@@ -26,12 +26,12 @@ func testBindingObserverRoleOrder(t *testing.T, ctx context.Context, dsn, schema
 	t.Helper()
 	cfg, err := pgxpool.ParseConfig(dsn)
 	require.NoError(t, err)
-	require.Equal(t, "kaname_aa11_registration", cfg.ConnConfig.Database)
+	require.Equal(t, "kacho_aa11_registration_template", cfg.ConnConfig.Database)
 	cfg.ConnConfig.Database = "postgres"
 	bootstrap, err := pgx.ConnectConfig(ctx, cfg.ConnConfig.Copy())
 	require.NoError(t, err)
 	defer bootstrap.Close(ctx)
-	_, err = bootstrap.Exec(ctx, "CREATE DATABASE kaname_aa11_role TEMPLATE kaname_aa11_registration")
+	_, err = bootstrap.Exec(ctx, "CREATE DATABASE kaname_aa11_role TEMPLATE kacho_aa11_registration_template")
 	require.NoError(t, err)
 	cfg.ConnConfig.Database = "kaname_aa11_role"
 	admin, err := pgxpool.NewWithConfig(ctx, cfg)
@@ -84,6 +84,7 @@ func testBindingObserverRoleOrder(t *testing.T, ctx context.Context, dsn, schema
 		})
 		require.NoError(t, err)
 		done := awaitOperation(t, ctx, ops, op.GetId())
+		requireResourceOperationEffect(t, r, done.ID, !attached)
 		var md iamv1.CreateRoleMetadata
 		require.NoError(t, op.GetMetadata().UnmarshalTo(&md))
 		require.NotEmpty(t, md.RoleId)

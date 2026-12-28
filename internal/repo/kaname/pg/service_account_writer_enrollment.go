@@ -9,6 +9,7 @@ import (
 	"fmt"
 
 	kaname "github.com/PRO-Robotech/kaname/internal/repo/kaname"
+	"github.com/PRO-Robotech/kaname/internal/repo/kaname/pg/initializationtx"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
@@ -39,7 +40,7 @@ func (r *Repository) EnrollServiceAccountWriters(ctx context.Context, executor *
 		if err != nil {
 			return fmt.Errorf("service account writer enrollment preflight: %w", err)
 		}
-		err = pgx.BeginTxFunc(ctx, owner, pgx.TxOptions{IsoLevel: pgx.ReadCommitted}, func(tx pgx.Tx) error {
+		err = initializationtx.BeginTxFunc(ctx, owner, pgx.TxOptions{IsoLevel: pgx.ReadCommitted}, func(tx pgx.Tx) error {
 			return target.installServiceAccountWriters(ctx, tx, pair, bootstrapPEMSHA256)
 		})
 		if err != nil {
