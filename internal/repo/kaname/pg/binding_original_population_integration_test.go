@@ -322,7 +322,7 @@ FROM invited`, account, inviter, i*perAccount, (i+1)*perAccount-1)
 		// Neither of these requests is attached to a pass at submission.
 		type projectTickets map[string]json.RawMessage
 		withoutPass := func(generation int64) json.RawMessage {
-			return json.RawMessage(fmt.Sprintf(`{"generation":"%d","pass_id":null}`, generation))
+			return json.RawMessage(fmt.Sprintf(`{"ordinal":1,"generation":"%d","pass_id":null}`, generation))
 		}
 		var tickets projectTickets
 		require.NoError(t, req.admin.QueryRow(req.ctx, string(request),
@@ -341,13 +341,19 @@ FROM invited`, account, inviter, i*perAccount, (i+1)*perAccount-1)
 			require.NoError(t, req.runtime.QueryRow(req.ctx, string(ack), requested).Scan(&report))
 			return string(report)
 		}
-		require.JSONEq(t, `"pending"`, read(tickets))
+		pending := func(generation int64) string {
+			return fmt.Sprintf(`[{"ordinal":1,"generation":"%d","worker":null,"verifier":null,"source":"unresolved","status":"pending"}]`, generation)
+		}
+		converged := func(generation int64, source string) string {
+			return fmt.Sprintf(`[{"ordinal":1,"generation":"%d","worker":"api-fixture","verifier":"v4","source":%q,"status":"converged"}]`, generation, source)
+		}
+		require.JSONEq(t, pending(claim.Generation), read(tickets))
 		claim.Observation = &seed.BindingObservation{}
 		require.NoError(t, bindingStageEngine(t, req, nil).SweepBinding(seed.WithBindingClaim(req.ctx, claim), binding))
-		require.JSONEq(t, `"pending"`, read(tickets))
+		require.JSONEq(t, pending(claim.Generation), read(tickets))
 		verificationFinishClaim(t, req, queue, claim)
-		require.JSONEq(t, `[{"worker":"api-fixture","verifier":"v4","sweep":true}]`, read(tickets))
-		require.JSONEq(t, `"pending"`, read(projectTickets{string(binding): withoutPass(claim.Generation + 1)}))
+		require.JSONEq(t, converged(claim.Generation, "selector"), read(tickets))
+		require.JSONEq(t, pending(claim.Generation+1), read(projectTickets{string(binding): withoutPass(claim.Generation + 1)}))
 
 		// A subsequent full pass absorbs an independent request. The
 		// completion is real, but it must not prove an ordinary sweep.
@@ -372,7 +378,7 @@ FROM invited`, account, inviter, i*perAccount, (i+1)*perAccount-1)
 		full.Observation = &seed.BindingObservation{}
 		require.NoError(t, bindingStageEngine(t, req, nil).ConvergeBinding(seed.WithBindingClaim(req.ctx, full), binding))
 		verificationFinishClaim(t, req, queue, full)
-		require.JSONEq(t, `[{"worker":"api-fixture","verifier":"v4","sweep":false}]`, read(tickets))
+		require.JSONEq(t, converged(claim.Generation+1, "p8"), read(tickets))
 	})
 }
 

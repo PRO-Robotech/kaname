@@ -98,6 +98,7 @@ class BindingPerformanceAcceptanceTest(unittest.TestCase):
         self.work = Path(temporary.name)
         self.output = self.work / "binding-performance-acceptance.json"
         self.origin_path = self.work / "original"
+        self.original_psi = self.origin_path / "binding-cpu" / "original"
         self.paths = [self.work / name for name in ARMS]
         self.plan_path = self.work / "cpu-plan.json"
 
@@ -106,14 +107,36 @@ class BindingPerformanceAcceptanceTest(unittest.TestCase):
         destination.mkdir(parents=True, exist_ok=True)
         for name, record in run.items():
             write_json(destination / name, record)
+        if root == self.origin_path:
+            self.save_pressure(self.original_psi, run, 5, 90)
+
+    def save_pressure(self, root, run, counter, increment):
+        root.mkdir(parents=True, exist_ok=True)
+        before, after = fixture.readings(counter), fixture.readings(counter + increment)
+        (root / "psi-before").write_text(before, encoding="utf-8")
+        (root / "psi-after").write_text(after, encoding="utf-8")
+        start = run["binding-trials-1.json"]["warmup"]["enqueued_us"] - 10
+        end = run["binding-trials-5.json"]["trials"][-1]["background_end"]["at_us"] + 10
+        observation = {
+            "schema_version": 2, "head_sha": self.sha, "series_sha256": series_digest(run),
+            "scope": "kind_node_cgroup_cpu_pressure", "before_sha256": digest(before), "after_sha256": digest(after),
+            "nodes": [{"container_id": f"{index:064x}", "cgroup_inode": 1000 + index,
+                       "before_start_unix_us": start + index - 1, "before_unix_us": start + index,
+                       "after_unix_us": end + index, "after_end_unix_us": end + index + 1}
+                      for index in (1, 2, 3)],
+        }
+        write_json(root / "psi-observation.json", observation)
 
     def save_experiment(self, *, origin=None, arms=None, phases=PHASES, pressure=(100, 50, 120)):
         origin = self.origin if origin is None else origin
         arms = self.arms if arms is None else arms
         self.save_series(self.origin_path, origin, private=False)
+        series = validator["read_series"](self.origin_path, self.sha)
+        reading = validator["read_pressure"](self.original_psi, self.sha, series)
         plan = {
-            "schema_version": 1, "head_sha": self.sha, "original_series_sha256": series_digest(origin),
-            "recorded_at_unix_us": origin["binding-trials-5.json"]["trials"][-1]["background_end"]["at_us"] + 1,
+            "original_cpu_pressure": validator["original_pressure"](series, reading, [row[0] for row in phases]),
+            "schema_version": 2, "head_sha": self.sha, "original_series_sha256": series_digest(origin),
+            "recorded_at_unix_us": origin["binding-trials-5.json"]["trials"][-1]["background_end"]["at_us"] + 15,
             "factor": "effective_cpus", "resource_metric": "node_cpu_wait_us_sum",
             "boundaries": {boundary: {"scope": scope, "metric": metric, "direction": "decrease"}
                            for boundary, scope, metric in phases},
@@ -122,19 +145,7 @@ class BindingPerformanceAcceptanceTest(unittest.TestCase):
         counter = 100
         for root, run, increment in zip(self.paths, arms, pressure, strict=True):
             self.save_series(root, run, private=True)
-            before, after = fixture.readings(counter), fixture.readings(counter + increment)
-            (root / "psi-before").write_text(before, encoding="utf-8")
-            (root / "psi-after").write_text(after, encoding="utf-8")
-            start = run["binding-trials-1.json"]["warmup"]["enqueued_us"] - 10
-            end = run["binding-trials-5.json"]["trials"][-1]["background_end"]["at_us"] + 10
-            observation = {
-                "schema_version": 1, "head_sha": self.sha, "series_sha256": series_digest(run),
-                "scope": "kind_node_cgroup_cpu_pressure", "before_sha256": digest(before), "after_sha256": digest(after),
-                "nodes": [{"container_id": f"{index:064x}", "cgroup_inode": 1000 + index,
-                           "before_unix_us": start + index, "after_unix_us": end + index}
-                          for index in (1, 2, 3)],
-            }
-            write_json(root / "psi-observation.json", observation)
+            self.save_pressure(root, run, counter, increment)
             counter += increment + 1
 
     def run_cli(self, *, cpu=False, github_sha=None):
@@ -198,6 +209,11 @@ class BindingPerformanceAcceptanceTest(unittest.TestCase):
                         self.origin["binding-invitations.json"]["1"]):
             self.assertNotIn(private, rendered)
 
+    def test_interrupted_verification_cannot_publish_a_successful_series(self):
+        self.save_experiment()
+        write_json(self.original_psi.parent / "interrupted.json", {"arm": "restored", "phase": "verify"})
+        self.outcome(1, cpu=True, reason="interrupted_cpu_control")
+
     def test_diagnostic_cpu_contribution_does_not_prove_either_selected_phase(self):
         wide = private_evidence(fixture.series(2, 8, 400000, queue_changes={5: 20000}))
         self.save_experiment(arms=[self.arms[0], wide, self.arms[2]])
@@ -247,6 +263,7 @@ class BindingPerformanceAcceptanceTest(unittest.TestCase):
 
         def widen_observation(data):
             for node in data["nodes"]:
+                node["before_start_unix_us"] -= 5_000_000
                 node["before_unix_us"] -= 5_000_000
 
         self.update_json(self.paths[0] / "psi-observation.json", widen_observation)
@@ -266,6 +283,9 @@ class BindingPerformanceAcceptanceTest(unittest.TestCase):
             ("queue outside selected boundary", lambda plan: plan["boundaries"][CLAIM].update(
                 scope="finishing_path_ns", metric="queue_to_first_claim")),
             ("different original series", lambda plan: plan.update(original_series_sha256="0" * 64)),
+            ("missing PSI", lambda plan: plan.pop("original_cpu_pressure")),
+            ("wrong PSI", lambda plan: plan["original_cpu_pressure"].update(node_cpu_wait_us_sum=1)),
+            ("wrong trial", lambda plan: plan["original_cpu_pressure"]["median_trials"][CLAIM].update(five_trial=1)),
             ("after control began", lambda plan: plan.update(
                 recorded_at_unix_us=self.arms[0]["binding-trials-1.json"]["warmup"]["enqueued_us"])),
         ):
@@ -276,7 +296,7 @@ class BindingPerformanceAcceptanceTest(unittest.TestCase):
 
     def test_prepare_plan_records_only_the_original_phase_and_declared_direction(self):
         self.save_series(self.origin_path, self.origin, private=False)
-        registered = self.origin["binding-trials-5.json"]["trials"][-1]["background_end"]["at_us"] + 1
+        registered = self.origin["binding-trials-5.json"]["trials"][-1]["background_end"]["at_us"] + 15
         args = [str(self.origin_path), str(self.plan_path), "--plan-cpu"]
         for selection in PHASES:
             args.extend(("--phase", *selection))
@@ -291,7 +311,7 @@ class BindingPerformanceAcceptanceTest(unittest.TestCase):
 
     def run_observed_plan(self, expected, *, github_sha=None, recorded_at_us=None):
         if recorded_at_us is None:
-            recorded_at_us = self.origin["binding-trials-5.json"]["trials"][-1]["background_end"]["at_us"] + 1
+            recorded_at_us = self.origin["binding-trials-5.json"]["trials"][-1]["background_end"]["at_us"] + 15
         args = [str(self.origin_path), str(self.plan_path), "--plan-observed-cpu"]
         stderr = StringIO()
         with (patch.dict(os.environ, {"GITHUB_SHA": github_sha or self.sha}),
@@ -351,13 +371,37 @@ class BindingPerformanceAcceptanceTest(unittest.TestCase):
         original_end = self.origin["binding-trials-5.json"]["trials"][-1]["background_end"]["at_us"]
         plan = self.run_observed_plan(0)
         self.assertEqual(plan["head_sha"], self.sha)
-        self.assertEqual(plan["recorded_at_unix_us"], original_end + 1)
+        self.assertEqual(plan["recorded_at_unix_us"], original_end + 15)
+        source = plan["original_cpu_pressure"]
+        self.assertEqual(source["node_cpu_wait_us_sum"], 270)
+        self.assertEqual(source["scope"], "original_series")
+        self.assertEqual(source["median_trials"][CLAIM]["five_trial"], 2)
+        self.assertEqual(source["median_trials"][ENQUEUE]["five_trial"], 3)
         self.assertEqual(plan["original_series_sha256"], series_digest(self.origin))
         self.assertEqual(plan["factor"], "effective_cpus")
         self.assertEqual(plan["resource_metric"], "node_cpu_wait_us_sum")
         self.save_experiment()
         write_json(self.plan_path, plan)
         self.outcome(0, cpu=True)
+
+    def test_cpu_plan_needs_observed_pressure_in_the_original_series(self):
+        self.save_series(self.origin_path, self.origin, private=False)
+        (self.original_psi / "psi-before").unlink()
+        self.run_observed_plan(3)
+        self.save_pressure(self.original_psi, self.origin, 5, 0)
+        self.run_observed_plan(3)
+        self.save_experiment()
+        self.save_pressure(self.original_psi, self.origin, 4, 90)
+        self.outcome(1, cpu=True, reason="invalid_cpu_control")
+
+    def test_expanded_must_improve_on_the_original_as_well_as_both_references(self):
+        origin = private_evidence(fixture.series(0, 4, 350000, extra_hold=5500, queue_changes={5: 20000}))
+        self.save_experiment(origin=origin)
+        result, _ = self.outcome(3, cpu=True, reason="saturation_unconfirmed")
+        for row in result["boundaries"].values():
+            self.assertTrue(row["checks"]["five_phase_decreased"])
+            self.assertFalse(row["checks"]["ratio_improved"])
+            self.assertFalse(row["checks"]["five_faster"])
 
     def test_observed_plan_selects_only_plateaus_and_includes_equal_rates(self):
         original = private_evidence(fixture.series(0, 4, 280000, queue_changes={5: 50000}))
@@ -370,6 +414,24 @@ class BindingPerformanceAcceptanceTest(unittest.TestCase):
         self.plan_path.unlink()
         plan = self.run_observed_plan(0)
         self.assertEqual(set(plan["boundaries"]), {CLAIM, ENQUEUE})
+        # Equal medians can conceal a longer writer phase offset elsewhere.
+        # The single series must remain open until both controls corroborate it.
+        self.outcome(3, reason="missing_cpu_control")
+        # Merely beating the two A arms is insufficient for a tie in the
+        # original. The wider run must also beat three replicas there.
+        self.save_experiment(origin=original)
+        write_json(self.plan_path, plan)
+        self.outcome(3, cpu=True, reason="saturation_unconfirmed")
+        wide = private_evidence(fixture.series(2, 8, 220000))
+        self.save_experiment(origin=original, arms=(self.arms[0], wide, self.arms[2]))
+        write_json(self.plan_path, plan)
+        result, _ = self.outcome(0, cpu=True)
+        for row in result["boundaries"].values():
+            self.assertEqual(row["original"]["five_vs_three"], 1)
+            self.assertEqual(row["original"]["five_minus_three_ns"], 5500)
+            self.assertEqual(row["status"], "confirmed")
+        (self.paths[2] / "psi-before").unlink()
+        self.outcome(1, cpu=True, reason="invalid_cpu_control")
 
     def test_observed_plan_leaves_no_partial_plan_at_the_noise_threshold(self):
         for delay, expected in ((0, 3), (1000, 3), (1001, 0)):

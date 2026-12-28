@@ -548,12 +548,12 @@ pg_restore_verify_application() (
   if [[ $method == 'Fresh-cluster logical' ]]; then
     pg_recovery_account_create_restore "$database" "$pod" "$work/pki-invitation-restore" "$run"
     pg_project_readers pg_restore_sql "$database" "$(jq -cn --arg pod "$pod" '{($pod):"v4"}')" \
-      "$(jq -cn --arg run "$run" '["aa-"+$run+"-queue@kaname.example.test"]')"
+      "$(jq -cn --arg run "$run" '["aa-"+$run+"-queue@kaname.example.test"]')" restore_c07
     pg_invitation_restored_account "$pod" "$work/pki-invitation-restore" pg_invitation_restore_admin
     # I06 requires a new sweep after the activation. Neither the startup
     # census nor the generation already acknowledged for C07 can cover it.
     pg_project_readers pg_restore_sql "$database" "$(jq -cn --arg pod "$pod" '{($pod):"v4"}')" \
-      "$(jq -cn --arg run "$run" '["aa-"+$run+"-queue@kaname.example.test"]')"
+      "$(jq -cn --arg run "$run" '["aa-"+$run+"-queue@kaname.example.test"]')" restore_i06
   fi
   kn delete "$resource" --timeout=2m
   pg_response_triple_recovered "$response_before" "$response_modified" pg_restore_sql "$run" "$database"

@@ -4,10 +4,11 @@
 -- $1 maps each binding to its exact requested generation and pass at submission.
 -- A worker may coalesce subsequent requests. A completed P8 alone is never evidence here.
 WITH expected AS (
-    SELECT key AS id,(value->>'generation')::bigint AS generation,(value->>'pass_id')::uuid AS pass_id
+    SELECT key AS id,(value->>'ordinal')::int AS ordinal,
+           (value->>'generation')::bigint AS generation,(value->>'pass_id')::uuid AS pass_id
     FROM jsonb_each($1::jsonb)
 ), proof AS (
-    SELECT e.id,count(c.binding_id) AS receipts,
+    SELECT e.ordinal,e.generation,count(c.binding_id) AS receipts,
            bool_and(c.xmin=o.xmin AND c.outcome='converged' AND o.outcome=c.outcome
                     AND c.completed_at>=c.claimed_at AND NOT o.recovered
                     AND (origin.full_pass IS TRUE OR origin.sweep IS TRUE)
@@ -27,7 +28,8 @@ WITH expected AS (
                     AND a->'project_verifier' IN ('"v2"'::jsonb,'"v3"'::jsonb,'"v4"'::jsonb)
                     AND jsonb_typeof(a->'staged'->'epoch_guard_ns')='number'
                     AND jsonb_typeof(a->'apply_phases'->'commit_ns')='number') AS valid,
-           bool_or(origin.sweep) AS sweep,
+           bool_or(origin.sweep) AS sweep,bool_or(origin.full_pass) AS full_pass,
+           bool_or(p.binding_id IS NOT NULL) AS p8_observed,
            min(c.worker) AS worker,min(a->>'project_verifier') AS verifier
     FROM expected e
     LEFT JOIN ONLY kaname.access_bindings b ON b.id=e.id
@@ -65,10 +67,23 @@ WITH expected AS (
                ) IS TRUE AS sweep
     ) AS origin
     CROSS JOIN LATERAL (SELECT o.attempts->-1 AS a) AS terminal
-    GROUP BY e.id
+    GROUP BY e.id,e.ordinal,e.generation
 )
-SELECT CASE WHEN bool_or(receipts>1 OR (receipts=1 AND valid IS NOT TRUE)) THEN '"invalid"'::jsonb
-            WHEN bool_and(receipts=1) THEN jsonb_agg(jsonb_build_object(
-                'worker',worker,'verifier',verifier,'sweep',sweep) ORDER BY id)
-            ELSE '"pending"'::jsonb END
+-- Keep each submitted generation visible, even when other tickets are still
+-- pending or have failed. The reader checks the worker privately against its
+-- ready-image map and emits only the ordinal, source and fixed result classes.
+SELECT jsonb_agg(jsonb_build_object(
+    'ordinal',ordinal,'generation',generation::text,
+    'source',CASE WHEN receipts<>1 THEN 'unresolved'
+                  WHEN sweep IS TRUE THEN 'selector'
+                  WHEN p8_observed IS TRUE THEN 'p8'
+                  ELSE 'unresolved' END,
+    'status',CASE WHEN receipts=0 THEN 'pending'
+                  WHEN receipts>1 THEN 'duplicate_receipt'
+                  WHEN sweep IS NOT TRUE AND full_pass IS NOT TRUE THEN 'invalid_origin'
+                  WHEN valid IS NOT TRUE THEN 'invalid_receipt'
+                  ELSE 'converged' END,
+    'worker',CASE WHEN receipts=1 THEN worker END,
+    'verifier',CASE WHEN receipts=1 AND verifier IN ('v2','v3','v4') THEN verifier END
+) ORDER BY ordinal)
 FROM proof;

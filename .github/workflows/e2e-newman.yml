@@ -2723,7 +2723,8 @@ jobs:
           for scope in project account; do
             require_subtests TestBindingDeltaCapabilityBudget "$scope" "$scope/exact" "$scope/one_row_short"
           done
-          require_subtests TestBindingAccountCreateJournalContention table-share advisory-slot
+          require_subtests TestBindingAccountCreateJournalContention table-share advisory-slot \
+            advisory-slot/occupied advisory-slot/free
           require_subtests TestBindingInviteConfirmationProducer completed_activation rollback_and_retry \
             busy_optional_history busy_advisory_slot pending_mark_without_activation down_and_up
           require_subtests TestBindingAccountCreateIndexDriftAtEntry journal pointer mirror collation opclass
@@ -2757,6 +2758,39 @@ jobs:
           require_subtests TestBindingProjectPublicationWitnessByWriterContract gen1 full
           require_subtests TestBindingFullPublicationRefusesIntersectingDependencies same_binding shared_group
 
+          # Compare the actual executable, the order and the version observed
+          # in Goose after each transition. The two processes use separate DBs.
+          python3 -B - "$left_log" "$right_log" <<'PY'
+          import re
+          import sys
+          from pathlib import Path
+
+          low, middle, high = 20261227065600, 20261227065630, 20261227065800
+          expected = {
+              "create": [("initial", middle), ("up", high), ("down", middle), ("re-up", high),
+                         ("complete-down", middle), ("publication-down", low),
+                         ("publication-re-up", middle), ("complete-re-up", high)],
+              "publication": [("initial", low), ("up", middle), ("down", low), ("re-up", middle)],
+          }
+          fingerprints = set()
+          for (scope, targets), path in zip(expected.items(), sys.argv[1:], strict=True):
+              seen = []
+              for line in Path(path).read_text().splitlines():
+                  if "C06 scope=" not in line:
+                      continue
+                  row = re.search(r"C06 scope=(\w+) phase=([a-z-]+) goose=(\d{14}) binary_sha256=([0-9a-f]{64})$", line)
+                  if not row or row[1] != scope:
+                      raise SystemExit("C06 invalid migration evidence")
+                  seen.append((row[2], int(row[3])))
+                  fingerprints.add(row[4])
+              if seen != targets:
+                  raise SystemExit(f"C06 incorrect Goose history for {scope}")
+          if len(fingerprints) != 1:
+              raise SystemExit("C06 test executable changed")
+          PY
+
+      # В ручном прогоне Kind задание changes пропущено. Вычисляем тот же ключ
+      # локально, чтобы обе половины могли использовать проверенное зеркало.
       - name: вычислить ключ проверяемого APT-кэша
         id: runner-apt-cache-key
         if: inputs.operator_only
@@ -2944,6 +2978,7 @@ jobs:
       # значение в хранилище, а не вход: вход переписал бы формат A (Р5). Люди
       # свежие на каждый посев, поэтому посев стоит перед прогоном набора.
       - name: условие создано — значения форматов A и B положены посевом
+        id: seed_stored_value
         # keys also checks two real five-minute P8 periods before seeding mail.
         timeout-minutes: ${{ matrix.half == 'keys' && 28 || 15 }}
         run: |
@@ -2987,13 +3022,14 @@ jobs:
           set -euo pipefail
           control="$KANAME_KIND_WORKDIR/binding-cpu"
           evidence=()
+          diag=0
           if [[ -e "$control/plan.json" ]]; then
             arms=("$control/before" "$control/expanded" "$control/restored")
-            diag=0
             python3 -B .github/scripts/binding-cpu-control.py "${arms[@]}" \
               "$RUNNER_TEMP/binding-cpu-control.json" || diag=$?
             case "$diag" in
               0|3) test -s "$RUNNER_TEMP/binding-cpu-control.json" ;;
+              1) echo 'AC-15 control evidence rejected' ;;
               *) exit "$diag" ;;
             esac
             evidence=(--cpu-control "$control/plan.json" "${arms[@]}")
@@ -3004,19 +3040,40 @@ jobs:
           python3 -B .github/scripts/binding-performance-acceptance.py \
             "$KANAME_KIND_WORKDIR" "$RUNNER_TEMP/binding-performance-acceptance.json" "${evidence[@]}" || rc=$?
           test -s "$RUNNER_TEMP/binding-performance-acceptance.json"
+          # Preserve the independent AC-16 window after a recoverable
+          # measurement failure. The final step requires both verdicts.
+          if [[ $diag = 1 || -e "$control/interrupted.json" ]]; then rc=1; fi
           case "$rc" in
-            0|3) echo "code=$rc" >> "$GITHUB_OUTPUT" ;;
+            0|1|3) echo "code=$rc" >> "$GITHUB_OUTPUT" ;;
             *) exit "$rc" ;;
           esac
 
       - name: Сохранить результат проверки AC-15
-        if: matrix.half == 'keys'
+        if: matrix.half == 'keys' && !cancelled() && steps.binding_acceptance.outcome == 'success'
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a  # v7
         with:
           name: kaname-binding-performance-acceptance-${{ github.sha }}
           path: |
             ${{ runner.temp }}/binding-performance-acceptance.json
             ${{ runner.temp }}/binding-cpu-control.json
+          if-no-files-found: error
+
+      - name: Проверить сохранившиеся измерения при незавершённой серии
+        id: binding_partial
+        if: >-
+          matrix.half == 'keys' && !cancelled() &&
+          (steps.seed_stored_value.outcome == 'failure' ||
+           (steps.seed_stored_value.outcome == 'success' && steps.binding_acceptance.outputs.code != '0'))
+        run: |
+          python3 -B .github/scripts/binding-partial-report.py \
+            "$KANAME_KIND_WORKDIR" "$RUNNER_TEMP/binding-partial-report.json"
+
+      - name: Сохранить подтверждённые результаты завершённых повторов
+        if: matrix.half == 'keys' && !cancelled() && steps.binding_partial.outcome == 'success'
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a  # v7
+        with:
+          name: kaname-binding-partial-${{ github.sha }}
+          path: ${{ runner.temp }}/binding-partial-report.json
           if-no-files-found: error
 
       # ЧИСЛОВОЙ ВЕРДИКТ даёт прогонщик набора: исполненные и неотвеченные
@@ -3112,9 +3169,21 @@ jobs:
           python3 -B operator/test/kind/binding-baseline.py --entry
 
       - name: история обоих фоновых проходов за весь прогон (own keys)
+        id: binding_history
         if: matrix.half == 'keys'
         timeout-minutes: 2
-        run: .github/scripts/stand-operator.sh verify-binding-history
+        env:
+          ACCEPTANCE_CODE: ${{ steps.binding_acceptance.outputs.code }}
+        run: |
+          rc=0
+          .github/scripts/stand-operator.sh verify-binding-history || rc=$?
+          echo "code=$rc" >> "$GITHUB_OUTPUT"
+          if ((rc != 0)); then
+            # A failed control may not have all four complete histories.
+            # Keep the error for the final verdict after the independent window.
+            test "$ACCEPTANCE_CODE" = 1 && test -f "$KANAME_KIND_WORKDIR/binding-cpu/interrupted.json" || exit "$rc"
+            echo "AC-15 history incomplete after control interruption"
+          fi
 
       # Артефакт публичного репозитория — только после чистки: окружение
       # прогона несёт пароль человека и печенья сессии.
@@ -3281,7 +3350,9 @@ jobs:
         if: matrix.half == 'keys'
         env:
           ACCEPTANCE_CODE: ${{ steps.binding_acceptance.outputs.code }}
+          HISTORY_CODE: ${{ steps.binding_history.outputs.code }}
         run: |
+          test "$HISTORY_CODE" = 0
           test "$ACCEPTANCE_CODE" = 0
           jq -e --arg sha "$GITHUB_SHA" '
             .report_type=="binding_performance_acceptance" and .schema_version==1 and .criterion=="AC-15"

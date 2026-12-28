@@ -5,7 +5,10 @@ package pg_test
 
 import (
 	"context"
+	"crypto/sha256"
 	"fmt"
+	"io"
+	"os"
 	"strings"
 	"testing"
 	"time"
@@ -253,6 +256,30 @@ func (c historicalPublicationConsumer) finish(t *testing.T, r protocolRig, publi
 		c.claim.ID, c.claim.Generation, verifier, c.sweep.censuses, len(c.sweep.conflicts), c.sweep.applies)
 }
 
+// Bind the transition to the executable which actually ran the checks.
+// Both C06 paths report the observed Goose version, including on Down,
+// where Source.Version identifies the migration that was removed.
+func bindingC06History(t *testing.T, provider *goose.Provider, scope string) func(*testing.T, protocolRig, string, int64) {
+	t.Helper()
+	name, err := os.Executable()
+	require.NoError(t, err)
+	executable, err := os.Open(name)
+	require.NoError(t, err)
+	digest := sha256.New()
+	size, readErr := io.Copy(digest, executable)
+	require.NoError(t, executable.Close())
+	require.NoError(t, readErr)
+	require.Positive(t, size)
+	hash := digest.Sum(nil)
+	return func(t *testing.T, r protocolRig, phase string, target int64) {
+		t.Helper()
+		version, err := provider.GetDBVersion(r.ctx)
+		require.NoError(t, err)
+		require.Equal(t, target, version)
+		t.Logf("C06 scope=%s phase=%s goose=%d binary_sha256=%x", scope, phase, version, hash)
+	}
+}
+
 func TestBindingPublicationFullMigrationRoundTrip(t *testing.T) {
 	if testing.Short() {
 		t.Skip("requires PostgreSQL 16")
@@ -280,6 +307,8 @@ func TestBindingPublicationFullMigrationRoundTrip(t *testing.T) {
 	}
 	provider := historicalMigrationProvider(t, r, ancestor)
 	r = bindingFunctionalRequestRig(t, r, base)
+	observe := bindingC06History(t, provider, "publication")
+	observe(t, r, "initial", previous)
 	installHistoricalPublicationAttestation(t, r)
 	require.NoError(t, lifecycleOwner(r).ActivateAuthorityBundle(r.ctx, r.bundle))
 	checkHistoricalPublicationCommit(t, r, earlier, target, 1, true)
@@ -299,6 +328,7 @@ func TestBindingPublicationFullMigrationRoundTrip(t *testing.T) {
 	applied, err := provider.UpByOne(r.ctx)
 	require.NoError(t, err)
 	require.Equal(t, stage.version, applied.Source.Version)
+	observe(t, r, "up", stage.version)
 	require.Equal(t, oid, checkBindingPublicationProducer(t, r, bindingPublicationBothBody))
 	bothProducer := readBindingPublicationProducer(t, r)
 	require.Equal(t, gen1Producer.attributes, bothProducer.attributes)
@@ -357,6 +387,7 @@ func TestBindingPublicationFullMigrationRoundTrip(t *testing.T) {
 		require.NoError(t, err)
 		require.Equal(t, stage.version, rolledBack.Source.Version)
 		userUnblockUpgradeLedger(t, r, provider, previous)
+		observe(t, r, "down", previous)
 		require.Equal(t, image, bindingVerificationPreserved(t, r, consumer.claim))
 		require.Equal(t, gen1Producer, readBindingPublicationProducer(t, r))
 		require.Equal(t, oid, checkBindingPublicationProducer(t, r, bindingPublicationGen1Body))
@@ -384,6 +415,7 @@ func TestBindingPublicationFullMigrationRoundTrip(t *testing.T) {
 		require.NoError(t, err)
 		require.Equal(t, stage.version, applied.Source.Version)
 		userUnblockUpgradeLedger(t, r, provider, stage.version)
+		observe(t, r, "re-up", stage.version)
 		require.Equal(t, image, bindingVerificationPreserved(t, r, consumer.claim))
 		require.Equal(t, bothProducer, readBindingPublicationProducer(t, r))
 		require.Equal(t, oid, checkBindingPublicationProducer(t, r, bindingPublicationBothBody))

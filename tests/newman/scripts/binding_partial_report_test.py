@@ -1,0 +1,248 @@
+# Copyright (c) PRO-Robotech
+# SPDX-License-Identifier: AGPL-3.0-or-later
+
+"""Exercise the interrupted keys report with synthetic throughput receipts."""
+
+from copy import deepcopy
+from hashlib import sha256
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+from tempfile import TemporaryDirectory
+import unittest
+
+from binding_cpu_control_test import ROOT, readings, series
+from binding_performance_acceptance_test import next_p8, private_evidence, series_digest
+
+
+SCRIPT = ROOT / ".github/scripts/binding-partial-report.py"
+PRIVATE = "synthetic-private-token@example.invalid"
+
+
+def write_json(path, value):
+    path.write_text(json.dumps(value), encoding="utf-8")
+
+
+def save_series(root, run):
+    root.mkdir(parents=True, exist_ok=True)
+    for name, value in run.items():
+        write_json(root / name, value)
+
+
+def save_pressure(root, run):
+    before, after = readings(100), readings(140)
+    start = run["binding-trials-1.json"]["warmup"]["enqueued_us"] - 10
+    end = run["binding-trials-5.json"]["trials"][-1]["background_end"]["at_us"] + 10
+    root.mkdir(parents=True, exist_ok=True)
+    (root / "psi-before").write_text(before, encoding="utf-8")
+    (root / "psi-after").write_text(after, encoding="utf-8")
+    write_json(root / "psi-observation.json", {
+        "schema_version": 2, "head_sha": run["binding-population.json"]["revision"],
+        "series_sha256": series_digest(run), "scope": "kind_node_cgroup_cpu_pressure",
+        "before_sha256": sha256(before.encode()).hexdigest(), "after_sha256": sha256(after.encode()).hexdigest(),
+        "nodes": [{"container_id": f"{index:064x}", "cgroup_inode": 1000 + index,
+                   "before_start_unix_us": start - 1, "before_unix_us": start,
+                   "after_unix_us": end, "after_end_unix_us": end + 1} for index in (1, 2, 3)],
+    })
+
+
+def process(work, output, sha):
+    env = dict(os.environ)
+    if sha is None:
+        env.pop("GITHUB_SHA", None)
+    else:
+        env["GITHUB_SHA"] = sha
+    return subprocess.run([sys.executable, "-B", SCRIPT, work, output], cwd=ROOT, env=env,
+                          check=False, capture_output=True, text=True, timeout=30)
+
+
+def publish(work, output, run):
+    sha = run["binding-population.json"]["revision"]
+    result = process(work, output, sha)
+    assert (result.returncode, result.stdout, result.stderr) == (0, "", "")
+    rendered = output.read_text(encoding="utf-8")
+    report = json.loads(rendered)
+    assert (report["status"], report["acceptance_complete"], report["head_sha"]) == ("diagnostic", False, sha)
+    assert (report["report_type"], report["schema_version"], report["criterion"]) == (
+        "binding_partial_report", 1, "AC-15",
+    )
+    return report, rendered
+
+
+class BindingPartialReportTest(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.observations = tuple(private_evidence(series(index, width, 500000))
+                                 for index, width in enumerate((4, 4, 8, 4)))
+        next_p8(cls.observations[-1])
+
+    def setUp(self):
+        temporary = TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.temp = Path(temporary.name)
+
+    def test_interruption_retains_original_sealed_arms_and_received_repeats(self):
+        original, before, expanded, _ = deepcopy(self.observations)
+        work = self.temp / "work"
+        cpu = work / "binding-cpu"
+        save_series(work, original)
+        save_pressure(cpu / "original", original)
+        save_series(cpu / "before" / "private", before)
+        save_pressure(cpu / "before", before)
+        raw = expanded["binding-trials-3.json"]
+        raw["trials"] = raw["trials"][:2]
+        second = raw["trials"][1]
+        for key in tuple(second):
+            if key not in ("jobs", "enqueued_us", "background_start", "outside_work_start", "initial_revision",
+                           "initial_invitations", "initial_population", "initial_fixture"):
+                del second[key]
+        for name in ("binding-rate-3.json", "binding-rate-5.json", "binding-trials-5.json"):
+            del expanded[name]
+        save_series(cpu / "expanded" / "private", expanded)
+        marker = {"arm": "expanded", "phase": "measure"}
+        write_json(cpu / "interrupted.json", marker)
+        (work / "kubeconfig").write_text(PRIVATE, encoding="utf-8")
+
+        report, rendered = publish(work, self.temp / "diagnostic.json", original)
+
+        assert report["reason"] == "control_interrupted"
+        assert report["interruption"] == marker
+        runs = report["series"]
+        assert {arm: row["series_evidence"] for arm, row in runs.items()} == {
+            "original": "verified", "before": "verified", "expanded": "missing", "restored": "missing",
+        }
+        for arm in ("original", "before"):
+            assert runs[arm]["pressure_evidence"] == "verified"
+            assert runs[arm]["pressure_observations"]["node_cpu_wait_us_sum"] == 120
+            assert all(row["state"] == "verified" for stage in runs[arm]["topologies"].values()
+                       for row in [stage["warmup"], *stage["repeats"]])
+        one, three, five = (runs["expanded"]["topologies"][n] for n in ("1", "3", "5"))
+        assert len(one["repeats"]) == 3 and all(row["state"] == "verified" for row in one["repeats"])
+        assert three["warmup"]["state"] == "verified"
+        assert [row["state"] for row in three["repeats"]] == ["verified", "incomplete", "missing"]
+        assert three["repeats"][1:] == [{"state": "incomplete"}, {"state": "missing"}]
+        assert five["warmup"] == {"state": "missing"}
+        measured = three["repeats"][0]["observations"]
+        assert (measured["confirmed"], measured["concurrent"], measured["effective_cpus"]) == (12, 3, 8)
+        assert measured["enqueue_to_last_ack_us"] > measured["first_claim_to_last_ack_us"]
+        for forbidden in (original["binding-population.json"]["installation"], raw["ids"][0], raw["pods"][0],
+                          original["binding-population.json"]["invitations"], "private-label", PRIVATE,
+                          '"container_id"', '"enqueued_us"', '"ack_us"', '"resources"', '"fixture"', '"series_sha256"'):
+            assert forbidden not in rendered
+
+    def test_falls_back_to_other_repeats_and_verified_ack_intervals(self):
+        original, before, *_ = deepcopy(self.observations)
+        work = self.temp / "work"
+        private = work / "binding-cpu" / "before" / "private"
+        save_series(work, original)
+        damaged = before["binding-trials-3.json"]["trials"]
+        damaged[0]["resources"]["cpu"] = {"diagnostics": PRIVATE}
+        damaged[1]["receipts"][0]["match"] = False
+        del damaged[2]["resources"]
+        save_series(private, before)
+        (private / "binding-trials-5.json").write_text("{", encoding="utf-8")
+
+        report, rendered = publish(work, self.temp / "diagnostic.json", original)
+
+        assert report["reason"] == "invalid_control_evidence"
+        assert report["interruption_evidence"] == "missing"
+        assert "interruption" not in report
+        control = report["series"]["before"]
+        stages = control["topologies"]
+        assert control["series_evidence"] == "invalid"
+        assert stages["1"]["warmup"]["state"] == "verified"
+        assert stages["3"]["repeats"][1] == {"state": "invalid"}
+        for index, resource_state in ((0, "invalid"), (2, "missing")):
+            row = stages["3"]["repeats"][index]
+            assert (row["state"], row["resource_evidence"]) == ("completion_verified", resource_state)
+            assert row["observations"]["confirmed"] == 12
+            assert "effective_cpus" not in row["observations"]
+        assert stages["5"]["warmup"] == {"state": "invalid"}
+        assert PRIVATE not in rendered
+
+    def test_rejects_unrecognized_marker_fields_and_values(self):
+        work = self.temp / "work"
+        save_series(work, self.observations[0])
+        cpu = work / "binding-cpu"
+        cpu.mkdir()
+        markers = (
+            {"arm": "expanded", "phase": "measure", "response": PRIVATE},
+            {"arm": PRIVATE, "phase": "measure"},
+            {"arm": "expanded", "phase": PRIVATE},
+            {"arm": "original", "phase": "measure"},
+        )
+        for index, marker in enumerate(markers):
+            with self.subTest(marker=marker):
+                write_json(cpu / "interrupted.json", marker)
+                report, rendered = publish(work, self.temp / f"diagnostic-{index}.json", self.observations[0])
+                assert report["reason"] == "incomplete_control_evidence"
+                assert report["interruption_evidence"] == "invalid"
+                assert "interruption" not in report
+                assert PRIVATE not in rendered
+
+    def test_keeps_diagnostic_status_after_all_repeats_before_failed_verification(self):
+        original, *arms = self.observations
+        work = self.temp / "work"
+        cpu = work / "binding-cpu"
+        save_series(work, original)
+        save_pressure(cpu / "original", original)
+        for name, run in zip(("before", "expanded", "restored"), arms, strict=True):
+            save_series(cpu / name / "private", run)
+            save_pressure(cpu / name, run)
+        marker = {"arm": "restored", "phase": "verify"}
+        write_json(cpu / "interrupted.json", marker)
+
+        report, _ = publish(work, self.temp / "diagnostic.json", original)
+
+        assert report["reason"] == "control_interrupted"
+        assert report["interruption"] == marker
+        restored = report["series"]["restored"]
+        assert restored["series_evidence"] == restored["pressure_evidence"] == "verified"
+        assert "five_vs_three" in restored
+        assert all(row["state"] == "verified" for stage in restored["topologies"].values()
+                   for row in [stage["warmup"], *stage["repeats"]])
+
+
+    def test_rejects_linked_inputs_and_keeps_independent_observations(self):
+        original, before, *_ = self.observations
+        work = self.temp / "work"
+        save_series(work, original)
+        cpu = work / "binding-cpu"
+        cpu.mkdir()
+        outside = self.temp / "outside"
+        save_series(outside / "private", before)
+        (cpu / "before").symlink_to(outside)
+        (work / "binding-rate-5.json").unlink()
+        (work / "binding-rate-5.json").symlink_to(outside / "private" / "binding-rate-5.json")
+
+        report, _ = publish(work, self.temp / "diagnostic.json", original)
+
+        assert report["reason"] == "invalid_original_evidence"
+        original, before = (report["series"][arm] for arm in ("original", "before"))
+        assert original["series_evidence"] == before["series_evidence"] == "invalid"
+        assert all(row["state"] == "verified" for row in original["topologies"]["5"]["repeats"])
+        assert all(row == {"state": "invalid"} for row in before["topologies"]["1"]["repeats"])
+
+
+    def test_checkout_and_destination_fail_closed(self):
+        work = self.temp / "work"
+        output = self.temp / "diagnostic.json"
+        save_series(work, self.observations[0])
+        sha = self.observations[0]["binding-population.json"]["revision"]
+        for rejected_sha in (None, PRIVATE, ("0" if sha[0] != "0" else "1") + sha[1:]):
+            rejected = process(work, output, rejected_sha)
+            assert rejected.returncode == 1
+            assert not output.exists()
+            assert PRIVATE not in rejected.stderr
+
+        output.write_text(PRIVATE, encoding="utf-8")
+        link = self.temp / "link.json"
+        link.symlink_to(output)
+        for destination in (work, output, link, self.temp / "missing" / "report.json"):
+            rejected = process(work, destination, sha)
+            assert rejected.returncode == 1
+            assert PRIVATE not in rejected.stderr
+        assert output.read_text(encoding="utf-8") == PRIVATE
+        assert link.is_symlink()

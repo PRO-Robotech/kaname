@@ -49,15 +49,15 @@ class BindingPressureObserverTest(unittest.TestCase):
         private_root = Path(temp.name)
         self.arm = private_root / "arm"
         self.arm.mkdir(mode=0o700)
-        work = private_root / "kind"
-        work.mkdir()
-        config = work / "kubeconfig"
+        self.work = private_root / "kind"
+        self.work.mkdir()
+        config = self.work / "kubeconfig"
         config.touch()
-        self.claim = work / "kubeconfig.cluster"
+        self.claim = self.work / "kubeconfig.cluster"
         self.claim.write_text(CLUSTER + "\n")
         self.env = {"GITHUB_RUN_ID": "123456789", "GITHUB_RUN_ATTEMPT": "2", "GITHUB_SHA": self.sha,
                     "KANAME_KIND_CLUSTER": CLUSTER, "KANAME_KIND_PROFILE": "own", "KANAME_BINDING_LOAD": "true",
-                    "KANAME_KIND_WORKDIR": str(work), "KUBECONFIG": str(config)}
+                    "KANAME_KIND_WORKDIR": str(self.work), "KUBECONFIG": str(config)}
         self.ids = IDS[:]
         self.nodes = NODES.copy()
         self.checkout = self.sha
@@ -106,11 +106,14 @@ class BindingPressureObserverTest(unittest.TestCase):
             self.fail(f"unexpected mocked subprocess: {command[0]}")
         return subprocess.CompletedProcess(command, 0, stdout=out, stderr="")
 
-    def run_edge(self, edge, *, at=None, failure=False):
+    def run_edge(self, edge, *, at=None, command_times=None, failure=False):
         at = (self.start - 500 if edge == "before" else self.end + 500) if at is None else at
+        timestamps_ns = None
+        if command_times is not None:
+            timestamps_ns = [value * 1_000 for interval in command_times for value in interval]
         with patch.dict(os.environ, self.env, clear=True), \
              patch.object(observer.subprocess, "run", side_effect=self.fake_subprocess), \
-             patch.object(observer.time, "time_ns", return_value=at * 1000), \
+             patch.object(observer.time, "time_ns", return_value=at * 1_000, side_effect=timestamps_ns), \
              redirect_stdout(io.StringIO()) as stdout, redirect_stderr(io.StringIO()) as stderr:
             if failure:
                 with self.assertRaises(SystemExit) as error:
@@ -154,6 +157,53 @@ class BindingPressureObserverTest(unittest.TestCase):
             rendered = output.read_text()
             self.assertEqual(stat.S_IMODE(output.stat().st_mode), 0o600)
             self.assertTrue(all(value not in rendered for value in [CLUSTER, STARTED, *IDS]))
+
+    def test_cpu_counter_can_advance_through_the_outer_command_interval(self):
+        offsets = range(0, len(IDS) * 60, 60)
+        before = [(self.start - 550 + offset, self.start - 500 + offset) for offset in offsets]
+        after = [(self.end + 500 + offset, self.end + 550 + offset) for offset in offsets]
+        self.run_edge("before", command_times=before)
+        self.save_series()
+        self.count += after[0][1] - before[0][0] + 1
+        self.run_edge("after", command_times=after, failure=True)
+        self.assert_unpublished()
+
+        self.count -= 1
+        self.run_edge("after", command_times=after)
+        observation = observer.acceptance.read_json(self.arm / "psi-observation.json")
+        self.assertEqual(observation["schema_version"], 2)
+        for row, (before_start, before_end), (after_start, after_end) in zip(
+            observation["nodes"], before, after, strict=True
+        ):
+            self.assertEqual(row["before_start_unix_us"], before_start)
+            self.assertEqual(row["before_unix_us"], before_end)
+            self.assertEqual(row["after_unix_us"], after_start)
+            self.assertEqual(row["after_end_unix_us"], after_end)
+
+    def test_brackets_original_series_saved_in_kind_workspace(self):
+        self.arm = self.work / "binding-cpu" / "original"
+        self.arm.mkdir(mode=0o700, parents=True)
+        baseline = ("binding-population.json", "binding-invitations.json", "binding-original-28.json")
+        for name in baseline:
+            fixtures.write_json(self.work / name, self.series[name])
+        stale = self.work / "binding-trials-1.json"
+        fixtures.write_json(stale, self.series[stale.name])
+        self.run_edge("before", failure=True)
+        self.assertEqual(self.probes, [])
+        stale.unlink()
+
+        self.run_edge("before")
+        for name, record in self.series.items():
+            if name not in baseline:
+                fixtures.write_json(self.work / name, record)
+        self.count += 25
+        self.run_edge("after")
+
+        self.assertEqual({path.name for path in self.arm.iterdir()}, set(observer.OUTPUTS))
+        original = observer.acceptance.read_series(self.work, self.sha)
+        observation = observer.acceptance.read_json(self.arm / "psi-observation.json")
+        self.assertEqual(observation["series_sha256"], original.sha256)
+        self.assertTrue(all((self.work / name).is_file() for name in self.series))
 
     def test_rejects_wrong_ci_installation_before_opening_any_node(self):
         for key, value in (("GITHUB_RUN_ID", "0"), ("GITHUB_RUN_ATTEMPT", "1"), ("GITHUB_SHA", "d" * 40),

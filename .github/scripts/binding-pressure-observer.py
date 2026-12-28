@@ -2,7 +2,7 @@
 # Copyright (c) PRO-Robotech
 # SPDX-License-Identifier: AGPL-3.0-or-later
 
-"""Bracket a private AC-15 control series with PSI from its three Kind nodes."""
+"""Bracket a private AC-15 series with PSI from its three Kind nodes."""
 
 import importlib.util
 import os
@@ -26,6 +26,8 @@ require = acceptance.require
 SCOPE = "kind_node_cgroup_cpu_pressure"
 PENDING = "psi-pending.json"
 OUTPUTS = ("psi-before", "psi-after", "psi-observation.json")
+SERIES_PATTERNS = ("binding-early-*", "binding-cohort.json", "binding-trial-admissions-*.json",
+                   "binding-trials-*.json", "binding-rate-*.json")
 CLUSTER_LABEL = "io.x-k8s.kind.cluster"
 ROLE_LABEL = "io.x-k8s.kind.role"
 ROLES = {"control-plane": "control-plane", "worker": "worker", "worker2": "worker"}
@@ -62,7 +64,8 @@ test "$inode" = "$(stat -c %i "$root")"
 class Sample(NamedTuple):
     container_id: str
     cgroup_inode: int
-    at_us: int
+    started_us: int
+    ended_us: int
     pressure: str
 
 
@@ -136,21 +139,19 @@ def pressure_totals(text):
     return totals
 
 
-def observe_nodes(cluster, edge):
+def observe_nodes(cluster):
     nodes = current_nodes(cluster)
     samples = []
     for container, started_at in nodes:
         start = time.time_ns() // 1_000
-        inode, some, full = run("docker", "exec", container, "sh", "-c", PROBE).splitlines()
+        output = run("docker", "exec", container, "sh", "-c", PROBE)
         end = time.time_ns() // 1_000
+        inode, some, full = output.splitlines()
         require(re.fullmatch(r"[1-9][0-9]{0,19}", inode) and 0 < start <= end, "invalid cgroup sample")
         pressure = f"{some}\n{full}\n"
         pressure_totals(pressure)
-        # Use the inner edges of the two command intervals. Then a series
-        # strictly inside the reported edges is bracketed by both samples.
-        at_us = end if edge == "before" else start
         fingerprint = acceptance.sha256(f"{container}:{started_at}")
-        samples.append(Sample(fingerprint, int(inode), at_us, pressure))
+        samples.append(Sample(fingerprint, int(inode), start, end, pressure))
     require(nodes == current_nodes(cluster) and len({sample.cgroup_inode for sample in samples}) == len(ROLES),
             "Kind nodes changed or share a cgroup")
     return samples
@@ -183,7 +184,8 @@ def read_before(path, sha):
         acceptance.cohort.exact(row, Sample._fields)
         sample = Sample(**row)
         require(CONTAINER_ID.fullmatch(sample.container_id) and acceptance.cohort.natural(sample.cgroup_inode, 1)
-                and acceptance.cohort.natural(sample.at_us, 1), "invalid first PSI source")
+                and acceptance.cohort.natural(sample.started_us, 1)
+                and acceptance.cohort.natural(sample.ended_us, sample.started_us), "invalid first PSI source")
         pressure_totals(sample.pressure)
         samples.append(sample)
     return samples
@@ -193,15 +195,17 @@ def record_after(root, sha, before, after, series):
     nodes = []
     for start, end in zip(before, after, strict=True):
         require(start[:2] == end[:2], "Kind node or cgroup changed")
-        require(start.at_us < series.first["enqueued_us"] < series.last["background_end"]["at_us"] < end.at_us,
+        require(start.ended_us < series.first["enqueued_us"] < series.last["background_end"]["at_us"] < end.started_us,
                 "node CPU pressure does not bracket the series")
-        require(all(0 <= current - previous <= end.at_us - start.at_us
+        # The actual counter reads occur somewhere inside the two commands.
+        require(all(0 <= current - previous <= end.ended_us - start.started_us
                     for previous, current in zip(pressure_totals(start.pressure), pressure_totals(end.pressure),
                                                  strict=True)), "invalid CPU pressure counter advance")
         nodes.append({"container_id": end.container_id, "cgroup_inode": end.cgroup_inode,
-                      "before_unix_us": start.at_us, "after_unix_us": end.at_us})
+                      "before_start_unix_us": start.started_us, "before_unix_us": start.ended_us,
+                      "after_unix_us": end.started_us, "after_end_unix_us": end.ended_us})
     before_text, after_text = ("".join(sample.pressure for sample in edge) for edge in (before, after))
-    observation = {"schema_version": 1, "head_sha": sha, "series_sha256": series.sha256, "scope": SCOPE,
+    observation = {"schema_version": 2, "head_sha": sha, "series_sha256": series.sha256, "scope": SCOPE,
                    "before_sha256": acceptance.sha256(before_text), "after_sha256": acceptance.sha256(after_text),
                    "nodes": nodes}
     written = []
@@ -225,17 +229,26 @@ def observe(edge, root, env):
     require(all(not os.path.lexists(root / name) for name in OUTPUTS), "PSI output already exists")
     private = root / "private"
     cluster, sha = current_installation(env)
+    work = Path(env["KANAME_KIND_WORKDIR"])
+    original = root == work / "binding-cpu" / "original"
     if edge == "before":
-        require(not os.path.lexists(root / PENDING)
-                and (not os.path.lexists(private) or (private.is_dir() and not private.is_symlink()
-                                                      and not any(private.iterdir()))),
-                "series already started")
-        record_before(root, sha, observe_nodes(cluster, edge))
+        require(not os.path.lexists(root / PENDING), "series already started")
+        if original:
+            require(not any(path for pattern in SERIES_PATTERNS for path in work.glob(pattern)),
+                    "original series already started")
+        else:
+            require(not os.path.lexists(private)
+                    or (private.is_dir() and not private.is_symlink() and not any(private.iterdir())),
+                    "series already started")
+        record_before(root, sha, observe_nodes(cluster))
     else:
-        require(private.is_dir() and not private.is_symlink(), "missing private series")
+        if original:
+            require(not (work / "private").is_dir(), "expected original series in Kind workspace")
+        else:
+            require(private.is_dir() and not private.is_symlink(), "missing private series")
         before = read_before(root / PENDING, sha)
-        after = observe_nodes(cluster, edge)
-        series = acceptance.read_series(root, sha)
+        after = observe_nodes(cluster)
+        series = acceptance.read_series(work if original else root, sha)
         record_after(root, sha, before, after, series)
 
 

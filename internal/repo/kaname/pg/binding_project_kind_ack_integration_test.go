@@ -5,6 +5,8 @@ package pg_test
 
 import (
 	"context"
+	"encoding/json"
+	"fmt"
 	"os"
 	"testing"
 	"time"
@@ -76,7 +78,17 @@ func TestBindingProjectKindAckOrigins(t *testing.T) {
 		t.Helper()
 		var got []byte
 		require.NoError(t, db.QueryRow(ctx, string(ackSQL), ticket).Scan(&got))
-		require.JSONEq(t, want, string(got))
+		var submitted map[string]struct {
+			Ordinal    int
+			Generation string
+		}
+		require.NoError(t, json.Unmarshal(ticket, &submitted))
+		require.Len(t, submitted, 1)
+		entry, ok := submitted[string(binding)]
+		require.True(t, ok)
+		require.Equal(t, 1, entry.Ordinal)
+		require.NotEmpty(t, entry.Generation)
+		require.JSONEq(t, fmt.Sprintf(`[{"ordinal":1,"generation":%q,%s}]`, entry.Generation, want), string(got))
 	}
 	claim := func(t *testing.T, pass string) seed.BindingClaim {
 		t.Helper()
@@ -97,10 +109,12 @@ func TestBindingProjectKindAckOrigins(t *testing.T) {
 		require.NoError(t, err)
 		require.Equal(t, seed.BindingConvergeOutcomeConverged, outcome)
 	}
-	const sweep = `[{"worker":"current","verifier":"v4","sweep":true}]`
-	const p8 = `[{"worker":"current","verifier":"v4","sweep":false}]`
-	const pending = `"pending"`
-	const invalid = `"invalid"`
+	const sweep = `"worker":"current","verifier":"v4","source":"selector","status":"converged"`
+	const p8 = `"worker":"current","verifier":"v4","source":"p8","status":"converged"`
+	const pending = `"worker":null,"verifier":null,"source":"unresolved","status":"pending"`
+	const invalidOrigin = `"worker":"current","verifier":"v4","source":"unresolved","status":"invalid_origin"`
+	const invalidP8Origin = `"worker":"current","verifier":"v4","source":"p8","status":"invalid_origin"`
+	const invalidP8Receipt = `"worker":"current","verifier":null,"source":"p8","status":"invalid_receipt"`
 
 	first := submit(t)
 	check(t, admin, first, pending)
@@ -152,10 +166,11 @@ func TestBindingProjectKindAckOrigins(t *testing.T) {
 		name   string
 		mutate string
 		ticket []byte
+		want   string
 	}{
-		{"missing_p8_census", `DELETE FROM kaname.binding_reconcile_census WHERE binding_id=$1`, absorbed},
-		{"missing_preceding_census", `DELETE FROM kaname.binding_reconcile_census WHERE binding_id=$1`, later},
-		{"different_transaction", `UPDATE kaname.binding_reconcile_census SET result=result WHERE binding_id=$1`, absorbed},
+		{"missing_p8_census", `DELETE FROM kaname.binding_reconcile_census WHERE binding_id=$1`, absorbed, invalidOrigin},
+		{"missing_preceding_census", `DELETE FROM kaname.binding_reconcile_census WHERE binding_id=$1`, later, invalidOrigin},
+		{"different_transaction", `UPDATE kaname.binding_reconcile_census SET result=result WHERE binding_id=$1`, absorbed, invalidP8Origin},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			tx, err := admin.Begin(ctx)
@@ -164,7 +179,7 @@ func TestBindingProjectKindAckOrigins(t *testing.T) {
 			changed, err := tx.Exec(ctx, tc.mutate, binding)
 			require.NoError(t, err)
 			require.EqualValues(t, 1, changed.RowsAffected())
-			check(t, tx, tc.ticket, invalid)
+			check(t, tx, tc.ticket, tc.want)
 		})
 	}
 
@@ -212,7 +227,7 @@ func TestBindingProjectKindAckOrigins(t *testing.T) {
 		sameXID, err := pgx.CollectExactlyOneRow(rows, pgx.RowTo[bool])
 		require.NoError(t, err)
 		require.True(t, sameXID, "census and receipt must have the same xmin")
-		check(t, tx, absorbed, invalid)
+		check(t, tx, absorbed, invalidOrigin)
 		require.NoError(t, tx.Rollback(ctx))
 		check(t, admin, absorbed, p8)
 	})
@@ -229,7 +244,7 @@ func TestBindingProjectKindAckOrigins(t *testing.T) {
 		sameXID, err := pgx.CollectExactlyOneRow(rows, pgx.RowTo[bool])
 		require.NoError(t, err)
 		require.True(t, sameXID, "observation and receipt must have the same xmin")
-		check(t, tx, absorbed, invalid)
+		check(t, tx, absorbed, invalidP8Receipt)
 		check(t, tx, later, sweep)
 		require.NoError(t, tx.Rollback(ctx))
 		check(t, admin, absorbed, p8)

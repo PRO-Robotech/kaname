@@ -5,6 +5,7 @@
 """Check orchestration with local fixture files and simulated Docker responses."""
 
 import importlib.util
+import json
 import os
 from pathlib import Path
 import subprocess
@@ -25,7 +26,7 @@ class CpuExperimentTest(unittest.TestCase):
     def setUp(self):
         self.work = Path(self.enterContext(TemporaryDirectory()))
         self.control = self.work / "binding-cpu"
-        self.env = {"KANAME_KIND_WORKDIR": str(self.work)}
+        self.env = {"KANAME_KIND_WORKDIR": str(self.work), "KUBECONFIG": str(self.work / "kubeconfig")}
         for name in experiment.BASELINE:
             (self.work / name).write_text(name)
         self.nodes = tuple((letter * 64, "incarnation") for letter in "abc")
@@ -61,11 +62,12 @@ class CpuExperimentTest(unittest.TestCase):
 
     def observe(self, edge, root, env):
         self.assertEqual(self.env, env)
-        self.assertTrue((self.control / "plan.json").exists())
+        initial = root.name == "original"
+        self.assertEqual((self.control / "plan.json").exists(), not initial)
         self.events.append((edge, root.name))
-        private = root / "private"
+        private = self.work if initial else root / "private"
         if edge == "before":
-            self.assertFalse(private.exists())
+            self.assertFalse((private / "binding-trials-1.json").exists())
             return
         self.assertEqual((private / "binding-early-history/complete").read_text(), str(self.count))
         self.assertEqual((private / "binding-trials-1.json").read_text(), str(self.count))
@@ -89,6 +91,8 @@ class CpuExperimentTest(unittest.TestCase):
         (self.work / "binding-trials-1.json").write_text(str(self.count))
         if self.fail == "interrupt" and self.count == 3:
             raise KeyboardInterrupt
+        if self.fail == "control" and self.count == 3:
+            raise subprocess.CalledProcessError(1, "binding-throughput")
 
     def original(self):
         self.assertEqual((self.work / "binding-trials-1.json").read_text(), "1")
@@ -99,7 +103,7 @@ class CpuExperimentTest(unittest.TestCase):
         experiment.experiment(self.env)
         self.original()
         self.assertEqual(self.events, [
-            ("select", "0,1,2"), ("measure", 1), ("plan", 1),
+            ("select", "0,1,2"), ("before", "original"), ("measure", 1), ("after", "original"), ("plan", 1),
             ("before", "before"), ("measure", 2), ("after", "before"),
             ("select", "0,1,2,3"), ("before", "expanded"), ("measure", 3), ("after", "expanded"),
             ("select", "0,1,2"), ("before", "restored"), ("measure", 4), ("after", "restored"),
@@ -111,7 +115,7 @@ class CpuExperimentTest(unittest.TestCase):
         experiment.experiment(self.env)
         self.original()
         self.assertEqual(self.count, 1)
-        self.assertFalse(list(self.control.iterdir()))
+        self.assertEqual(list(self.control.iterdir()), [self.control / "original"])
 
     def test_interrupted_arm_preserves_original_and_failed_arm(self):
         self.fail = "interrupt"
@@ -120,6 +124,31 @@ class CpuExperimentTest(unittest.TestCase):
         self.original()
         self.assertEqual((self.control / "expanded/private/binding-trials-1.json").read_text(), "3")
         self.assertFalse((self.control / "restored").exists())
+
+    def test_control_failure_requires_recovered_installation_and_remains_open(self):
+        self.fail = "control"
+        with patch.object(experiment, "verify_recovered") as verify:
+            experiment.experiment(self.env)
+        verify.assert_called_once_with(self.env, "cluster", "sha", self.work)
+        self.original()
+        self.assertEqual(json.loads((self.control / "interrupted.json").read_text()),
+                         {"arm": "expanded", "phase": "measure"})
+        self.assertEqual((self.control / "before/private/binding-trials-1.json").read_text(), "2")
+        self.assertEqual((self.control / "expanded/private/binding-trials-1.json").read_text(), "3")
+        self.assertFalse((self.control / "restored").exists())
+
+    def test_resume_checks_installation_on_both_sides_of_product_assertion(self):
+        with (patch.object(experiment.acceptance, "read_series") as series,
+              patch.object(experiment.pressure, "run") as uid,
+              patch.object(experiment.subprocess, "run") as product):
+            series.return_value.workload = [{"installation": "own"}]
+            uid.side_effect = ("other", "own", "other", "own", "own")
+            for _ in range(2):
+                with self.assertRaises(ValueError):
+                    experiment.verify_recovered(self.env, "cluster", "sha", self.work)
+            experiment.verify_recovered(self.env, "cluster", "sha", self.work)
+            self.assertEqual(product.call_count, 2)
+            product.assert_called_with([str(experiment.PRODUCT), "assert"], stdin=subprocess.DEVNULL, check=True)
 
     def test_partial_update_rolls_back(self):
         self.fail = "partial"
@@ -156,7 +185,7 @@ class WorkflowControlTest(unittest.TestCase):
         check, = (step for step in steps if step.get("id") == "binding_acceptance")
         self.assertEqual(check["if"], "matrix.half == 'keys'")
         for mode, diag, outcome in (("plan", 0, 3), ("plan", 3, 3), ("plan", 0, 0),
-                                    ("plan", 1, 1), ("none", 0, 0), ("partial", 0, 1)):
+                                    ("plan", 1, 1), ("plan", 1, 0), ("none", 0, 0), ("partial", 0, 1)):
             with self.subTest(mode=mode, diag=diag, outcome=outcome), TemporaryDirectory() as name:
                 base = Path(name)
                 control = base / "binding-cpu"
@@ -194,12 +223,38 @@ exit "$OUTCOME"
                                              "MODE": mode, "DIAG": str(diag), "OUTCOME": str(outcome),
                                              "GITHUB_OUTPUT": str(output), "PATH": name + os.pathsep + os.environ["PATH"]},
                                         capture_output=True, text=True, check=False)
-                if outcome == 1:
+                if mode == "partial":
                     self.assertNotEqual(result.returncode, 0)
                     self.assertFalse(output.exists())
                 else:
                     self.assertEqual(result.returncode, 0, result.stderr)
-                    self.assertEqual(output.read_text(), f"code={outcome}\n")
+                    self.assertEqual(output.read_text(), f"code={1 if diag == 1 else outcome}\n")
+
+    def test_incomplete_evidence_is_published_and_rejected_after_the_window(self):
+        workflow = yaml.safe_load((ROOT / ".github/workflows/e2e-newman.yml").read_text())
+        steps = workflow["jobs"]["chart-own"]["steps"]
+        ids = {step.get("id"): step for step in steps}
+        partial = ids["binding_partial"]
+        upload, = [step for step in steps if step.get("with", {}).get("name", "").startswith("kaname-binding-partial-")]
+        final, = [step for step in steps if 'test "$ACCEPTANCE_CODE" = 0' in step.get("run", "")]
+        history = ids["binding_history"]
+        self.assertIn("steps.seed_stored_value.outcome == 'failure'", partial["if"])
+        self.assertIn("steps.binding_acceptance.outputs.code != '0'", partial["if"])
+        self.assertIn("!cancelled()", partial["if"])
+        self.assertIn("!cancelled()", upload["if"])
+        self.assertIn("steps.binding_partial.outcome == 'success'", upload["if"])
+        self.assertEqual(upload["with"]["path"], "${{ runner.temp }}/binding-partial-report.json")
+        self.assertEqual(upload["with"]["if-no-files-found"], "error")
+        sequence = [ids["seed_stored_value"], ids["binding_acceptance"], partial, upload, history, ids["active_active"], final]
+        self.assertEqual(sequence, [step for step in steps if step in sequence])
+        self.assertTrue(all(not step.get("continue-on-error") for step in sequence))
+        self.assertEqual(final["env"]["HISTORY_CODE"], "${{ steps.binding_history.outputs.code }}")
+        self.assertEqual(final["env"]["ACCEPTANCE_CODE"], "${{ steps.binding_acceptance.outputs.code }}")
+        for history_code, acceptance_code in (("1", "0"), ("0", "1"), ("0", "3"), ("", "0"), ("0", "")):
+            with self.subTest(history=history_code, acceptance=acceptance_code):
+                result = subprocess.run(["bash", "-euo", "pipefail", "-c", final["run"].split("jq -e")[0]],
+                                        env={"HISTORY_CODE": history_code, "ACCEPTANCE_CODE": acceptance_code})
+                self.assertNotEqual(result.returncode, 0)
 
 
 if __name__ == "__main__":

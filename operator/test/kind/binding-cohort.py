@@ -913,7 +913,9 @@ def unexplained_plateau_boundaries(saturation):
         measured = longer & {"lock_wait", "apply", "other_lock_hold", "queue_to_first_claim"}
         outside = path["finishing_claim_attempt_change_ns"]["outside_writer_lock_ns"]
         staged = "outside_writer_lock" in longer and any(ns > 1000 for ns in outside.values())
-        if path["change_ns"] == 0 or not (measured or (staged and saturation["pressure_candidates"])):
+        # Other phases can offset a measured delay exactly. A tie still
+        # needs a measured phase here and the separate A/B/A verdict.
+        if not (measured or (staged and saturation["pressure_candidates"])):
             unexplained.append(boundary)
     return unexplained
 

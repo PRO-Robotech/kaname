@@ -1,0 +1,231 @@
+schema_version: 1
+kind: acceptance_review
+subject:
+  repository: PRO-Robotech/kaname
+  path: docs/engineering/acceptance/active-active-binding-account-certificate.md
+  sha256: 8a09deb8f8122d976840aa3820b4e4e58fa393a64f5af8efcd4be44221ae279e
+  revision: 5
+  round: 5
+  static_status: DRAFT
+  static_status_note: Вердикт относится к указанному отпечатку. В шапке документа указан DRAFT.
+  base_commit: 12d977796118700255fb6d6e55474e0decdfa301
+  content_commit: 12d977796118700255fb6d6e55474e0decdfa301
+  branch: '1282'
+  task: https://github.com/PRO-Robotech/kaname/issues/1285
+  related_tasks:
+    - https://github.com/PRO-Robotech/kaname/issues/1262
+    - https://github.com/PRO-Robotech/kaname/issues/1282
+  predecessor_record: docs/changes/kn-1282/reviews/acceptance/102c8f5405eb1190bf35de2bfa7d68a35d56fb69748bfb9b9b6ef277fc306c3d.yaml
+  lines: 588
+  fingerprint_predicate: sha256sum docs/engineering/acceptance/active-active-binding-account-certificate.md
+
+verdict: CHANGES_REQUESTED
+reviewer_role: acceptance-reviewer
+reviewed_at: '2026-12-28T00:08:19Z'
+review_stage: retrospective_static
+publication_mode: courier_of_agent_verdict
+scope_of_review: >-
+  Независимое ретроспективное ревью AC-01–AC-16 после реализации.
+  Сверены agent.md, цель и обязательные проверки active-active,
+  история R1–R4 и исходники названных держателей на detached HEAD.
+  Предмет ревью — проверяемость функционального контракта #1285.
+premise_check:
+  verdict: confirmed
+  evidence: >-
+    git rev-parse HEAD подтвердил ревизию. SHA-256 документа в рабочем
+    дереве и в git show HEAD совпал с указанным отпечатком. До записи
+    рабочее дерево было чистым, а запись на этот отпечаток отсутствовала
+    в обеих координатах локальной истории.
+  predecessor_record_file_sha256: 3eb10f4f2e39b6ffb24ceffda0202361ba54083a41388d250deb77e21a10fd71
+
+history_disposition:
+  R1: >-
+    Сверены 16 уникальных ID с Дано, Когда, Тогда и трассировкой до AA.
+    Четыре фазы AC-01 и AC-02 разделяют материализацию и штатное решение,
+    готовность и откаты имеют отдельные случаи и положительные пары.
+    DoD связывает PostgreSQL, Kind и действующие задания CI с одним SHA.
+  R2: >-
+    Закрытие B2-1 и B2-3 подтверждено чтением держателей проекций,
+    счётчиков и последней страницы. Точная граница AC-04 из B2-2
+    остаётся открытой по прежней записи. По B2-4 отдельные серии и
+    валидатор уже названы. Соблюдение их контракта зависит от замечаний AC-15.
+  R3: >-
+    AC-03 связывает измерение с одним захватом и экспортированным
+    снимком. Вектор вызовов захвата сопоставлен со сверенными
+    проекциями координат и общей проверкой. AC-05 сверяет 259-й ID
+    по порядку БД, набор координат и факты viewer после строгих вызовов
+    и COMMIT штатной записи. По R3-B3 есть отдельный итоговый валидатор
+    и обязательный потребитель в keys.
+  R4-B1: >-
+    Проводка контрольных данных появилась. Адаптер запускает исходную
+    серию, план и условные before, expanded, restored в той же установке
+    до дополнительного посева. Наблюдатель связывает PSI с серией и
+    источниками, проверка истории связывает UID и журналы между сериями.
+    Workflow передаёт план и три серии в валидатор через --cpu-control
+    и проверяет итог после окна регистраций. Зафиксированы отдельные
+    разрывы при оценке полного контроля и сохранении его исходов.
+
+scenario_coverage:
+  AC-01: 'TestBindingAccountCertificateMigration, четыре фазы, и probeVerificationCost'
+  AC-02: 'Те же четыре фазы, requireCertificateAccountAccess для двух аккаунтов'
+  AC-03: 'TestBindingAccountCertificateCensus, previous/multi и up/multi, проекции и вектор вызовов'
+  AC-04: 'Указан Census с тремя вариантами. Точная граница 64 МиБ остаётся открытой.'
+  AC-05: 'TestBindingStageActualEntryPointsCoverLastPageAndStrict, позиции 1 и 259 и штатная запись'
+  AC-06: 'TestBindingMirrorLocalityFullCurrentRetainedAndDeleted, четыре варианта области'
+  AC-07: 'TestBindingAccountUserCoordinatePages, страницы 256, 5 и 0 в одном снимке'
+  AC-08: 'TestBindingOriginalProjectPopulation, два пересчёта, исчерпание чтений и два случая ACK'
+  AC-09: 'TestBindingAccountCertificateReadiness, ready до наката, после него и после отката'
+  AC-10: 'Тот же тест, storage, exports, installer и восстановление после каждого'
+  AC-11: 'CLI account-certificate, plain-down-up, targeted-down-up и between-versions-target-keeps-predecessor'
+  AC-12: 'CLI account-certificate, unapplied-predecessor и рабочие пары AC-11 и AC-14'
+  AC-13: 'CLI account-certificate, changed-predecessor и changed-dependency'
+  AC-14: 'CLI account-certificate, group-rollback-is-atomic'
+  AC-15: 'Серии binding-throughput, управление A/B/A, PSI, проверка истории и итоговая проверка keys. См. R5-B1–R5-B4.'
+  AC-16: 'Цикл binding-distribution, штатные права, окно, очередь и долг. Для отдельной проверки COMMIT/ACK см. R5-B5.'
+
+blocking_count: 5
+blocking_kinds_distinct: [DoD, PRODUCER, COVERAGE]
+blocking:
+  - id: R5-B1
+    kind: DoD
+    scenarios: [AC-15]
+    claim: >-
+      R5 включает 5/3 ровно 1 в область положительно подтверждаемого контроля.
+      При равенстве медиан суммарная разница времени равна нулю даже при
+      измеренном росте отдельной фазы. В этом случае исходный критерий
+      заранее отвергает AC-15, и валидатор не читает комплект A/B/A.
+      Отчёт окна и итоговый шаг также потребляют старый критерий. Полный
+      сопоставимый контроль не может закрыть этот предусмотренный случай.
+    predicate: >-
+      active-active-binding-account-certificate.md:365–386,397–410,434–442.
+      operator/test/kind/binding-cohort.py:838–874,903–933 объявляет
+      change_ns == 0 необъяснённым плато. .github/scripts/binding-performance-acceptance.py:
+      158–180 строит план по положительному росту фазы, а 380–387 возвращает
+      original_performance_failed до вызова control_outcome.
+      .github/scripts/active-active-report.py:436–440 и
+      .github/workflows/e2e-newman.yml:3280–3293 повторно требуют прежний результат.
+      tests/newman/scripts/binding_performance_acceptance_test.py:362–372
+      проверяет построение плана для равных скоростей.
+    fix: >-
+      Проверить строгие 3/1 и 5/1 независимо от предварительного диагноза.
+      Для каждой границы с 5/3 ≤ 1 использовать итог контроля. Закрепить
+      в обязательном маршруте случай ровно 1 с успешным полным контролем и
+      его пару, в которой контроль отсутствует или не подтверждает причину.
+
+  - id: R5-B2
+    kind: PRODUCER
+    scenarios: [AC-15]
+    claim: >-
+      До A/B/A документ требует указать в плане наблюдение давления CPU,
+      связанное с исходным замером и затронутой границей. План фиксирует
+      имя будущей метрики и фазу. Наблюдаемого значения или ссылки на
+      конкретное исходное наблюдение в нём нет. Положительная разница фазы
+      сама достаточна для выбора CPU, даже при отсутствии наблюдения CPU.
+    predicate: >-
+      active-active-binding-account-certificate.md:365–374,397–402,420–424
+      и agent.md:434–436. .github/scripts/binding-performance-acceptance.py:
+      136–145,158–201 задаёт точный состав плана и проверяет фазу.
+      Исходные признаки выводятся позднее в 372–374.
+      .github/scripts/binding-cpu-experiment.py:115–131,145–156
+      вызывает наблюдатель PSI для контрольных серий после записи плана.
+    fix: >-
+      Назвать метрику и точку наблюдения CPU из исходной серии для
+      каждой выбранной границы. Сохранить их в плане до первого повтора
+      и сверять с привязанной исходной серией. Явно определить, какой
+      исход считается открытым при отсутствии измерения.
+
+  - id: R5-B3
+    kind: COVERAGE
+    scenarios: [AC-15]
+    claim: >-
+      Условия сравнения B с исходной серией и обеими A связывают
+      уменьшение длительности фазы с ростом скорости пяти реплик и 5/3.
+      Валидатор сравнивает длительность с исходной серией и обеими A.
+      Рост скорости и 5/3 сверяется только с A. Поэтому возможен
+      confirmed при ухудшении этих двух показателей относительно
+      исходной серии. Условия подтверждения используют разные наборы
+      исходных точек, а документ не оговаривает это различие.
+    predicate: >-
+      active-active-binding-account-certificate.md:367–374,376–386,403–410.
+      .github/scripts/binding-performance-acceptance.py:300–301,322–345
+      включает orig только в phase_references. ratio_improved и five_faster
+      используют references из before и restored.
+    fix: >-
+      Явно задать базу сравнения для каждого показателя и согласовать с ней
+      предикат подтверждения. Сохранить отдельные исходы для обеих границ.
+
+  - id: R5-B4
+    kind: DoD
+    scenarios: [AC-15, AC-16]
+    claim: >-
+      Если исходная серия завершилась, а обязательная контрольная серия
+      остановилась, её частичные результаты и исходная серия остаются в
+      рабочем каталоге. Ошибка контроля завершает шаг посева. Шаги
+      формирования и загрузки отчётов, Newman и отдельное окно AC-16
+      пропускаются. При повреждённых входах код валидатора также может
+      остановить загрузку уже сформированного заключения. Для этих исходов
+      маршрут не сохраняет проверяемое состояние AC-15 и результаты
+      завершённых повторов до удаления стенда.
+    predicate: >-
+      agent.md:394–401 и active-active-binding-account-certificate.md:
+      434–442,535–548. .github/scripts/binding-cpu-experiment.py:114–135,163–169
+      переносит полученные файлы в private и восстанавливает исходные.
+      .github/scripts/stand-operator.sh:250–263 и
+      .github/workflows/e2e-newman.yml:2950–2979,2983–3020,3253–3258,3295–3304
+      связывают ошибку контроля с выходом 76 до формирования отчётов.
+      tests/newman/scripts/binding_cpu_experiment_test.py:116–122
+      подтверждает замысел локального сохранения при прерывании.
+    fix: >-
+      Назвать держателя обезличенного отчёта по уже полученным повторам
+      и причины отсутствия полного контроля. В существующем keys сохранять
+      их до сноса и удерживать AC-15 открытым. Если состояние установки
+      подтверждено, дать отдельному AC-16 пройти до собственного результата.
+
+  - id: R5-B5
+    kind: PRODUCER
+    scenarios: [AC-16]
+    claim: >-
+      Точный разрыв после COMMIT до ACK назван отдельной проверкой.
+      Ссылки AC-16 ведут к обычному сценарию замены pod и отчётам окна.
+      Документ не называет отдельную PostgreSQL-пробу и наблюдаемый
+      результат, который доказывает именно эту границу.
+    predicate: >-
+      active-active-binding-account-certificate.md:453–476,527–541.
+      operator/test/kind/binding-active.py:490–510 прямо относит точную
+      границу к отдельной PostgreSQL-пробе.
+      internal/repo/kaname/pg/binding_workers_integration_test.go:133–147,197–224
+      содержит TestBindingWorkersActiveActive с наблюдением эффекта до ACK
+      и нулём подтверждений. .github/workflows/e2e-newman.yml:2459,2510–2544
+      включает этот тест в обязательный список runtime.
+    fix: >-
+      Привязать AC-16 и его DoD к TestBindingWorkersActiveActive в том же
+      задании. Указать наблюдаемый эффект до ACK и ожидаемое завершение
+      того же поколения после смены исполнителя.
+
+constructibility:
+  seeded: 0
+  executed: 0
+  named_scenarios: 16
+  detail: >-
+    Статически сверены сценарии, определения именованных фикстур и
+    проводка существующих заданий. Эффекты PostgreSQL, выполнимость
+    Kind-контроля и фактический результат CI на этом SHA остаются без
+    прогона. Приведённые автором измерения относятся к указанным им срезам.
+not_performed:
+  - scenario: AC-04
+    status: unconfirmed
+    reason: >-
+      Точная граница остаётся открытой по истории R2–R4 и редакции R5.
+      Дополнительный эксперимент вне объёма задания.
+
+event:
+  type: none
+  status: not_performed
+  published: false
+event_body: "acceptance-reviewer · CHANGES_REQUESTED · sha256 8a09deb8f8122d976840aa3820b4e4e58fa393a64f5af8efcd4be44221ae279e"
+attribution:
+  reviewer_kind: codex_subagent
+  assigned_agent: acceptance-reviewer
+  publishing_actor: null
+  personal_review_by_publishing_actor_claimed: false
+  history_is_appended_not_rewritten: true

@@ -23,8 +23,7 @@ acceptance = pressure.acceptance
 require = pressure.require
 PRODUCT = SCRIPT.parents[2] / "operator/test/kind/product.sh"
 BASELINE = ("binding-population.json", "binding-invitations.json", "binding-original-28.json")
-SERIES = ("binding-early-*", "binding-cohort.json", "binding-trial-admissions-*.json",
-          "binding-trials-*.json", "binding-rate-*.json")
+SERIES = pressure.SERIES_PATTERNS
 
 
 def cpu_ids(value):
@@ -108,17 +107,20 @@ def move_series(source, target):
 def run_controls(work, controls, allocation, env):
     # The product uses one kubeconfig and one baseline. Never copy these
     # credentials or overwrite the original series with a control result.
-    original = controls / "original"
+    original = controls / "original" / "private"
     original.mkdir(mode=0o700)
     move_series(work, original)
     try:
         for arm, cpus in zip(acceptance.ARM_NAMES, (allocation.base, allocation.wide, allocation.base), strict=True):
+            phase = "cpu"
             root = controls / arm
             root.mkdir(mode=0o700)
             if arm != "before":
                 allocation.select(cpus)
             allocation.verify(cpus)
+            phase = "psi_before"
             pressure.observe("before", root, env)
+            phase = "measure"
             private = root / "private"
             private.mkdir(mode=0o700)
             for name in BASELINE:
@@ -128,22 +130,46 @@ def run_controls(work, controls, allocation, env):
                 measure()
             finally:
                 move_series(work, private)
+            phase = "psi_after"
             pressure.observe("after", root, env)
+            phase = "verify"
             allocation.verify(cpus)
+    except BaseException:
+        # Preserve only an enumerated location, never a command or stderr.
+        pressure.write_private(controls / "interrupted.json",
+                               acceptance.json_text({"arm": arm, "phase": phase}) + "\n")
+        raise
     finally:
         move_series(original, work)
         original.rmdir()
 
 
+def verify_recovered(env, cluster, sha, work):
+    # An interrupted control can never pass AC-15. Allow the independent
+    # registration window only on the original, fully recovered installation.
+    require(pressure.current_installation(env) == (cluster, sha), "Kind claim changed during control")
+    series = acceptance.read_series(work, sha)
+    uid = series.workload[0]["installation"]
+    command = ("kubectl", "--kubeconfig", env["KUBECONFIG"], "--context", "kind-" + cluster,
+               "-n", "kaname", "get", "kanameinstallation/kaname", "-o", "jsonpath={.metadata.uid}")
+    require(uid and pressure.run(*command).strip() == uid, "installation changed before recovery")
+    subprocess.run([str(PRODUCT), "assert"], stdin=subprocess.DEVNULL, check=True)
+    require(pressure.run(*command).strip() == uid, "installation changed during recovery")
+
+
 def experiment(env):
-    cluster, _ = pressure.current_installation(env)
+    cluster, sha = pressure.current_installation(env)
     work = Path(env["KANAME_KIND_WORKDIR"])
     controls = work / "binding-cpu"
     controls.mkdir(mode=0o700)
     allocation = Allocation(cluster)
+    original = controls / "original"
+    original.mkdir(mode=0o700)
     with measured_cpus(allocation):
         print(f"AC-15 original: {len(allocation.base)} CPUs", flush=True)
+        pressure.observe("before", original, env)
         measure()
+        pressure.observe("after", original, env)
         allocation.verify(allocation.base)
         # Commit the choice of phase to disk before examining any repeat.
         plan = controls / "plan.json"
@@ -153,7 +179,15 @@ def experiment(env):
             print("AC-15: no CPU control selected; the original acceptance criteria still apply", flush=True)
             return
         require(planned.returncode == 0 and plan.is_file(), "invalid original observations or CPU plan")
-        run_controls(work, controls, allocation, env)
+        try:
+            run_controls(work, controls, allocation, env)
+        except (*acceptance.INVALID_EVIDENCE, subprocess.SubprocessError):
+            if not (controls / "interrupted.json").is_file():
+                raise
+        else:
+            return
+    verify_recovered(env, cluster, sha, work)
+    print("AC-15 control interrupted. The installation recovered. AC-15 will fail after the window.", flush=True)
 
 
 def stop(signum, _frame):

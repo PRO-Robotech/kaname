@@ -30,15 +30,19 @@ const (
 )
 
 type bindingAccountCreateV2 struct {
-	oid       uint32
-	body, acl string
+	oid, owner uint32
+	body, acl  string
 }
 
 func bindingAccountCreatePreviousVerifier(t *testing.T, r protocolRig) bindingAccountCreateV2 {
 	t.Helper()
 	var v bindingAccountCreateV2
-	require.NoError(t, r.admin.QueryRow(r.ctx, `SELECT oid,prosrc,coalesce(proacl::text,'')
-		FROM pg_proc WHERE oid=to_regprocedure($1)`, bindingVerificationGlobal).Scan(&v.oid, &v.body, &v.acl))
+	var validOwner bool
+	require.NoError(t, r.admin.QueryRow(r.ctx, `SELECT p.oid,p.proowner,p.prosrc,coalesce(p.proacl::text,''),
+		p.proowner=n.nspowner AND p.proowner=current_user::regrole
+		FROM pg_proc p JOIN pg_namespace n ON n.oid=p.pronamespace
+		WHERE p.oid=to_regprocedure($1)`, bindingVerificationGlobal).Scan(&v.oid, &v.owner, &v.body, &v.acl, &validOwner))
+	require.True(t, validOwner, "v2 must belong to the migration and schema owner")
 	var executable bool
 	require.NoError(t, r.runtime.QueryRow(r.ctx, `SELECT has_function_privilege(current_user,$1,'EXECUTE')`,
 		bindingVerificationGlobal).Scan(&executable))
@@ -251,9 +255,8 @@ func TestBindingAccountCreateMigrationRoundTrip(t *testing.T) {
 	db := stdlib.OpenDB(*conn)
 	t.Cleanup(func() { require.NoError(t, db.Close()) })
 	provider := stagedMigrationProvider(t, db, ancestor.source)
-	startVersion, err := provider.GetDBVersion(r.ctx)
-	require.NoError(t, err)
-	require.Equal(t, previous, startVersion)
+	observe := bindingC06History(t, provider, "create")
+	observe(t, r, "initial", previous)
 	ddlTrace.steps = nil
 	var serverVersion int
 	require.NoError(t, r.runtime.QueryRow(r.ctx, `SELECT current_setting('server_version_num')::integer`).Scan(&serverVersion))
@@ -374,6 +377,7 @@ func TestBindingAccountCreateMigrationRoundTrip(t *testing.T) {
 		applied, err := provider.UpByOne(r.ctx)
 		ddlTrace.check(t, phase, stage.version, rows, err)
 		require.Equal(t, stage.version, applied.Source.Version)
+		observe(t, r, phase, stage.version)
 		bindingAccountCreateCatalog(t, r, true)
 		require.Equal(t, v2, bindingAccountCreatePreviousVerifier(t, r))
 	}
@@ -469,9 +473,11 @@ func TestBindingAccountCreateMigrationRoundTrip(t *testing.T) {
 		rolledBack, err := provider.Down(r.ctx)
 		ddlTrace.check(t, "down", stage.version, rows, err)
 		require.Equal(t, stage.version, rolledBack.Source.Version)
-		version, err := provider.GetDBVersion(r.ctx)
-		require.NoError(t, err)
-		require.Equal(t, previous, version)
+		phase := "down"
+		if complete {
+			phase = "complete-down"
+		}
+		observe(t, r, phase, previous)
 		bindingAccountCreateCatalog(t, r, false)
 		require.Equal(t, v2, bindingAccountCreatePreviousVerifier(t, r))
 		require.Equal(t, before, bindingVerificationPreserved(t, r, claim))
@@ -483,6 +489,7 @@ func TestBindingAccountCreateMigrationRoundTrip(t *testing.T) {
 			require.NoError(t, err)
 			require.Equal(t, publication.version, rolledBack.Source.Version)
 			userUnblockUpgradeLedger(t, r, provider, roleOutput)
+			observe(t, r, "publication-down", roleOutput)
 			bindingAccountCreateCatalog(t, r, false)
 			checkBindingPublicationProducer(t, r, bindingPublicationGen1Body)
 			require.Equal(t, v2, bindingAccountCreatePreviousVerifier(t, r))
@@ -510,7 +517,22 @@ func TestBindingAccountCreateMigrationRoundTrip(t *testing.T) {
 	r = bindingFunctionalRequestRig(t, r, base)
 	upgrade(r, "re-up")
 	checkSweep(t, r, "v3")
-	t.Run("complete_down_v2", func(t *testing.T) { checkDowngrade(t, true) })
+	if !t.Run("complete_down_v2", func(t *testing.T) { checkDowngrade(t, true) }) {
+		return
+	}
+	r = bindingFunctionalRequestRig(t, r, base)
+	applied, err := provider.UpByOne(r.ctx)
+	require.NoError(t, err)
+	require.Equal(t, previous, applied.Source.Version)
+	observe(t, r, "publication-re-up", previous)
+	checkBindingPublicationProducer(t, r, bindingPublicationBothBody)
+	require.Equal(t, v2, bindingAccountCreatePreviousVerifier(t, r))
+	bindingAccountCreateCatalog(t, r, false)
+	checkSweep(t, r, "v2")
+	ddlTrace.steps = nil
+	r = bindingFunctionalRequestRig(t, r, base)
+	upgrade(r, "complete-re-up")
+	checkSweep(t, r, "v3")
 }
 
 func checkBindingAccountCreateConfirmedReader(t *testing.T, r protocolRig, claim seed.BindingClaim, want string) {

@@ -1033,7 +1033,7 @@ BINDING_VERIFICATION_CASES = {
     "TestBindingInviteConfirmationMigrationErrors": "missing-internal-function execute-revoked",
     "TestBindingDeltaCapabilityBudget": "project project/exact project/one_row_short account account/exact account/one_row_short",
     "TestBindingAccountCreateRequiresCompletedBody": "",
-    "TestBindingAccountCreateJournalContention": "table-share advisory-slot",
+    "TestBindingAccountCreateJournalContention": "table-share advisory-slot advisory-slot/occupied advisory-slot/free",
     "TestBindingAccountCreateIndexDriftAtEntry": "journal pointer mirror collation opclass",
     "TestBindingAccountCreateConcurrentJournalRead": "",
     "TestBindingAccountCreateMigrationRoundTrip": " ".join(
@@ -1301,6 +1301,16 @@ def test_invitation_program_rejects_incomplete_runs(old, new):
         required_invitation_program(program.replace(old, new))
 
 
+def test_restored_project_generations_straddle_invitation_activation():
+    source = (ROOT / "operator/test/kind/pg-restore.sh").read_text()
+    lines = source.replace("\\\n", " ").splitlines()
+    steps = [line.split() for line in lines if line.strip().startswith((
+        "pg_recovery_account_create_restore ", "pg_invitation_restored_account ", "pg_project_readers "))]
+    assert [step[0] for step in steps] == ["pg_recovery_account_create_restore", "pg_project_readers",
+                                            "pg_invitation_restored_account", "pg_project_readers"]
+    assert [step[-1] for step in steps if step[0] == "pg_project_readers"] == ["restore_c07", "restore_i06"]
+
+
 def required_binding_verification_step(job):
     steps = job["steps"]
     candidates = [step for step in steps if step.get("id") == "binding-verification-pg"]
@@ -1363,12 +1373,19 @@ def test_binding_verification_wiring_rejects_disabled_checks(own_job, mutation):
     ("missing", "TestBindingAccountCreateMigrationRoundTrip/wrong-index-class/same_claim_v3"),
     ("missing", "TestBindingAccountCreateMigrationRoundTrip/old-publisher/same_claim_v3"),
     ("missing", "TestBindingAccountCreateMigrationRoundTrip/complete_down_v2"),
+    ("missing", "TestBindingAccountCreateJournalContention/advisory-slot/occupied"),
+    ("missing", "TestBindingAccountCreateJournalContention/advisory-slot/free"),
+    ("wrong-binary", "TestBindingAccountCreateMigrationRoundTrip"),
+    ("wrong-target", "TestBindingPublicationFullMigrationRoundTrip"),
+    ("missing-target", "TestBindingAccountCreateMigrationRoundTrip"),
     ("missing", "TestBindingProjectPublicationWitnessByWriterContract/full"),
     ("missing", "TestBindingFullPublicationRefusesIntersectingDependencies/shared_group"),
 ])
 def test_binding_verification_step_requires_real_pass_lines(own_job, tmp_path, verdict, test_name):
     step = required_binding_verification_step(own_job)
     result, groups = exercise_pg_pair(step, tmp_path, BINDING_VERIFICATION_CASES, verdict, test_name, "12m")
+    if verdict in ("wrong-binary", "wrong-target", "missing-target"):
+        assert "C06" in result.stderr
     left, right = sorted(groups, key=lambda cases: "TestBindingVerificationSharedBudget" in cases)
     assert "TestBindingVerificationWitnessUpdateShape" in left
     assert "TestBindingProjectAccountCreateKeepsIndependentSweep" in left
@@ -1466,6 +1483,24 @@ while len(list(temp.glob("go-args-*"))) < 2:
     time.sleep(0.01)
 
 verdict, target = fixture["verdict"], fixture["target"]
+for test, scope, series in (
+    ("TestBindingAccountCreateMigrationRoundTrip", "create", (
+        ("initial", 65630), ("up", 65800), ("down", 65630), ("re-up", 65800),
+        ("complete-down", 65630), ("publication-down", 65600),
+        ("publication-re-up", 65630), ("complete-re-up", 65800))),
+    ("TestBindingPublicationFullMigrationRoundTrip", "publication", (
+        ("initial", 65600), ("up", 65630), ("down", 65600), ("re-up", 65630))),
+):
+    if not pattern.fullmatch(test):
+        continue
+    for phase, version in series:
+        if test == target and phase == "down":
+            if verdict == "missing-target":
+                continue
+            if verdict == "wrong-target":
+                version = 65800
+        digest = ("b" if test == target and verdict == "wrong-binary" else "a") * 64
+        print(f"    history.go:42: C06 scope={scope} phase={phase} goose=202612270{version} binary_sha256={digest}")
 for name in fixture["names"]:
     selected = pattern.fullmatch(name.split("/")[0]) is not None
     if verdict == "wrong-log" and name == target:

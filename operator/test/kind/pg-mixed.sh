@@ -92,7 +92,7 @@ pg_mixed_endpoint() {
 }
 
 pg_mixed_single_revision_reader() {
-  local uid=$1 image=$2 sha=$3 image_id=$4 verifier=$5 run=$6 pod_evidence expected emails pod
+  local uid=$1 image=$2 sha=$3 image_id=$4 verifier=$5 run=$6 scenario=$7 pod_evidence expected emails pod
   pod_evidence=$(pg_mixed_image_pods "$uid" "$image") || return
   pg_mixed_assert_pods "$image" 2 "$pod_evidence" "$image_id" "$sha" || return
   expected=$(jq -ce --arg verifier "$verifier" '
@@ -100,7 +100,7 @@ pg_mixed_single_revision_reader() {
     from_entries | select(length==2)' <<< "$pod_evidence") || return
   emails=$(jq -cn --arg run "$run" '["aa-"+$run+"-queue@kaname.example.test"]') || return
   while IFS= read -r pod; do pg_mixed_endpoint "$pod" || return; done < <(jq -r 'keys[]' <<< "$expected")
-  pg_project_readers pg_admin '' "$expected" "$emails" || return
+  pg_project_readers pg_admin '' "$expected" "$emails" "$scenario" || return
   while IFS= read -r pod; do pg_mixed_endpoint "$pod" || return; done < <(jq -r 'keys[]' <<< "$expected")
 }
 
@@ -242,7 +242,7 @@ pg_verify_mixed_version() (
   pg_active_register_fixtures "$run"
   pg_mixed_account_create_boundary "$shared_schema" >/dev/null
   certificate_catalog=$(pg_invitation_certificate_catalog "$shared_schema" pg_admin)
-  pg_mixed_single_revision_reader "$uid" "$previous_image" "$previous_sha" "$previous_id" v3 "$run"
+  pg_mixed_single_revision_reader "$uid" "$previous_image" "$previous_sha" "$previous_id" v3 "$run" previous_only
   pg_wait 30 'pending work from the previous release' pg_active_stage "$run" 900
   pending=$(pg_active_pending pg_admin)
   endpoint=$(pg_mixed_ready_pod "$uid" "$previous_image" | jq -er '.items[0].metadata.name')
@@ -312,7 +312,7 @@ pg_verify_mixed_version() (
   pg_mixed_endpoint "$signing_previous"
   pg_mixed_endpoint "$signing_current"
   test "$(pg_mixed_database_identity)" = "$before"
-  pg_project_readers pg_admin '' "$expected_readers" "$selector_emails"
+  pg_project_readers pg_admin '' "$expected_readers" "$selector_emails" mixed
   pg_mixed_endpoint "$signing_previous"
   pg_mixed_endpoint "$signing_current"
   test "$(pg_mixed_database_identity)" = "$before"
@@ -328,7 +328,7 @@ pg_verify_mixed_version() (
   pg_mixed_rollout "$uid" "$product_image" "$revision" "$current_id"
   pg_wait 75 'the previous API pods to shut down after upgrade' pg_mixed_image_retired "$uid" "$previous_image"
   pg_mixed_account_create_preserved "$account_creates"
-  pg_mixed_single_revision_reader "$uid" "$product_image" "$revision" "$current_id" v4 "$previous_register"
+  pg_mixed_single_revision_reader "$uid" "$product_image" "$revision" "$current_id" v4 "$previous_register" upgrade
   if [[ -n $delivery_generation ]]; then
     pg_mixed_delivery_leased "$delivery_generation" true
     test "$(kn get deploy/kaname-api -o json | jq -er '.spec.template.metadata.annotations["install.kaname.cloud/revision"]')" != "$first_current_revision"
@@ -360,7 +360,7 @@ pg_verify_mixed_version() (
   pg_recovery_resume "$run" "pod/$endpoint" pg_admin
   pg_recovery_cleanup pg_admin
   stamp 'The previous release consumed the current release recovery requests after rollback'
-  pg_mixed_single_revision_reader "$uid" "$previous_image" "$previous_sha" "$previous_id" v3 "$current_register"
+  pg_mixed_single_revision_reader "$uid" "$previous_image" "$previous_sha" "$previous_id" v3 "$current_register" rollback
   pg_verify_logins
   test "$(pg_mixed_database_identity)" = "$before"
   if [[ -n $delivery_generation ]]; then pg_mixed_delivery_leased "$delivery_generation" false; fi
@@ -370,7 +370,7 @@ pg_verify_mixed_version() (
   pg_mixed_rollout "$uid" "$product_image" "$revision" "$current_id"
   pg_wait 75 'the previous API pods to shut down after restoration' pg_mixed_image_retired "$uid" "$previous_image"
   pg_mixed_account_create_preserved "$account_creates"
-  pg_mixed_single_revision_reader "$uid" "$product_image" "$revision" "$current_id" v4 "$previous_register"
+  pg_mixed_single_revision_reader "$uid" "$product_image" "$revision" "$current_id" v4 "$previous_register" restored
   stamp 'Both mixed-version Account.Create results retained their account generations and protected owner grants through upgrade, rollback and restoration'
   pg_active_recovered pg_admin
   test "$(pg_admin 'SELECT verified FROM kind_aa_fixture_upgrade.recovered;')" = t

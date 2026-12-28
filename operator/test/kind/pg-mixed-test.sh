@@ -211,21 +211,30 @@ printf 'Mixed-version readiness, initialization, Account.Create and migration pr
   addresses='["aa-0123456789ab-queue@kaname.example.test","aa-0123456789ab-expiry@kaname.example.test",
     "aa-0123456789ac-queue@kaname.example.test","aa-0123456789ac-expiry@kaname.example.test"]'
   restored='["aa-0123456789ab-queue@kaname.example.test"]'
-  current='{"worker":"current","verifier":"v3","sweep":true}'
-  previous='{"worker":"previous","verifier":"v2","sweep":true}'
+  current='{"worker":"current","verifier":"v3","source":"selector","status":"converged"}'
+  previous='{"worker":"previous","verifier":"v2","source":"selector","status":"converged"}'
   accepted="[$current,$previous,$current,$previous]"
-  single_request='{"a":{"generation":"1","pass_id":null}}'
-  mixed_request='{"a":{"generation":"1","pass_id":null},"b":{"generation":"2","pass_id":null},
-    "c":{"generation":"3","pass_id":"12345678-1234-1234-1234-123456789abc"},"d":{"generation":"4","pass_id":null}}'
+  single_request='{"a":{"generation":"1","pass_id":null,"ordinal":1}}'
+  mixed_request='{"d":{"generation":"1","pass_id":null,"ordinal":1},"b":{"generation":"2","pass_id":null,"ordinal":2},
+    "c":{"generation":"3","pass_id":"12345678-1234-1234-1234-123456789abc","ordinal":3},
+    "a":{"generation":"4","pass_id":null,"ordinal":4}}'
   requests=$mixed_request
   census_xmin=100
   ack_xmin=100
+  project_ack_response() {
+    jq -c 'if type=="array" then to_entries | map(
+      {ordinal:(.key+1),generation:(.key+1|tostring)} + .value) else . end' <<< "$1"
+  }
   pg_admin() {
     case "$1" in
       *'INSERT INTO kaname.binding_reconcile_work'*'RETURNING binding_id,requested,pass_id'*'aa-0123456789ab-queue@kaname.example.test'*)
         printf '%s\n' "$requests" ;;
-      *'c.xmin=o.xmin'*'project_verifier'*'p.xmin=c.xmin'*'p.result=c.outcome'*'"a":{"generation":"1","pass_id":null}'*)
-        if [[ $census_xmin == "$ack_xmin" ]]; then printf '%s\n' "$report"; else printf '"invalid"\n'; fi ;;
+      *'c.xmin=o.xmin'*'project_verifier'*'p.xmin=c.xmin'*'p.result=c.outcome'*)
+        if [[ $census_xmin == "$ack_xmin" ]]; then
+          project_ack_response "$report"
+        else
+          project_ack_response "${report/converged/invalid_origin}"
+        fi ;;
       *) return 1 ;;
     esac
   }
@@ -235,56 +244,76 @@ printf 'Mixed-version readiness, initialization, Account.Create and migration pr
   }
   sleep() { :; }
   report=$accepted
-  pg_project_readers pg_admin '' "$mixed" "$addresses"
-  for report in '"invalid"' '[]' "${accepted//true/false}" "${accepted/true/null}" "[$current]" "[$current,$current,$current,$current]" \
+  pg_project_readers pg_admin '' "$mixed" "$addresses" mixed
+  for report in '"invalid"' '[]' "${accepted//selector/p8}" "${accepted/selector/unknown}" "[$current]" "[$current,$current,$current,$current]" \
     "${accepted/previous/other}" "${accepted/v2/v3}" "${accepted/v3/v2}" "${accepted/v3/null}"; do
-    expect_failure pg_project_readers pg_admin '' "$mixed" "$addresses"
+    expect_failure pg_project_readers pg_admin '' "$mixed" "$addresses" mixed
   done
   report=$accepted
-  expect_failure pg_project_readers pg_admin '' "$mixed" "${addresses/0123456789ac/0123456789ab}"
-  expect_failure pg_project_readers pg_admin '' "$mixed" "${addresses/queue/unexpected}"
-  expect_failure pg_project_readers pg_admin '' '{"previous":"v3","current":"v3"}' "$addresses"
+  expect_failure pg_project_readers pg_admin '' "$mixed" "${addresses/0123456789ac/0123456789ab}" mixed
+  expect_failure pg_project_readers pg_admin '' "$mixed" "${addresses/queue/unexpected}" mixed
+  expect_failure pg_project_readers pg_admin '' '{"previous":"v3","current":"v3"}' "$addresses" mixed
   requests=$single_request
-  expect_failure pg_project_readers pg_admin '' "$mixed" "$addresses"
+  expect_failure pg_project_readers pg_admin '' "$mixed" "$addresses" mixed
   report="[$current]"
-  pg_project_readers pg_restore_sql restored '{"current":"v3"}' "$restored"
+  pg_project_readers pg_restore_sql restored '{"current":"v3"}' "$restored" restore_c07
   report="[$previous]"
-  expect_failure pg_project_readers pg_restore_sql restored '{"current":"v3"}' "$restored"
+  expect_failure pg_project_readers pg_restore_sql restored '{"current":"v3"}' "$restored" restore_c07
 
   # The same manifest does not establish which verifier either process chose.
   # Preserve the earlier v2/v3 controls above and prove the new pair exactly.
   mixed='{"previous":"v3","current":"v4"}'
-  v3_previous='{"worker":"previous","verifier":"v3","sweep":true}'
-  v4_current='{"worker":"current","verifier":"v4","sweep":true}'
+  v3_previous='{"worker":"previous","verifier":"v3","source":"selector","status":"converged"}'
+  v4_current='{"worker":"current","verifier":"v4","source":"selector","status":"converged"}'
   accepted_v34="[$v4_current,$v3_previous,$v4_current,$v3_previous]"
   requests=$mixed_request
   report=$accepted_v34
-  pg_project_readers pg_admin '' "$mixed" "$addresses"
-  report="[${v4_current/true/false},$v3_previous,$v4_current,$v3_previous]"
-  pg_project_readers pg_admin '' "$mixed" "$addresses"
+  pg_project_readers pg_admin '' "$mixed" "$addresses" mixed
+  p8_current=${v4_current/selector/p8}
+  report="[$p8_current,$v3_previous,$v4_current,$v3_previous]"
+  result=$(pg_project_readers pg_admin '' "$mixed" "$addresses" mixed 2>&1)
+  tickets_logged=$(sed -nE 's/^Project ACK ticket (.*) elapsed_ns=[0-9]+$/\1/p' <<< "$result")
+  test "$tickets_logged" = 'scenario=mixed group=1 ordinal=1 generation=1 source=p8 verifier=v4 result=converged
+scenario=mixed group=1 ordinal=2 generation=2 source=selector verifier=v3 result=converged
+scenario=mixed group=1 ordinal=3 generation=3 source=selector verifier=v4 result=converged
+scenario=mixed group=1 ordinal=4 generation=4 source=selector verifier=v3 result=converged'
   census_xmin=101
-  expect_failure pg_project_readers pg_admin '' "$mixed" "$addresses"
+  expect_failure pg_project_readers pg_admin '' "$mixed" "$addresses" mixed
   census_xmin=$ack_xmin
+  pending='{"worker":null,"verifier":null,"source":"unresolved","status":"pending"}'
+  report="[${p8_current/converged/invalid_receipt},$v3_previous,${v4_current/current/private-worker},$pending]"
+  if result=$(pg_project_readers pg_admin '' "$mixed" "$addresses" mixed 2>&1); then exit 1; fi
+  [[ $result != *private-worker* && $result != *kaname.example.test* && $result != *12345678-1234* ]]
+  [[ $result == *'ordinal=1 generation=1 source=p8 verifier=v4 result=invalid_receipt'* ]]
+  [[ $result == *'ordinal=2 generation=2 source=selector verifier=v3 result=converged'* ]]
+  [[ $result == *'ordinal=3 generation=3 source=selector verifier=v4 result=unexpected_worker'* ]]
+  [[ $result == *'ordinal=4 generation=4 source=unresolved verifier=unresolved result=pending'* ]]
+  [[ $result == *'scenario=mixed result=invalid_receipts' ]]
+  for mutation in '.[3].ordinal=3' '.[3].generation="5"'; do
+    report=$(project_ack_response "$accepted_v34" | jq -c "$mutation")
+    if result=$(pg_project_readers pg_admin '' "$mixed" "$addresses" mixed 2>&1); then exit 1; fi
+    [[ $result == *'ordinal=4 generation=4 source=unresolved verifier=unresolved result=invalid_response'* ]]
+  done
   for report in "$accepted" "${accepted_v34/v4/v3}" "${accepted_v34/v3/v4}" "${accepted_v34/v4/v5}" \
-    "${accepted_v34/previous/retired}" "${accepted_v34//\"v4\",\"sweep\":true/\"v4\",\"sweep\":false}"; do
-    expect_failure pg_project_readers pg_admin '' "$mixed" "$addresses"
+    "${accepted_v34/previous/retired}" "${accepted_v34//selector/p8}"; do
+    expect_failure pg_project_readers pg_admin '' "$mixed" "$addresses" mixed
   done
   report=$accepted_v34
-  expect_failure pg_project_readers pg_admin '' '{"previous":"v2","current":"v4"}' "$addresses"
-  expect_failure pg_project_readers pg_admin '' '{"previous":"v4","current":"v3"}' "$addresses"
-  expect_failure pg_project_readers pg_admin '' '{"previous":"v4","current":"v4"}' "$addresses"
+  expect_failure pg_project_readers pg_admin '' '{"previous":"v2","current":"v4"}' "$addresses" mixed
+  expect_failure pg_project_readers pg_admin '' '{"previous":"v4","current":"v3"}' "$addresses" mixed
+  expect_failure pg_project_readers pg_admin '' '{"previous":"v4","current":"v4"}' "$addresses" mixed
 
   requests=$single_request
   report="[$v4_current]"
-  pg_project_readers pg_restore_sql restored '{"current":"v4"}' "$restored"
-  expect_failure pg_project_readers pg_restore_sql restored '{"current":"v3"}' "$restored"
-  for report in "[$current]" "[$v3_previous]" "[${v4_current/true/false}]"; do
-    expect_failure pg_project_readers pg_restore_sql restored '{"current":"v4"}' "$restored"
+  pg_project_readers pg_restore_sql restored '{"current":"v4"}' "$restored" restore_c07
+  expect_failure pg_project_readers pg_restore_sql restored '{"current":"v3"}' "$restored" restore_c07
+  for report in "[$current]" "[$v3_previous]" "[${v4_current/selector/p8}]"; do
+    expect_failure pg_project_readers pg_restore_sql restored '{"current":"v4"}' "$restored" restore_c07
   done
   report="[$v4_current]"
-  for requests in '{"a":{"generation":"1"}}' '{"a":{"generation":"1","pass_id":"unknown"}}' \
-    '{"a":{"generation":"0","pass_id":null}}'; do
-    expect_failure pg_project_readers pg_restore_sql restored '{"current":"v4"}' "$restored"
+  for requests in '{"a":{"generation":"1","ordinal":1}}' '{"a":{"generation":"1","pass_id":"unknown","ordinal":1}}' \
+    '{"a":{"generation":"0","pass_id":null,"ordinal":1}}' '{"a":{"generation":"1","pass_id":null,"ordinal":2}}'; do
+    expect_failure pg_project_readers pg_restore_sql restored '{"current":"v4"}' "$restored" restore_c07
   done
   requests=$single_request
 
@@ -302,22 +331,27 @@ printf 'Mixed-version readiness, initialization, Account.Create and migration pr
         *'c.xmin=o.xmin'*)
           printf '%s\n' "$ack_at" > "$clock/now"
           touch "$clock/ack"
-          printf '[%s]\n' "$v4_current" ;;
+          project_ack_response "[$v4_current]" ;;
         *) return 1 ;;
       esac
     }
     submit_at=74000000000
     ack_at=75000000000
     printf '0\n' > "$clock/now"
-    pg_project_readers pg_admin '' '{"current":"v4"}' "$restored" 2> "$clock/result"
-    [[ $(<"$clock/result") == 'Project ACK group=1 submitted_elapsed_ns=74000000000 confirmed_elapsed_ns=75000000000' ]]
+    pg_project_readers pg_admin '' '{"current":"v4"}' "$restored" restore_c07 2> "$clock/result"
+    expected_ticket='Project ACK ticket scenario=restore_c07 group=1 ordinal=1 generation=1'
+    test "$(sed -n '1p' "$clock/result")" = "$expected_ticket source=selector verifier=v4 result=converged elapsed_ns=1000000000"
+    test "$(sed -n '2p' "$clock/result")" = \
+      'Project ACK group=1 submitted_elapsed_ns=74000000000 confirmed_elapsed_ns=75000000000 scenario=restore_c07'
     ack_at=75000000001
     printf '0\n' > "$clock/now"
-    expect_failure pg_project_readers pg_admin '' '{"current":"v4"}' "$restored"
+    if pg_project_readers pg_admin '' '{"current":"v4"}' "$restored" restore_c07 2> "$clock/result"; then exit 1; fi
+    test "$(sed -n '1p' "$clock/result")" = "$expected_ticket source=selector verifier=v4 result=late_receipt elapsed_ns=1000000001"
     submit_at=75000000001
     printf '0\n' > "$clock/now"
     rm -- "$clock/ack"
-    expect_failure pg_project_readers pg_admin '' '{"current":"v4"}' "$restored"
+    if pg_project_readers pg_admin '' '{"current":"v4"}' "$restored" restore_c07 2> "$clock/result"; then exit 1; fi
+    test "$(sed -n '1p' "$clock/result")" = "$expected_ticket source=unresolved verifier=unresolved result=late_submission elapsed_ns=0"
     test ! -e "$clock/ack"
   )
 
@@ -328,12 +362,12 @@ printf 'Mixed-version readiness, initialization, Account.Create and migration pr
   endpoints='{"items":[{"endpoints":[{"targetRef":{"name":"current"},"conditions":{"ready":true}},
     {"targetRef":{"name":"peer"},"conditions":{"ready":true}}]}]}'
   report="[${v4_current/current/peer}]"
-  pg_mixed_single_revision_reader fixture kaname:current revision image-id v4 0123456789ab
-  expect_failure pg_mixed_single_revision_reader fixture kaname:current revision image-id v3 0123456789ab
+  pg_mixed_single_revision_reader fixture kaname:current revision image-id v4 0123456789ab upgrade
+  expect_failure pg_mixed_single_revision_reader fixture kaname:current revision image-id v3 0123456789ab upgrade
   report="[${v4_current/current/retired}]"
-  expect_failure pg_mixed_single_revision_reader fixture kaname:current revision image-id v4 0123456789ab
+  expect_failure pg_mixed_single_revision_reader fixture kaname:current revision image-id v4 0123456789ab upgrade
   endpoints=$(jq -c '.items[0].endpoints[1].conditions.ready=false' <<< "$endpoints")
   report="[$v4_current]"
-  expect_failure pg_mixed_single_revision_reader fixture kaname:current revision image-id v4 0123456789ab
+  expect_failure pg_mixed_single_revision_reader fixture kaname:current revision image-id v4 0123456789ab upgrade
 )
 printf 'Project queue ACK controls passed for v2/v3, v3/v4, rollout and restore\n'

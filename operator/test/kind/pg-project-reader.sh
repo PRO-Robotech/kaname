@@ -21,70 +21,153 @@ pg_project_clock_ns() {
   python3 -c 'import time; print(time.monotonic_ns())'
 }
 
+# The raw worker is used solely to check the reader version against the ready
+# image map. Downstream code receives only ordinal, generation and enums.
+pg_project_observations() {
+  local tickets=$1 expected=$2 ack=$3
+  jq -rse --argjson tickets "$tickets" --argjson expected "$expected" '
+    select(length==1) | .[0] | select(type=="array") |
+    select(map([.ordinal,.generation]) == ($tickets | [.[] | [.ordinal,.generation]] | sort)) |
+    select(all(.[]; keys==["generation","ordinal","source","status","verifier","worker"] and
+      (.source | IN("selector","p8","unresolved")) and
+      (.status | IN("pending","duplicate_receipt","invalid_origin","invalid_receipt","converged")) and
+      (.verifier | IN(null,"v2","v3","v4")) and (.worker | type | IN("null","string")) and
+      (if (.status | IN("pending","duplicate_receipt")) then
+        .source=="unresolved" and .worker==null and .verifier==null
+      else true end))) |
+    .[] | (.worker as $worker | .verifier as $verifier |
+      if .status!="converged" then .status
+      elif .source=="unresolved" then "invalid_origin"
+      elif $worker==null or $expected[$worker]==null then "unexpected_worker"
+      elif $expected[$worker]!=$verifier then "unexpected_verifier"
+      else "converged" end) as $status |
+    [.ordinal,.generation,.source,(.verifier // "unresolved"),$status] | @tsv' <<< "$ack"
+}
+
+pg_project_log_tickets() {
+  local scenario=$1 round=$2 elapsed=$3 outcomes=$4 failure=$5
+  local ordinal generation source verifier status
+  while IFS=$'\t' read -r ordinal generation source verifier status; do
+    if [[ $failure == late_receipt || $failure == late_submission ||
+          ( $status == pending && $failure != invalid_receipts ) ]]; then
+      status=$failure
+    fi
+    printf 'Project ACK ticket scenario=%s group=%d ordinal=%s generation=%s source=%s verifier=%s result=%s elapsed_ns=%d\n' \
+      "$scenario" "$round" "$ordinal" "$generation" "$source" "$verifier" "$status" "$elapsed" >&2
+  done <<< "$outcomes"
+}
+
 pg_project_readers() {
-  local backend=$1 database=$2 expected=$3 emails=$4 tickets ack seen='[]' round
-  local size verifiers started deadline submitted observed confirmed
+  local backend=$1 database=$2 expected=$3 emails=$4 scenario=$5
+  local tickets ack outcomes parsed ordinal generation source verifier status
+  local size readers round started deadline submitted observed confirmed failure pending invalid
+  local -A seen=()
+  case "$scenario" in
+    previous_only|mixed|upgrade|rollback|restored|restore_c07|restore_i06) ;;
+    *) return 1 ;;
+  esac
   size=$(jq -er 'select(type=="array" and (length==1 or length==4) and (unique|length)==length
-    and all(.[]; test("^aa-[0-9a-f]{12}-(queue|expiry)@kaname[.]example[.]test$"))) | length' <<< "$emails") || return
-  verifiers=$(jq -ce --argjson size "$size" '
-    select(type=="object" and (length==1 or length==2) and all(keys[];test("^[a-z0-9-]+$"))) |
+    and all(.[]; test("\\Aaa-[0-9a-f]{12}-(queue|expiry)@kaname[.]example[.]test\\z"))) | length' <<< "$emails" 2>/dev/null) || return
+  readers=$(jq -ce --argjson size "$size" '
+    select(type=="object" and (length==1 or length==2) and all(keys[];test("\\A[a-z0-9-]+\\z"))) |
     [.[]] | unique | select(
       ($size==1 and (.==["v3"] or .==["v4"])) or
-      ($size==4 and (.==["v2","v3"] or .==["v3","v4"])))' <<< "$expected") || return
-  # The caller maps ready Pods to reader versions by image. One queue ACK
-  # suffices for a homogeneous rollout, and the mixed batch needs both.
-  # Every submitted generation must pass before contributing to coverage.
-  # In particular a fast pod with two free consumers can drain a batch
-  # before a peer's next 250ms poll. Vary the submission phase and count
-  # every receipt, including a valid full pass which absorbed the work.
+      ($size==4 and (.==["v2","v3"] or .==["v3","v4"]))) | length' <<< "$expected" 2>/dev/null) || return
+  # One selector ACK suffices for a homogeneous rollout, and the mixed
+  # batch needs both revisions. Every submitted generation must pass before
+  # contributing to coverage, including generations absorbed by a full pass.
   started=$(pg_project_clock_ns) || return
   deadline=$((started+75000000000))
   for round in 1 2 3 4 5 6 7 8; do
     observed=$(pg_project_clock_ns) || return
     (( observed <= deadline )) || break
-    tickets=$(pg_project_sql "$backend" "$database" request "$emails" |
-      jq -ce --argjson size "$size" 'select(type=="object" and length==$size and
-        all(keys[];test("^[a-zA-Z0-9_-]{1,96}$")) and all(.[]; type=="object" and
-          keys==["generation","pass_id"] and (.generation|test("^[1-9][0-9]*$")) and
-          (.pass_id==null or (.pass_id|test("^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$")))))') || return
+    failure=''
+    # Diagnostics from psql can include statement text, including input IDs.
+    if ! tickets=$(pg_project_sql "$backend" "$database" request "$emails" 2>/dev/null); then
+      failure=submission_error
+    elif ! tickets=$(jq -cse --argjson size "$size" '
+      select(length==1) | .[0] | select(type=="object" and length==$size and
+        all(keys[];test("\\A[a-zA-Z0-9_-]{1,96}\\z")) and all(.[]; type=="object" and
+          keys==["generation","ordinal","pass_id"] and (.generation|test("\\A[1-9][0-9]{0,18}\\z")) and
+          (.pass_id==null or (.pass_id|test("\\A[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}\\z")))) and
+        ([.[].ordinal] | sort)==[range(1;$size+1)])' <<< "$tickets" 2>/dev/null); then
+      failure=invalid_submission
+    fi
     submitted=$(pg_project_clock_ns) || return
+    if [[ -n $failure ]]; then
+      printf 'Project ACK group=%d submitted_elapsed_ns=%d scenario=%s result=%s\n' \
+        "$round" "$((submitted-started))" "$scenario" "$failure" >&2
+      return 1
+    fi
+    outcomes=$(jq -r '[.[]] | sort_by(.ordinal) | .[] |
+      [.ordinal,.generation,"unresolved","unresolved","pending"] | @tsv' <<< "$tickets") || return
+    confirmed=$submitted
     if (( submitted > deadline )); then
-      printf 'Project ACK group=%d submitted_elapsed_ns=%d exceeded the 75s window\n' "$round" "$((submitted-started))" >&2
+      failure=late_submission
+    else
+      while true; do
+        if ! ack=$(pg_project_sql "$backend" "$database" ack "$tickets" 2>/dev/null); then
+          failure=receipt_error
+        fi
+        observed=$(pg_project_clock_ns) || return
+        if [[ -z $failure ]]; then
+          if parsed=$(pg_project_observations "$tickets" "$expected" "$ack" 2>/dev/null); then
+            outcomes=$parsed
+          else
+            failure=invalid_response
+          fi
+        fi
+        confirmed=$(pg_project_clock_ns) || return
+        if (( observed > deadline || confirmed > deadline )); then
+          failure=late_receipt
+          break
+        fi
+        [[ -z $failure ]] || break
+        pending=false
+        invalid=false
+        while IFS=$'\t' read -r ordinal generation source verifier status; do
+          case "$status" in
+            converged) ;;
+            pending) pending=true ;;
+            *) invalid=true ;;
+          esac
+        done <<< "$outcomes"
+        if [[ $invalid == true ]]; then
+          failure=invalid_receipts
+          break
+        fi
+        [[ $pending == true ]] || break
+        if (( confirmed >= deadline )); then
+          failure=receipt_timeout
+          break
+        fi
+        sleep 1
+        observed=$(pg_project_clock_ns) || return
+        if (( observed > deadline )); then
+          confirmed=$observed
+          failure=receipt_timeout
+          break
+        fi
+      done
+    fi
+    pg_project_log_tickets "$scenario" "$round" "$((confirmed-submitted))" "$outcomes" "$failure"
+    if [[ -n $failure ]]; then
+      printf 'Project ACK group=%d submitted_elapsed_ns=%d observed_elapsed_ns=%d scenario=%s result=%s\n' \
+        "$round" "$((submitted-started))" "$((confirmed-started))" "$scenario" "$failure" >&2
       return 1
     fi
-    while true; do
-      ack=$(pg_project_sql "$backend" "$database" ack "$tickets") || return
-      observed=$(pg_project_clock_ns) || return
-      if (( observed > deadline )); then
-        printf 'Project ACK group=%d submitted_elapsed_ns=%d observed_elapsed_ns=%d exceeded the 75s window\n' \
-          "$round" "$((submitted-started))" "$((observed-started))" >&2
-        return 1
-      fi
-      [[ $ack == '"pending"' ]] || break
-      (( observed < deadline )) || { echo "Timed out waiting for project generation $round" >&2; return 1; }
-      sleep 1
-      observed=$(pg_project_clock_ns) || return
-      (( observed <= deadline )) || { echo "Timed out waiting for project generation $round" >&2; return 1; }
-    done
-    seen=$(jq -cse --argjson expected "$expected" --argjson size "$size" --argjson seen "$seen" '
-      select(length==1) | .[0] | select(type=="array" and length==$size and
-      all(.[]; (.worker|type)=="string" and (.sweep|type)=="boolean" and
-        ($expected[.worker] != null and $expected[.worker]==.verifier)))
-      | ([.[] | select(.sweep) | .verifier] + $seen | unique)' <<< "$ack") || return
-    confirmed=$(pg_project_clock_ns) || return
-    if (( confirmed > deadline )); then
-      printf 'Project ACK group=%d submitted_elapsed_ns=%d confirmed_elapsed_ns=%d exceeded the 75s window\n' \
-        "$round" "$((submitted-started))" "$((confirmed-started))" >&2
-      return 1
-    fi
-    printf 'Project ACK group=%d submitted_elapsed_ns=%d confirmed_elapsed_ns=%d\n' \
-      "$round" "$((submitted-started))" "$((confirmed-started))" >&2
-    if [[ $seen == "$verifiers" ]]; then
+    printf 'Project ACK group=%d submitted_elapsed_ns=%d confirmed_elapsed_ns=%d scenario=%s\n' \
+      "$round" "$((submitted-started))" "$((confirmed-started))" "$scenario" >&2
+    while IFS=$'\t' read -r ordinal generation source verifier status; do
+      if [[ $source == selector ]]; then seen[$verifier]=1; fi
+    done <<< "$outcomes"
+    if (( ${#seen[@]} == readers )); then
       return 0
     fi
     (( confirmed < deadline && round < 8 )) || break
     sleep "0.$((100+(round*73)%250))"
   done
-  printf '%s\n' 'Missing a confirmed project verifier on one of the ready revisions' >&2
+  printf 'Missing a confirmed project verifier on one of the ready revisions scenario=%s
+' "$scenario" >&2
   return 1
 }
