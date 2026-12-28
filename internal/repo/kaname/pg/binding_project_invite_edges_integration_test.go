@@ -134,6 +134,8 @@ func testProjectInviteEdge(t *testing.T, withNetwork, changed bool) {
 	close(first.resume)
 
 	var result verificationClaimResult
+	var retryLease projectInviteLease
+	var edgesAtRetry, edgesAfterG int
 	if changed {
 		retry := sweep.pause(t)
 		require.Equal(t, "global", retry.args[0])
@@ -151,9 +153,11 @@ func testProjectInviteEdge(t *testing.T, withNetwork, changed bool) {
 			currentMirror, edges := checkProjectInviteNetwork(t, r, subject, network, project, 1)
 			require.Equal(t, mirrorXID, currentMirror)
 			require.Equal(t, edgesAfter, edges)
+			edgesAtRetry = edges
 		}
 		checkProjectBirthDecision(t, r, target, project, 0)
-		require.Equal(t, originalWorker, assertProjectInviteLease(t, r, claim))
+		retryLease = readProjectInviteLease(t, r, claim)
+		require.Equal(t, originalWorker, retryLease.worker)
 		close(retry.resume)
 		sweep.finish(t, 2, 1, inviteRebaseCall)
 		require.Len(t, claim.Observation.Attempts, 2)
@@ -170,6 +174,7 @@ func testProjectInviteEdge(t *testing.T, withNetwork, changed bool) {
 		currentMirror, edges := checkProjectInviteNetwork(t, r, subject, network, project, wantEdges)
 		require.Equal(t, mirrorXID, currentMirror)
 		require.Equal(t, edgesAfter, edges)
+		edgesAfterG = edges
 		networkAfterG = checkProjectInviteVerb(t, r, subject, "vpc_network", network, changed)
 	}
 	if !changed {
@@ -181,11 +186,17 @@ func testProjectInviteEdge(t *testing.T, withNetwork, changed bool) {
 	evidence.Personal = &personal
 	if withNetwork {
 		evidence.EdgesBefore, evidence.EdgesAfter = &edgesBefore, &edgesAfter
+		evidence.EdgesAfterG = &edgesAfterG
 		evidence.NetworkBefore, evidence.NetworkAfterG = &networkBefore, &networkAfterG
-		if !changed {
+		if changed {
+			evidence.EdgesAtRetry = &edgesAtRetry
+			evidence.RetryLease, evidence.RetryApplied = &retryLease.live, &retryLease.applied
+			evidence.RetryReceipt, evidence.RetryACK = &retryLease.receipt, &retryLease.ack
+		} else {
 			currentMirror, edges := checkProjectInviteNetwork(t, r, subject, network, project, wantEdges)
 			require.Equal(t, mirrorXID, currentMirror)
 			require.Equal(t, edgesAfter, edges)
+			evidence.EdgesAfterFollow = &edges
 			networkAfterFollow := checkProjectInviteVerb(t, r, subject, "vpc_network", network, false)
 			evidence.NetworkAfterFollow = &networkAfterFollow
 		}
@@ -201,15 +212,30 @@ func projectInviteCapturedProject(input verificationCaptureInput, project string
 
 func assertProjectInviteLease(t *testing.T, r protocolRig, claim seed.BindingClaim) string {
 	t.Helper()
-	verificationAssertUnapplied(t, r, claim)
-	var live bool
-	var worker string
+	return readProjectInviteLease(t, r, claim).worker
+}
+
+type projectInviteLease struct {
+	worker                      string
+	live, applied, receipt, ack bool
+}
+
+func readProjectInviteLease(t *testing.T, r protocolRig, claim seed.BindingClaim) projectInviteLease {
+	t.Helper()
+	var lease projectInviteLease
 	require.NoError(t, r.runtime.QueryRow(r.ctx, `SELECT (requested=$2 AND lease_generation=$2
-		AND lease_token=$3::uuid AND lease_until>clock_timestamp()) IS TRUE, coalesce(holder,'')
-		FROM ONLY kaname.binding_reconcile_work WHERE binding_id=$1`, claim.ID, claim.Generation, claim.Token).Scan(&live, &worker))
-	require.True(t, live, "the same live lease still owns the unchanged generation")
-	require.NotEmpty(t, worker)
-	return worker
+		AND lease_token=$3::uuid AND lease_until>clock_timestamp()) IS TRUE, coalesce(holder,''),
+		applied_generation IS NOT DISTINCT FROM $2,
+		EXISTS (SELECT FROM ONLY kaname.binding_reconcile_completion WHERE binding_id=$1 AND generation=$2),
+		completed >= $2
+		FROM ONLY kaname.binding_reconcile_work WHERE binding_id=$1`, claim.ID, claim.Generation, claim.Token).
+		Scan(&lease.live, &lease.worker, &lease.applied, &lease.receipt, &lease.ack))
+	require.True(t, lease.live, "the same live lease still owns the unchanged generation")
+	require.NotEmpty(t, lease.worker)
+	require.False(t, lease.applied)
+	require.False(t, lease.receipt)
+	require.False(t, lease.ack)
+	return lease
 }
 
 func prepareProjectInviteRecovery(t *testing.T, w sevenCRUDPublicWorld, seat *kanamepg.Repository, pending registration.Output,

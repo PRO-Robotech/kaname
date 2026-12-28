@@ -336,6 +336,65 @@ func testBindingProjectInviteActivationIntervals(t *testing.T) {
 	t.Helper()
 	testProjectInviteEdges(t)
 
+	var homeControl string
+	for _, name := range []string{
+		"same_home_pair", "mixed_registration_and_account_create", "foreign_home_generation",
+		"home_dependency_control", "home_dependency",
+		"changed_binding_dependency_control", "changed_binding_dependency",
+		"missing_history_control", "missing_history",
+		"takeover_before_rebase_control", "takeover_before_rebase",
+		"expired_at_commit_control", "expired_at_commit",
+	} {
+		t.Run(name, func(t *testing.T) {
+			testProjectInviteInterval(t, name, func(inventory string) {
+				t.Helper()
+				if name == "home_dependency_control" {
+					homeControl = inventory
+				} else {
+					require.NotEmpty(t, homeControl, "run the home control before its changed side")
+					require.Equal(t, homeControl, inventory, "home dependency must be the only change")
+				}
+			})
+		})
+	}
+}
+
+// Every paired case starts with the same logical data in its own database.
+// Fresh account and project IDs differ across databases. Compare all epoch
+// revisions, project keys and materialized decisions using stable account
+// names, plus the source and coordinate counts of the actual initial capture.
+func projectInviteInventory(t *testing.T, r protocolRig, target bindingPublicationTarget, input verificationCaptureInput,
+	inviterHome domain.AccountID, inviter domain.UserID,
+) string {
+	t.Helper()
+	var inventory string
+	// The inviter's personal account gets a new name on every registration.
+	// Identify just that row by its actual owner and account, preserving
+	// the names and scopes of all other accounts.
+	require.NoError(t, r.admin.QueryRow(r.ctx, `WITH account_keys AS (
+		SELECT id,CASE WHEN id=$4 AND owner_user_id=$5 THEN '@inviter' ELSE name END AS name
+		FROM ONLY kaname.accounts
+	) SELECT jsonb_build_array(
+		ARRAY(SELECT jsonb_build_array(coalesce(a.name,e.scope),e.revision)
+			FROM ONLY kaname.authority_binding_epoch e LEFT JOIN account_keys a ON a.id=e.scope
+			ORDER BY 1),
+		ARRAY(SELECT jsonb_build_array(a.name,p.name)
+			FROM ONLY kaname.projects p JOIN account_keys a ON a.id=p.account_id
+			ORDER BY 1),
+		ARRAY(SELECT jsonb_build_array(a.name,p.name,m.verification_status)
+			FROM ONLY kaname.access_binding_target_members m
+			JOIN ONLY kaname.projects p ON p.id=m.object_id
+			JOIN account_keys a ON a.id=p.account_id
+			WHERE m.binding_id=$1 AND m.object_type='iam.project' ORDER BY 1),
+		(SELECT count(*) FROM ONLY kaname_reconcile.binding_invite_confirmation_delta),
+		$2::int,$3::int
+	)::text`, target.binding, len(input.Sources), len(input.Coordinates), inviterHome, inviter).Scan(&inventory))
+	require.Contains(t, inventory, `"@inviter"`)
+	return inventory
+}
+
+func testProjectInviteInterval(t *testing.T, name string, recordInventory func(string)) {
+	t.Helper()
 	var independentTarget, homeTarget bindingPublicationTarget
 	var invitationHome, controlHome, importedHome domain.Account
 	var owner string
@@ -349,6 +408,9 @@ func testBindingProjectInviteActivationIntervals(t *testing.T) {
 		invitationHome, _ = sevenCRUDSeedAccount(t, r, "invite-confirmation-home")
 		controlHome, _ = sevenCRUDSeedAccount(t, r, "invite-control-home")
 		homeTarget = seedBindingPublicationTarget(t, r, string(invitationHome.ID), "invite_home_dependency", "project")
+		if name != "foreign_home_generation" {
+			return
+		}
 		// Model a pre-existing epoch imported from a database whose transaction
 		// counter was ahead of this cluster. Only the fixture's generation is
 		// set before activation. The confirmation, history and both snapshots
@@ -360,7 +422,6 @@ func testBindingProjectInviteActivationIntervals(t *testing.T) {
 		require.NoError(t, err)
 		require.EqualValues(t, 1, tag.RowsAffected())
 	})
-	base := context.WithoutCancel(w.ctx)
 	f := bindingLocalEpochFixture{sevenCRUDPublicWorld: w, store: personalBootstrapRegistrationStore(t, w.r, seat)}
 	registrar, _, _ := admissionRegistrar(t, w.r, regStore{inner: f.store})
 	invite := newProjectInviteUseCase(t, w)
@@ -371,201 +432,201 @@ func testBindingProjectInviteActivationIntervals(t *testing.T) {
 	require.NotEqual(t, w.r.a, string(independentHome))
 	require.NoError(t, bindingStageEngine(t, w.r, nil).SweepBinding(w.ctx, independentTarget.binding))
 
-	for _, name := range []string{
-		"same_home_pair", "mixed_registration_and_account_create", "foreign_home_generation",
-		"home_dependency_control", "home_dependency",
-		"changed_binding_dependency_control", "changed_binding_dependency",
-		"missing_history_control", "missing_history",
-		"takeover_before_rebase_control", "takeover_before_rebase",
-		"expired_at_commit_control", "expired_at_commit",
-	} {
-		t.Run(name, func(t *testing.T) {
-			scenario, control := strings.CutSuffix(name, "_control")
-			f := f
-			r := bindingFunctionalRequestRig(t, f.r, base)
-			f.r, f.ctx = r, r.ctx
-			target := independentTarget
-			actor, home := inviterID, independentHome
-			switch name {
-			case "foreign_home_generation":
-				actor, home = importedHome.OwnerUserID, importedHome.ID
-			case "home_dependency_control":
-				actor, home = controlHome.OwnerUserID, controlHome.ID
-			case "home_dependency":
-				actor, home = invitationHome.OwnerUserID, invitationHome.ID
-			}
-			if scenario == "home_dependency" {
-				target = homeTarget
-				require.NoError(t, bindingStageEngine(t, r, nil).SweepBinding(r.ctx, target.binding))
-			}
-			pending := prepareProjectInvite(t, f.sevenCRUDPublicWorld, invite, registrar, actor, home,
-				fmt.Sprintf("project-sweep-%s@example.invalid", strings.ReplaceAll(name, "_", "-")))
-			if scenario == "takeover_before_rebase" || scenario == "expired_at_commit" {
-				publish := func() string {
-					return activateProjectInvite(t, f, pending, true).project
-				}
-				atCommit := scenario == "expired_at_commit"
-				var evidence projectInviteEvidence
-				if control {
-					evidence = checkProjectBirthLease(t, r, target, atCommit, false, publish)
-				} else {
-					evidence = checkProjectBirthLeaseLoss(t, r, target, atCommit, publish)
-				}
-				evidence.log(t)
-				return
-			}
-			var second registration.Output
-			if name == "same_home_pair" {
-				second = prepareProjectInvite(t, f.sevenCRUDPublicWorld, invite, registrar, actor, home,
-					"project-sweep-same-home-second@example.invalid")
-			}
+	scenario, control := strings.CutSuffix(name, "_control")
+	r := bindingFunctionalRequestRig(t, f.r, context.WithoutCancel(w.ctx))
+	f.r, f.ctx = r, r.ctx
+	target := independentTarget
+	actor, home := inviterID, independentHome
+	var pending registration.Output
+	if scenario == "home_dependency" {
+		target = homeTarget
+		require.NoError(t, bindingStageEngine(t, r, nil).SweepBinding(r.ctx, target.binding))
+		// Prepare both homes in the same order in each fixture. Only the
+		// selected confirmation may change which account intersects the keys.
+		outside := prepareProjectInvite(t, f.sevenCRUDPublicWorld, invite, registrar,
+			controlHome.OwnerUserID, controlHome.ID, "project-sweep-outside@example.invalid")
+		inside := prepareProjectInvite(t, f.sevenCRUDPublicWorld, invite, registrar,
+			invitationHome.OwnerUserID, invitationHome.ID, "project-sweep-inside@example.invalid")
+		pending = inside
+		if control {
+			pending = outside
+		}
+		home = pending.View.User.AccountID
+	} else {
+		if name == "foreign_home_generation" {
+			actor, home = importedHome.OwnerUserID, importedHome.ID
+		}
+		pending = prepareProjectInvite(t, f.sevenCRUDPublicWorld, invite, registrar, actor, home,
+			fmt.Sprintf("project-sweep-%s@example.invalid", strings.ReplaceAll(scenario, "_", "-")))
+	}
+	if scenario == "takeover_before_rebase" || scenario == "expired_at_commit" {
+		publish := func() string {
+			return activateProjectInvite(t, f, pending, true).project
+		}
+		atCommit := scenario == "expired_at_commit"
+		var evidence projectInviteEvidence
+		if control {
+			evidence = checkProjectBirthLease(t, r, target, atCommit, false, publish)
+		} else {
+			evidence = checkProjectBirthLeaseLoss(t, r, target, atCommit, publish)
+		}
+		evidence.log(t)
+		return
+	}
+	var second registration.Output
+	if name == "same_home_pair" {
+		second = prepareProjectInvite(t, f.sevenCRUDPublicWorld, invite, registrar, actor, home,
+			"project-sweep-same-home-second@example.invalid")
+	}
 
-			queue, claim := claimVerificationTarget(t, r, target.binding)
-			claim.Observation = &seed.BindingObservation{}
-			needsFreshCensus := name == "home_dependency" || name == "changed_binding_dependency" || name == "missing_history"
-			pauses := []string{verificationEntry}
-			if needsFreshCensus {
-				pauses = append(pauses, verificationEntry)
-			}
-			sweep := startVerificationSweep(t, r, claim, false, pauses...)
-			first := sweep.pause(t)
-			require.Equal(t, "global", first.args[0])
-			require.Equal(t, 1, sweep.censuses)
-			input := sweep.captureInput(t)
-			require.Equal(t, string(target.binding), input.Binding)
-			var anchorAccount string
-			require.NoError(t, r.runtime.QueryRow(r.ctx, `SELECT p.account_id
-				FROM ONLY kaname.access_bindings b JOIN ONLY kaname.projects p ON p.id=b.resource_id
-				WHERE b.id=$1 AND b.resource_type='project'`, target.binding).Scan(&anchorAccount))
-			require.Equal(t, name == "home_dependency", anchorAccount == string(home))
-			var dependencies []string
-			if scenario == "home_dependency" {
-				sourceAndAnchorKeys, subjectKeys := projectBindingDependencyKeys(t, r, input)
-				dependencies = append(sourceAndAnchorKeys, subjectKeys...)
-				require.Contains(t, dependencies, string(invitationHome.ID))
-				require.NotContains(t, dependencies, string(controlHome.ID))
-				require.NotContains(t, dependencies, string(importedHome.ID))
-				// Only the intersection changes. Neither participant of this
-				// pair carries the imported epoch from foreign_home_generation.
-				var localHomes int
-				require.NoError(t, r.admin.QueryRow(r.ctx, `SELECT count(*)
-					FROM ONLY kaname.authority_binding_epoch
-					WHERE scope IN ($1,$2) AND generation::xid8 < pg_snapshot_xmax(pg_current_snapshot())`,
-					invitationHome.ID, controlHome.ID).Scan(&localHomes))
-				require.Equal(t, 2, localHomes)
-			}
+	queue, claim := claimVerificationTarget(t, r, target.binding)
+	claim.Observation = &seed.BindingObservation{}
+	needsFreshCensus := name == "home_dependency" || name == "changed_binding_dependency" || name == "missing_history"
+	pauses := []string{verificationEntry}
+	if needsFreshCensus {
+		pauses = append(pauses, verificationEntry)
+	}
+	sweep := startVerificationSweep(t, r, claim, false, pauses...)
+	first := sweep.pause(t)
+	require.Equal(t, "global", first.args[0])
+	require.Equal(t, 1, sweep.censuses)
+	input := sweep.captureInput(t)
+	require.Equal(t, string(target.binding), input.Binding)
+	var anchorAccount string
+	require.NoError(t, r.runtime.QueryRow(r.ctx, `SELECT p.account_id
+		FROM ONLY kaname.access_bindings b JOIN ONLY kaname.projects p ON p.id=b.resource_id
+		WHERE b.id=$1 AND b.resource_type='project'`, target.binding).Scan(&anchorAccount))
+	require.Equal(t, name == "home_dependency", anchorAccount == string(home))
+	var dependencies []string
+	if scenario == "home_dependency" {
+		sourceAndAnchorKeys, subjectKeys := projectBindingDependencyKeys(t, r, input)
+		dependencies = append(sourceAndAnchorKeys, subjectKeys...)
+		require.Contains(t, dependencies, string(invitationHome.ID))
+		require.NotContains(t, dependencies, string(controlHome.ID))
+		recordInventory(projectInviteInventory(t, r, target, input, independentHome, inviterID))
+		// Only the intersection changes. Neither participant of this
+		// pair carries the imported epoch from foreign_home_generation.
+		var localHomes int
+		require.NoError(t, r.admin.QueryRow(r.ctx, `SELECT count(*)
+			FROM ONLY kaname.authority_binding_epoch
+			WHERE scope IN ($1,$2) AND generation::xid8 < pg_snapshot_xmax(pg_current_snapshot())`,
+			invitationHome.ID, controlHome.ID).Scan(&localHomes))
+		require.Equal(t, 2, localHomes)
+	}
 
-			before := readProjectInviteConfirmationEpochs(t, r)
-			var activated projectInviteConfirmationDelta
-			if name == "missing_history" {
-				holder, err := r.admin.Begin(r.ctx)
-				require.NoError(t, err)
-				lifecycleRollback(t, holder)
-				_, err = holder.Exec(r.ctx, `LOCK TABLE ONLY kaname_reconcile.binding_invite_confirmation_delta IN SHARE MODE`)
-				require.NoError(t, err)
-				activated = activateProjectInvite(t, f, pending, false)
-				require.NoError(t, holder.Rollback(r.ctx))
-				require.Zero(t, sevenCRUDCount(t, f.sevenCRUDPublicWorld, `SELECT count(*)
-					FROM ONLY kaname_reconcile.binding_invite_confirmation_delta WHERE keys[1]=$1`, pending.View.User.ID))
-			} else {
-				activated = activateProjectInvite(t, f, pending, true)
-			}
-			require.NotEqual(t, target.user, string(pending.View.User.ID))
-			require.False(t, projectInviteCapturedProject(input, activated.project))
-			if scenario == "home_dependency" {
-				var intersections []string
-				require.NoError(t, r.admin.QueryRow(r.ctx, `SELECT ARRAY(
-					SELECT DISTINCT key FROM unnest(d.keys) AS keys(key) WHERE key=ANY($3::text[]) ORDER BY key)
-					FROM ONLY kaname_reconcile.binding_invite_confirmation_delta d WHERE d.keys[1]=$1 AND d.keys[3]=$2`,
-					pending.View.User.ID, activated.project, dependencies).Scan(&intersections))
-				if control {
-					require.Empty(t, intersections)
-				} else {
-					require.Equal(t, []string{string(home)}, intersections)
-				}
-			}
-			projects := []string{activated.project}
-			switch name {
-			case "foreign_home_generation":
-				var beyond bool
-				require.NoError(t, r.admin.QueryRow(r.ctx, `SELECT generation::xid8>pg_snapshot_xmax(pg_current_snapshot())
-					FROM ONLY kaname.authority_binding_epoch WHERE scope=$1`, home).Scan(&beyond))
-				require.True(t, beyond, "the stored generation cannot refer to this cluster's local activation")
-			case "same_home_pair":
-				other := activateProjectInvite(t, f, second, true)
-				require.Equal(t, activated.home, other.home)
-				require.NotEqual(t, activated.birthXID, other.birthXID)
-				require.NotEqual(t, activated.account, other.account)
-				projects = append(projects, other.project)
-				after := readProjectInviteConfirmationEpochs(t, r)
-				require.EqualValues(t, 4, after.root-before.root)
-				require.EqualValues(t, 2, after.scopes[activated.home].Revision-before.scopes[activated.home].Revision)
-				require.EqualValues(t, 2, after.count-before.count)
-			case "mixed_registration_and_account_create":
-				fresh := registerAndConfirmProjectInvitePeer(t, f, registrar, "project-sweep-mixed-fresh@example.invalid")
-				created := createProjectBirthAccount(t, f.sevenCRUDPublicWorld, seat, string(inviterID))
-				projects = append(projects, fresh.project, created.GetDefaultProjectId())
-				after := readProjectInviteConfirmationEpochs(t, r)
-				require.EqualValues(t, 3, after.count-before.count)
-				require.Equal(t, 2+fresh.covered(), after.root-before.root)
-			case "changed_binding_dependency":
-				beforeChange := readProjectAccountCreateEpochs(t, r)
-				updateProjectBirthBinding(t, f.sevenCRUDPublicWorld, owner, target.binding)
-				afterChange := readProjectAccountCreateEpochs(t, r)
-				require.Greater(t, afterChange.sum, beforeChange.sum)
-				require.Equal(t, beforeChange.count, afterChange.count)
-			}
-			for _, project := range projects {
-				checkProjectBirthDecision(t, r, target, project, 0)
-			}
-			originalWorker := assertProjectInviteLease(t, r, claim)
-			close(first.resume)
+	before := readProjectInviteConfirmationEpochs(t, r)
+	var activated projectInviteConfirmationDelta
+	if name == "missing_history" {
+		holder, err := r.admin.Begin(r.ctx)
+		require.NoError(t, err)
+		lifecycleRollback(t, holder)
+		_, err = holder.Exec(r.ctx, `LOCK TABLE ONLY kaname_reconcile.binding_invite_confirmation_delta IN SHARE MODE`)
+		require.NoError(t, err)
+		activated = activateProjectInvite(t, f, pending, false)
+		require.NoError(t, holder.Rollback(r.ctx))
+		require.Zero(t, sevenCRUDCount(t, f.sevenCRUDPublicWorld, `SELECT count(*)
+			FROM ONLY kaname_reconcile.binding_invite_confirmation_delta WHERE keys[1]=$1`, pending.View.User.ID))
+	} else {
+		activated = activateProjectInvite(t, f, pending, true)
+	}
+	require.NotEqual(t, target.user, string(pending.View.User.ID))
+	require.False(t, projectInviteCapturedProject(input, activated.project))
+	if scenario == "home_dependency" {
+		var intersections []string
+		require.NoError(t, r.admin.QueryRow(r.ctx, `SELECT ARRAY(
+			SELECT DISTINCT key FROM unnest(d.keys) AS keys(key) WHERE key=ANY($3::text[]) ORDER BY key)
+			FROM ONLY kaname_reconcile.binding_invite_confirmation_delta d WHERE d.keys[1]=$1 AND d.keys[3]=$2`,
+			pending.View.User.ID, activated.project, dependencies).Scan(&intersections))
+		if control {
+			require.Empty(t, intersections)
+		} else {
+			require.Equal(t, []string{string(home)}, intersections)
+		}
+	}
+	projects := []string{activated.project}
+	switch name {
+	case "foreign_home_generation":
+		var beyond bool
+		require.NoError(t, r.admin.QueryRow(r.ctx, `SELECT generation::xid8>pg_snapshot_xmax(pg_current_snapshot())
+			FROM ONLY kaname.authority_binding_epoch WHERE scope=$1`, home).Scan(&beyond))
+		require.True(t, beyond, "the stored generation cannot refer to this cluster's local activation")
+	case "same_home_pair":
+		other := activateProjectInvite(t, f, second, true)
+		require.Equal(t, activated.home, other.home)
+		require.NotEqual(t, activated.birthXID, other.birthXID)
+		require.NotEqual(t, activated.account, other.account)
+		projects = append(projects, other.project)
+		after := readProjectInviteConfirmationEpochs(t, r)
+		require.EqualValues(t, 4, after.root-before.root)
+		require.EqualValues(t, 2, after.scopes[activated.home].Revision-before.scopes[activated.home].Revision)
+		require.EqualValues(t, 2, after.count-before.count)
+	case "mixed_registration_and_account_create":
+		fresh := registerAndConfirmProjectInvitePeer(t, f, registrar, "project-sweep-mixed-fresh@example.invalid")
+		created := createProjectBirthAccount(t, f.sevenCRUDPublicWorld, seat, string(inviterID))
+		projects = append(projects, fresh.project, created.GetDefaultProjectId())
+		after := readProjectInviteConfirmationEpochs(t, r)
+		require.EqualValues(t, 3, after.count-before.count)
+		require.Equal(t, 2+fresh.covered(), after.root-before.root)
+	case "changed_binding_dependency":
+		beforeChange := readProjectAccountCreateEpochs(t, r)
+		updateProjectBirthBinding(t, f.sevenCRUDPublicWorld, owner, target.binding)
+		afterChange := readProjectAccountCreateEpochs(t, r)
+		require.Greater(t, afterChange.sum, beforeChange.sum)
+		require.Equal(t, beforeChange.count, afterChange.count)
+	}
+	for _, project := range projects {
+		checkProjectBirthDecision(t, r, target, project, 0)
+	}
+	originalWorker := assertProjectInviteLease(t, r, claim)
+	close(first.resume)
 
-			var result verificationClaimResult
-			if needsFreshCensus {
-				retry := sweep.pause(t)
-				require.Equal(t, "global", retry.args[0])
-				require.Equal(t, 2, sweep.censuses)
-				require.Equal(t, 1, sweep.rebases)
-				require.Len(t, sweep.conflicts, 1)
-				require.Contains(t, sweep.conflicts[0], inviteRebaseCall)
-				require.Zero(t, sweep.applies)
-				require.Len(t, sweep.captures, 2)
-				var fresh verificationCaptureInput
-				require.NoError(t, json.Unmarshal(sweep.captures[1], &fresh))
-				require.Equal(t, string(target.binding), fresh.Binding)
-				require.True(t, projectInviteCapturedProject(fresh, activated.project))
-				require.Equal(t, originalWorker, assertProjectInviteLease(t, r, claim))
-				checkProjectBirthDecision(t, r, target, activated.project, 0)
-				close(retry.resume)
-				sweep.finish(t, 2, 1, inviteRebaseCall)
-				require.Len(t, claim.Observation.Attempts, 2)
-				require.Equal(t, "v4", claim.Observation.Attempts[1].ProjectVerifier)
-				result = verificationFinishClaim(t, r, queue, claim)
-				assertProjectInviteWork(t, r, claim, claim.Generation, claim.Generation)
-			} else {
-				sweep.finish(t, 1, 1, "")
-				require.Equal(t, 1, sweep.rebases)
-				require.Len(t, claim.Observation.Attempts, 1)
-				require.Equal(t, "v4", claim.Observation.Attempts[0].ProjectVerifier)
-				for _, project := range projects {
-					checkProjectBirthDecision(t, r, target, project, 0)
-				}
-				result = verificationFinishClaim(t, r, queue, claim)
-				assertProjectInviteWork(t, r, claim, claim.Generation+1, claim.Generation)
-
-				finishProjectBirthOnNextWorker(t, r, target, claim)
-			}
-			require.Equal(t, originalWorker, result.worker)
-			decision := checkProjectBirthDecision(t, r, target, activated.project, 1)
-			for _, project := range projects[1:] {
-				checkProjectBirthDecision(t, r, target, project, 1)
-			}
-			switch scenario {
-			case "home_dependency", "changed_binding_dependency", "missing_history":
-				readProjectInviteEvidence(t, r, claim, originalWorker, sweep.censuses, result, decision, control).log(t)
-			}
-		})
+	var result verificationClaimResult
+	if needsFreshCensus {
+		retry := sweep.pause(t)
+		require.Equal(t, "global", retry.args[0])
+		require.Equal(t, 2, sweep.censuses)
+		require.Equal(t, 1, sweep.rebases)
+		require.Len(t, sweep.conflicts, 1)
+		require.Contains(t, sweep.conflicts[0], inviteRebaseCall)
+		require.Zero(t, sweep.applies)
+		require.Len(t, sweep.captures, 2)
+		var fresh verificationCaptureInput
+		require.NoError(t, json.Unmarshal(sweep.captures[1], &fresh))
+		require.Equal(t, string(target.binding), fresh.Binding)
+		require.True(t, projectInviteCapturedProject(fresh, activated.project))
+		require.Equal(t, originalWorker, assertProjectInviteLease(t, r, claim))
+		checkProjectBirthDecision(t, r, target, activated.project, 0)
+		close(retry.resume)
+		sweep.finish(t, 2, 1, inviteRebaseCall)
+		require.Len(t, claim.Observation.Attempts, 2)
+		require.Equal(t, "v4", claim.Observation.Attempts[1].ProjectVerifier)
+		result = verificationFinishClaim(t, r, queue, claim)
+		assertProjectInviteWork(t, r, claim, claim.Generation, claim.Generation)
+	} else {
+		sweep.finish(t, 1, 1, "")
+		require.Equal(t, 1, sweep.rebases)
+		require.Len(t, claim.Observation.Attempts, 1)
+		require.Equal(t, "v4", claim.Observation.Attempts[0].ProjectVerifier)
+		for _, project := range projects {
+			checkProjectBirthDecision(t, r, target, project, 0)
+		}
+		result = verificationFinishClaim(t, r, queue, claim)
+		assertProjectInviteWork(t, r, claim, claim.Generation+1, claim.Generation)
+		// ACK g must leave every new project for the next generation.
+		// Check the boundary before the next worker can publish anything.
+		for _, project := range projects {
+			checkProjectBirthDecision(t, r, target, project, 0)
+		}
+		finishProjectBirthOnNextWorker(t, r, target, claim)
+	}
+	require.Equal(t, originalWorker, result.worker)
+	decision := checkProjectBirthDecision(t, r, target, activated.project, 1)
+	for _, project := range projects[1:] {
+		checkProjectBirthDecision(t, r, target, project, 1)
+	}
+	switch scenario {
+	case "home_dependency", "changed_binding_dependency", "missing_history":
+		readProjectInviteEvidence(t, r, claim, originalWorker, sweep.censuses, result, decision, control).log(t)
 	}
 }
 
@@ -582,6 +643,13 @@ type projectInviteEvidence struct {
 	Audits             int   `json:"audits"`
 	EdgesBefore        *int  `json:"edges_before,omitempty"`
 	EdgesAfter         *int  `json:"edges_after,omitempty"`
+	EdgesAtRetry       *int  `json:"edges_at_retry,omitempty"`
+	RetryLease         *bool `json:"retry_lease,omitempty"`
+	RetryApplied       *bool `json:"retry_applied,omitempty"`
+	RetryReceipt       *bool `json:"retry_receipt,omitempty"`
+	RetryACK           *bool `json:"retry_ack,omitempty"`
+	EdgesAfterG        *int  `json:"edges_after_g,omitempty"`
+	EdgesAfterFollow   *int  `json:"edges_after_follow,omitempty"`
 	NetworkBefore      *bool `json:"network_before,omitempty"`
 	NetworkAfterG      *bool `json:"network_after_g,omitempty"`
 	NetworkAfterFollow *bool `json:"network_after_follow,omitempty"`

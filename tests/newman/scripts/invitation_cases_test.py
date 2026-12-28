@@ -30,10 +30,13 @@ INVITE_PAIR_SIDES = (
 CASE_DETAILS = {
     "absent_incoming_dependency_control": {
         "edges_before": 0, "edges_after": 0, "network_before": False,
+        "edges_after_g": 0, "edges_after_follow": 0,
         "network_after_g": False, "network_after_follow": False, "personal": True,
     },
     "absent_incoming_dependency": {
         "edges_before": 0, "edges_after": 1, "network_before": False,
+        "edges_at_retry": 1, "retry_lease": True, "retry_applied": False,
+        "retry_receipt": False, "retry_ack": False, "edges_after_g": 1,
         "network_after_g": True, "personal": True,
     },
     "recovery_activation_control": {"personal": True, "history": 1},
