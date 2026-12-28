@@ -1630,6 +1630,7 @@ def test_binding_verification_step_requires_real_pass_lines(own_job, tmp_path, v
     ("missing", "TestBindingRegistrationCommitObserver/session-subtransaction"),
     ("missing", "TestBindingRegistrationCommitObserver/selector-role"),
     ("wrong-log", "TestBindingRegistrationCommitObserver/selector-role"),
+    ("missing", "TestBindingRegistrationCommitObserver/root-waits"),
     ("missing", "TestReconcileAttemptsMigrationRoundTrip"),
     ("missing", "TestBindingWorkersActiveActive"),
 ])
@@ -1644,7 +1645,7 @@ def test_active_active_pg_waits_for_both_databases(own_job, tmp_path, verdict, t
         "TestRoleGen1EnrolledWriterPublicCreateUpdate": "verified-creation-history",
         "TestBindingStageSpoolVerifierColumnGrants": "split_roles command_batches_and_rollback same_owner broad_default_grants",
         "TestBindingStageSessionCleanup": "reuse reset-error reset-timeout cancel-during-reset commit-error early-return",
-        "TestBindingRegistrationCommitObserver": "rollback delivery other-transaction session-subtransaction audit-subtransaction duplicate async selector-role",
+        "TestBindingRegistrationCommitObserver": "rollback delivery other-transaction session-subtransaction audit-subtransaction duplicate async selector-role root-waits",
         "TestBindingStageOneSlotAndSaturatedPoolCompleteOrCancelWithoutLeaks":
             "one-slot two-saturated-slots cancel-saturated-slots",
         "TestBindingStageIndependentAccountsDoNotUpgradeGlobalEpoch": "cluster_split_signed cluster_split_compatibility",

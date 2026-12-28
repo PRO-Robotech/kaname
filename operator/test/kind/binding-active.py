@@ -88,6 +88,24 @@ def read(path):
     return json.loads(path.read_text(encoding="utf8"))
 
 
+def root_wait_minutes(start, observations):
+    fields = ("shared_waiters", "exclusive_waiters", "oldest_wait_ms", "blocking_holders")
+    minutes = [{"minute": minute, "samples": 0, **{f"max_{field}": 0 for field in fields}}
+               for minute in range(DURATION // 60)]
+    for at, waits in observations:
+        offset = at - start
+        if not 0 <= offset < DURATION or type(waits) is not dict:
+            continue
+        if not all(type(waits.get(field)) is int and waits[field] >= 0 for field in fields):
+            continue
+        minute = minutes[int(offset // 60)]
+        minute["samples"] += 1
+        for field in fields:
+            key = f"max_{field}"
+            minute[key] = max(minute[key], waits[field])
+    return minutes
+
+
 def wait_for(description, timeout, check, poll=1):
     return wait_until(description, time.monotonic() + timeout, lambda _: check(), poll)
 
@@ -398,6 +416,24 @@ class Installation:
             SELECT json_build_object(
               'at',extract(epoch FROM statement_timestamp()),
               'root_revision',(kaname.authority_binding_epoch_read(ARRAY[]::text[])->>'')::bigint,
+              'root_advisory_waits',(
+                WITH root_locks AS MATERIALIZED (
+                  SELECT mode,granted,waitstart,pid,virtualtransaction FROM pg_locks
+                  WHERE locktype='advisory'
+                    AND database=(SELECT oid FROM pg_database WHERE datname=current_database())
+                    AND classid=1262569283::oid AND objid=0 AND objsubid=2
+                    AND mode IN ('ShareLock','ExclusiveLock')
+                )
+                SELECT json_build_object(
+                  'shared_waiters',count(*) FILTER (WHERE mode='ShareLock'),
+                  'exclusive_waiters',count(*) FILTER (WHERE mode='ExclusiveLock'),
+                  'oldest_wait_ms',greatest(0,floor(extract(epoch FROM clock_timestamp()-min(waitstart))*1000))::bigint,
+                  -- Count distinct granted holders that conflict in this snapshot.
+                  'blocking_holders',(SELECT count(DISTINCT (h.pid,h.virtualtransaction))
+                    FROM root_locks h WHERE h.granted AND EXISTS (
+                      SELECT 1 FROM root_locks w WHERE NOT w.granted AND w.pid IS DISTINCT FROM h.pid
+                        AND (h.mode='ExclusiveLock' OR w.mode='ExclusiveLock')))
+                ) FROM root_locks WHERE NOT granted),
               'connections',(SELECT json_build_object(
                   'open',count(*),'active',count(*) FILTER(WHERE state='active'),
                   'waiting',count(*) FILTER(WHERE wait_event_type='Lock'),
@@ -594,6 +630,7 @@ class Installation:
 
     def observe(self, start):
         samples = []
+        root_waits = []
         delay = start - time.time()
         expect(-10 < delay < 60, "Registration load start is outside the expected schedule")
         time.sleep(max(0, delay))
@@ -604,9 +641,13 @@ class Installation:
         reported_failures = attempts = 0
         while time.monotonic() < deadline:
             sample = self.sample(start)
+            root_waits.append((sample["at"], sample.pop("root_advisory_waits", None)))
             if len(samples) % 20 == 0:
                 print(json.dumps(sample, sort_keys=True), flush=True)
             samples.append(sample)
+            if sample["at"] >= start + DURATION:
+                print(json.dumps({"root_advisory_wait_minutes": root_wait_minutes(start, root_waits)},
+                                 sort_keys=True), flush=True)
             # An unsuccessful P8 is already a failed window. Capture the
             # matching ACKs before census retention can discard the evidence,
             # even when the client report will prevent the final evaluation.

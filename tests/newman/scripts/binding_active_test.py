@@ -59,12 +59,14 @@ class BindingWaitTest(unittest.TestCase):
         start = 1000
         samples = [{"at": start + offset, "failed_pass": failed}
                    for offset, failed in [(0, 0), (10, 1), (20, 1), (active.DURATION, 2)]]
+        root_waits = {"shared_waiters": 4, "exclusive_waiters": 1, "oldest_wait_ms": 250, "blocking_holders": 1}
+        polled = [sample | {"root_advisory_waits": root_waits} for sample in samples]
         with TemporaryDirectory() as directory, mock.patch.object(active.time, "sleep"), \
                 mock.patch.object(active.time, "time", return_value=start), \
                 mock.patch("builtins.print") as emit, mock.patch.object(active, "tooling") as tooling:
             site = mock.Mock(work=Path(directory))
             site.ready.return_value = ["a", "b", "c"]
-            site.sample.side_effect = samples
+            site.sample.side_effect = polled
             diagnostics = tooling.return_value.collect
             diagnostics.side_effect = [{"sampled": 1, "unavailable": 1}, {"sampled": 1, "matched": 1},
                                        {"sampled": 2, "matched": 2}]
@@ -74,9 +76,12 @@ class BindingWaitTest(unittest.TestCase):
             self.assertEqual(diagnostics.call_args_list,
                              [mock.call(site, start, samples[i]) for i in (1, 2, 3)])
             lines = [json.loads(call.args[0]) for call in emit.call_args_list]
-            self.assertEqual(lines, [samples[0], {"p8_failures": {"sampled": 1, "unavailable": 1}},
-                                     {"p8_failures": {"sampled": 1, "matched": 1}},
-                                     {"p8_failures": {"sampled": 2, "matched": 2}}])
+            self.assertEqual(lines[:3], [samples[0], {"p8_failures": {"sampled": 1, "unavailable": 1}},
+                                         {"p8_failures": {"sampled": 1, "matched": 1}}])
+            self.assertEqual(lines[3]["root_advisory_wait_minutes"][0],
+                             {"minute": 0, "samples": 3, **{f"max_{field}": value for field, value in root_waits.items()}})
+            self.assertEqual(lines[4:], [{"p8_failures": {"sampled": 2, "matched": 2}}])
+            self.assertTrue(emit.call_args_list[3].kwargs["flush"])
 
     def test_p8_cutoff_tracks_the_statement_and_excludes_the_right_edge(self):
         site = mock.Mock()
@@ -84,6 +89,44 @@ class BindingWaitTest(unittest.TestCase):
         sql, = site.query.call_args.args
         self.assertIn("finished_at>=to_timestamp(1000)", sql)
         self.assertIn("finished_at<=statement_timestamp() AND finished_at<to_timestamp(1900)", sql)
+
+    def test_root_advisory_waits_use_the_current_database_and_one_poll(self):
+        site = mock.Mock()
+        self.assertIs(active.Installation.sample(site, 1000), site.query.return_value)
+        site.query.assert_called_once()
+        sql, = site.query.call_args.args
+        advisory = sql.split("'root_advisory_waits',", 1)[1].split("'connections',", 1)[0]
+        self.assertEqual(advisory.count("FROM pg_locks"), 1)
+        self.assertIn("database=(SELECT oid FROM pg_database WHERE datname=current_database())", advisory)
+        self.assertIn("classid=1262569283::oid AND objid=0 AND objsubid=2", advisory)
+        self.assertIn("min(waitstart)", advisory)
+        self.assertIn("h.granted", advisory)
+        self.assertIn("NOT w.granted AND w.pid IS DISTINCT FROM h.pid", advisory)
+        self.assertIn("h.mode='ExclusiveLock' OR w.mode='ExclusiveLock'", advisory)
+        self.assertNotRegex(advisory, r"\b(pg_stat_activity|query|client_addr|application_name|usename)\b")
+
+    def test_root_advisory_minutes_use_the_half_open_window_and_only_fixed_numeric_fields(self):
+        start = 1000
+        empty = {"shared_waiters": 0, "exclusive_waiters": 0, "oldest_wait_ms": 0, "blocking_holders": 0}
+        congested = empty | {"shared_waiters": 5, "exclusive_waiters": 1,
+                             "oldest_wait_ms": 250, "blocking_holders": 2, "query": "private fixture"}
+        minutes = active.root_wait_minutes(start, [
+            (start - 0.01, congested | {"shared_waiters": 100}),
+            (start, congested),
+            (start + 59.99, empty | {"exclusive_waiters": 3}),
+            (start + 60, empty),
+            (start + 65, None),
+            (start + 66, congested | {"oldest_wait_ms": True}),
+            (start + 899.99, congested),
+            (start + 900, congested | {"shared_waiters": 100}),
+        ])
+        self.assertEqual(len(minutes), 15)
+        self.assertEqual(minutes[0], {"minute": 0, "samples": 2, "max_shared_waiters": 5,
+                                      "max_exclusive_waiters": 3, "max_oldest_wait_ms": 250,
+                                      "max_blocking_holders": 2})
+        self.assertEqual(minutes[1:14], [{"minute": minute, "samples": int(minute == 1),
+                                          **{f"max_{field}": 0 for field in empty}} for minute in range(1, 14)])
+        self.assertEqual(minutes[14], minutes[0] | {"minute": 14, "samples": 1, "max_exclusive_waiters": 1})
 
     def test_wait_for_accepts_only_a_response_before_the_deadline(self):
         for elapsed in (89.75, 90, 91):

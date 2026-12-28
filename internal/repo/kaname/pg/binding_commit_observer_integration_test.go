@@ -71,6 +71,9 @@ func TestBindingRegistrationCommitObserver(t *testing.T) {
 	require.NoError(t, err)
 	require.NotEmpty(t, shipped)
 	require.Equal(t, len(shipped), applied)
+	t.Run("root-waits", func(t *testing.T) {
+		testBindingRootWaits(t, ctx, admin)
+	})
 
 	inviter, account := kac127SeedUserAndAccount(t, ctx, admin, "commit-observer")
 	runtime, role := deliveryProtocolRuntime(t, ctx, admin)
