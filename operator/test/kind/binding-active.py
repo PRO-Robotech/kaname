@@ -104,6 +104,53 @@ def wait_until(description, deadline, check, poll=1):
     raise Failed("Timeout waiting for " + description)
 
 
+def observe_cohort(site, checker, values, jobs_sql, batch, deadline):
+    """Save the first on-time ACK for each target. Only a complete snapshot can finish a trial."""
+    jobs = batch["jobs"]
+    submitted = batch["enqueued_us"]
+    seen = {}
+
+    def observations(expires):
+        result = checker.capture(site, values, jobs_sql, submitted, deadline=expires)
+        # A late poll cannot replace earlier evidence or complete the trial.
+        if time.monotonic() >= expires:
+            return None
+        expect(type(result) is dict, "Missing cohort observation")
+        if set(result) == {"pending"}:
+            rows = result["pending"]
+        else:
+            checker.exact(result, (set(checker.TRIAL_FIELDS) - set(checker.SUBMISSION_FIELDS)) | {"last_us"})
+            rows = [[r["id"], r["target"], r["last"], r["outcome"], r["ack_us"]]
+                    for r in result["receipts"]]
+        expect(type(rows) is list and len(rows) <= len(jobs), "Invalid cohort observation")
+        current = {}
+        for row in rows:
+            expect(type(row) is list and len(row) == 5, "Invalid cohort receipt")
+            key, target, generation, outcome, ack = row
+            expect(key in jobs and key not in current and checker.natural(target, 1) and target == jobs[key][0]
+                   and checker.natural(generation, target) and outcome in ("converged", "deferred")
+                   and checker.natural(ack, submitted + 1), "Invalid cohort receipt")
+            current[key] = row
+        expect(all(current.get(k) == row for k, row in seen.items()), "Cohort receipt disappeared or changed")
+        if "pending" in result:
+            if time.monotonic() < expires:
+                seen.update(current)
+            return None
+        expect(set(current) == set(jobs) and checker.natural(result["last_us"], submitted + 1)
+               and result["last_us"] == max(row[-1] for row in rows), "Invalid cohort ACK time")
+        return result
+
+    try:
+        return wait_until("successful completion of the same cohort", deadline, observations, 0.35)
+    except (Failed, ValueError, TypeError, KeyError, IndexError, OSError):
+        # Keep the observations with their original queue generations and
+        # CPU experiment. They can never become a complete throughput sample.
+        batch["incomplete"] = {"receipts": seen,
+                               "unconfirmed": {k: jobs[k][0] for k in jobs if k not in seen},
+                               "reason": "deadline" if time.monotonic() >= deadline else "observation_failed"}
+        raise
+
+
 def ready_condition(document, kind, generation=None):
     return any(c["type"] == kind and c["status"] == "True"
                and (generation is None or c.get("observedGeneration") == generation)
@@ -437,6 +484,7 @@ class Installation:
                             if iteration:
                                 observer.start(deadline=deadline)
                             expect(time.monotonic() < deadline, "Cohort admission expired before submission")
+                            completion_deadline = time.monotonic() + 300
                             batch = checker.enqueue_trial(self, values, deadline=deadline)
                             answered_in_time = time.monotonic() < deadline
                             if not checker.proven_enqueue_refusal(batch, refusals):
@@ -479,18 +527,12 @@ class Installation:
                            "The owner binding fixture changed at cohort submission")
                     jobs_sql = ",".join(f"('{i}',{row[0]})" for i, row in jobs.items())
 
-                    def observations():
-                        return self.query(f"""
-                            SELECT (extract(epoch FROM max(a.completed_at))*1e6)::bigint
-                            FROM kaname.binding_reconcile_completion a JOIN (VALUES {jobs_sql}) g(id,generation)
-                              ON g.id=a.binding_id AND g.generation BETWEEN a.first_generation AND a.generation
-                            HAVING count(*)={len(ids)} AND count(DISTINCT a.binding_id)={len(ids)}
-                               AND bool_and(a.outcome='converged' AND a.completed_at>a.claimed_at);
-                        """)
-
-                    end = wait_for("successful completion of the same cohort", 300, observations, 0.35)
-                    batch.update(checker.capture(self, values, jobs_sql, batch["enqueued_us"], end))
-                    write(trial_path, evidence)
+                    try:
+                        result = observe_cohort(self, checker, values, jobs_sql, batch, completion_deadline)
+                        end = result.pop("last_us")
+                        batch.update(result)
+                    finally:
+                        write(trial_path, evidence)
                     if iteration:
                         batch["resources"] = observer.finish(batch["enqueued_us"] / 1e6, end / 1e6)
                     else:

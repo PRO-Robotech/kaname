@@ -7,8 +7,8 @@
 from contextlib import redirect_stderr
 from copy import deepcopy
 import errno
-from http.client import HTTPMessage, IncompleteRead, RemoteDisconnected
-from io import StringIO
+from http.client import HTTPMessage, HTTPResponse, IncompleteRead, RemoteDisconnected
+from io import BytesIO, StringIO
 from importlib.util import module_from_spec, spec_from_file_location
 import json
 from pathlib import Path
@@ -42,7 +42,7 @@ def headers(*cookies, retry_after=None):
 
 
 def reply(body, *cookies, status=200):
-    response = Mock(status=status, headers=headers(*cookies))
+    response = Mock(status=status, headers=headers(*cookies), length=None)
     response.read.return_value = json.dumps(body).encode()
     response.__enter__ = Mock(return_value=response)
     response.__exit__ = Mock(return_value=False)
@@ -86,7 +86,7 @@ class PublicEdgeTests(unittest.TestCase):
                                "items": [{"key": "ca.crt", "path": "ca.crt"}]}}])
 
     def setUp(self):
-        self.edge = load.PublicEdge(f"https://{load.EDGE_NAME}", load.EDGE_DNS, None, timeout=4)
+        self.edge = load.BindingWindowEdge(f"https://{load.EDGE_NAME}", load.EDGE_DNS, None, timeout=4)
 
     def test_connection_uses_edge_dns_and_checks_its_certified_name(self):
         sock, wrapped = Mock(), Mock()
@@ -134,6 +134,64 @@ class PublicEdgeTests(unittest.TestCase):
         self.assertIsNone(load.registered_user(cookies, response, EMAIL, None, "new"))
         self.assertEqual(load.registered_user(cookies, response, EMAIL, None, "old"), USER)
 
+    def test_window_credit_requires_the_body_before_the_end(self):
+        slot = PLAN.slot_count - 1
+        email = f"binding-reg-{PLAN.run_id}-{slot}@{load.EDGE_NAME}"
+        end = PLAN.end_at_unix_ns
+        for offset in (-1, 0, 1):
+            with self.subTest(body_offset_ns=offset):
+                reports = load_reports()
+                attempts = reports[slot % PLAN.worker_count]["attempts"]
+                get = stub_connection(reply({"csrfToken": "csrf"}, "kaname_form=form; Secure"))
+                response = reply({"user": {"id": attempts[-1]["user_id"], "email": email},
+                                  "session": {"assuranceLevel": "1", "emailVerified": False}},
+                                 "kaname_session=session; Secure", "kaname_form=next; Secure")
+                post = stub_connection(response)
+                body = response.read.return_value
+                now = attempts[-1]["post_started_at_unix_ns"]
+
+                def receive_headers():
+                    nonlocal now
+                    now = end - 2
+                    return response
+
+                def receive_body(_limit):
+                    nonlocal now
+                    now = end + offset
+                    return body
+
+                post.getresponse.side_effect = receive_headers
+                response.read.side_effect = receive_body
+                with patch.object(load, "EdgeConnection", side_effect=[get, post]), patch.object(
+                    load.time, "time_ns", side_effect=lambda: now
+                ):
+                    result = self.edge.register(email, None)
+                self.assertEqual(result["outcome"], "registered")
+                attempts[-1] = dict(result, slot=slot)
+                report = load.merge_reports(reports)
+                self.assertEqual(report["registered_after_window"], int(offset >= 0))
+                self.assertEqual(len(report["registrations"]), PLAN.slot_count - int(offset >= 0))
+                self.assertEqual(result["response_received_at_unix_ns"], end + offset)
+
+    def test_truncated_content_length_does_not_confirm_valid_json_prefix(self):
+        get = stub_connection(reply({"csrfToken": "csrf"}, "kaname_form=form; Secure"))
+        body = json.dumps({"user": {"id": USER, "email": EMAIL},
+                           "session": {"assuranceLevel": "1", "emailVerified": False}}).encode()
+        wire = (b"HTTP/1.1 200 OK\r\n"
+                b"Set-Cookie: kaname_session=session; Secure\r\n"
+                b"Set-Cookie: kaname_form=next; Secure\r\n"
+                + f"Content-Length: {len(body) + 1}\r\n\r\n".encode("ascii") + body)
+        sock = Mock()
+        sock.makefile.return_value = BytesIO(wire)
+        response = HTTPResponse(sock, method="POST")
+        response.begin()
+        post = stub_connection(response)
+        with patch.object(load, "EdgeConnection", side_effect=[get, post]):
+            result = self.edge.register(EMAIL, USER)
+        self.assertEqual(result["outcome"], "transport_error")
+        self.assertEqual((result["phase"], result["stage"], result["reason"]),
+                         ("register", "response_body", "incomplete_response"))
+
     def test_does_not_attempt_registration_without_a_secure_form_cookie(self):
         get = stub_connection(reply({"csrfToken": "private-csrf"}, "kaname_form=private-form"))
         with patch.object(load, "EdgeConnection", return_value=get) as factory:
@@ -149,6 +207,27 @@ class PublicEdgeTests(unittest.TestCase):
             result = self.edge.register(EMAIL, None)
         self.assertEqual(result, {"phase": "register", "status": 400, "outcome": "registration_refused"})
 
+
+    def test_known_http_failure_survives_incomplete_body_and_close_errors(self):
+        for status, fault in ((400, "eof"), (400, "read"), (400, "close"),
+                              (500, "exit"), (503, "close")):
+            with self.subTest(status=status, fault=fault):
+                get = stub_connection(reply({"csrfToken": "csrf"}, "kaname_form=form; Secure"))
+                response = reply({"details": [{"reason": "REGISTRATION_REFUSED"}]}, status=status)
+                post = stub_connection(response)
+                if fault == "eof":
+                    response.length = 1
+                elif fault == "read":
+                    response.read.side_effect = TimeoutError("private")
+                elif fault == "exit":
+                    response.__exit__.side_effect = ConnectionResetError("private")
+                else:
+                    post.close.side_effect = RemoteDisconnected("private")
+                with patch.object(load, "EdgeConnection", side_effect=[get, post]):
+                    result = self.edge.register(EMAIL, None)
+                outcome = "registration_refused" if (status, fault) == (400, "close") else "unexpected_http"
+                self.assertEqual(result, {"phase": "register", "status": status, "outcome": outcome})
+                post.close.assert_called_once()
 
     def test_get_timeout_before_headers_never_starts_post(self):
         get = stub_connection(None)
@@ -189,9 +268,40 @@ class PublicEdgeTests(unittest.TestCase):
                 post.request.assert_called_once()
                 post.close.assert_called_once()
 
+    def test_http_error_classification_on_csrf_and_registration(self):
+        for phase in ("csrf", "register"):
+            for status, code, outcome in (
+                (500, 13, "unexpected_http"),
+                (503, 14, "unexpected_http"),
+                (501, 12, "unexpected_http"),
+                (408, None, "transient_http"),
+                (502, None, "transient_http"),
+                (504, None, "transient_http"),
+            ):
+                with self.subTest(phase=phase, status=status):
+                    response = reply({"code": code, "message": "private", "details": []}, status=status)
+                    response.read.side_effect = TimeoutError("private")
+                    failure = stub_connection(response)
+                    connections = [failure]
+                    if phase == "register":
+                        csrf = stub_connection(reply({"csrfToken": "csrf"}, "kaname_form=form; Secure"))
+                        connections.insert(0, csrf)
+                    with patch.object(load, "EdgeConnection", side_effect=connections) as connect:
+                        result = self.edge.register(EMAIL, None)
+                    self.assertEqual(result, {"phase": phase, "status": status, "outcome": outcome})
+                    self.assertEqual(connect.call_count, len(connections))
+                    failure.request.assert_called_once()
+                    response.read.assert_not_called()
+
     def test_alternate_transport_keeps_the_original_failure_shape(self):
         with patch.object(self.edge, "ask", side_effect=TimeoutError("private")):
             self.assertEqual(self.edge.register(EMAIL, None), {"outcome": "transport_error", "phase": "csrf"})
+
+    def test_cnpg_failover_transport_keeps_its_application_unavailability_outcome(self):
+        edge = load.PublicEdge(f"https://{load.EDGE_NAME}", load.EDGE_DNS, None, timeout=20)
+        with patch.object(edge, "ask", return_value=(503, headers(), b"", 1, 2)):
+            self.assertEqual(edge.register(EMAIL, None),
+                             {"phase": "csrf", "status": 503, "outcome": "transient_http"})
 
     def test_connect_and_certificate_errors_keep_distinct_stages_and_verdicts(self):
         dns_failure = load.socket.gaierror(load.socket.EAI_AGAIN, "private host")
@@ -363,7 +473,7 @@ class EvidenceTests(unittest.TestCase):
                         phase_started_at_unix_ns=PLAN.slot_at(slot) + 100_000_000, phase_elapsed_ns=100_000_000)
         set_attempt(31, outcome="transport_error", phase="private-phase", stage={"private-stage": 1},
                     reason="private-reason", phase_elapsed_ns="private-time")
-        set_attempt(32, outcome="transient_http", body="private-body")
+        set_attempt(32, outcome="transient_http", status=502, body="private-body")
         for slot in (447, 448, 449):
             workers[slot % PLAN.worker_count]["attempts"][-1]["response_received_at_unix_ns"] = PLAN.end_at_unix_ns
         receipts = [row for row in receipts if row["slot"] not in (1, 2, 31, 32)]
@@ -449,6 +559,33 @@ class EvidenceTests(unittest.TestCase):
         self.assertEqual(report["max_commit_gap_upper_bound_ns"], 4_150_000_000)
         self.assertEqual(report["counts"]["transient_http"], 1)
 
+    def test_merge_rejects_non_proxy_status_reported_as_transient(self):
+        for status in (500, 501, 503, 505, None, "502", 502.0):
+            with self.subTest(status=status):
+                reports = load_reports()
+                reports[7]["attempts"][0] = {"slot": 7, "outcome": "transient_http", "status": status}
+                with self.assertRaisesRegex(load.EvidenceError, "invalid transient HTTP status"):
+                    load.merge_reports(reports)
+
+    def test_http_status_cannot_be_hidden_under_a_nonfatal_outcome(self):
+        for status in (500, 503):
+            for outcome in load.OUTCOMES - load.FATAL - {"transient_http"}:
+                with self.subTest(status=status, outcome=outcome):
+                    reports = load_reports()
+                    reports[7]["attempts"][0].update(outcome=outcome, status=status)
+                    with self.assertRaises(load.EvidenceError):
+                        load.merge_reports(reports)
+
+    def test_only_429_is_a_rate_limit_response(self):
+        reports = load_reports()
+        row = reports[7]["attempts"][0] = {"slot": 7, "outcome": "rate_limited", "status": 429}
+        self.assertTrue(load.merge_reports(reports)["passed"])
+        for status in (None, 429.0, "429", 400, 502):
+            with self.subTest(status=status):
+                row["status"] = status
+                with self.assertRaises(load.EvidenceError):
+                    load.merge_reports(reports)
+
     def test_exact_five_second_commit_bound_fails_even_when_ack_gap_is_shorter(self):
         reports = load_reports()
         reports[1]["attempts"][0] = {"slot": 1, "outcome": "transient_http", "status": 502}
@@ -516,12 +653,34 @@ class EvidenceTests(unittest.TestCase):
         self.assertEqual(report["registered_after_window"], 3)
         self.assertEqual(report["max_commit_gap_upper_bound_ns"], 7_900_000_000)
 
+    def test_right_window_edge_rejects_exactly_five_seconds_across_workers(self):
+        for since_last_send_ns in (load.MAX_GAP_NS - 1, load.MAX_GAP_NS):
+            with self.subTest(since_last_send_ns=since_last_send_ns):
+                reports = load_reports()
+                end = PLAN.end_at_unix_ns
+                reports[3]["attempts"][-1].update(post_started_at_unix_ns=end - since_last_send_ns,
+                                                  response_received_at_unix_ns=end - 4_750_000_000)
+                for index in (4, 5):
+                    last_slot = reports[index]["attempts"][-1]["slot"]
+                    reports[index]["attempts"][-1] = {"slot": last_slot, "outcome": "transport_error"}
+                report = load.merge_reports(reports)
+                self.assertEqual(report["registrations"][-1]["slot"], 447)
+                self.assertEqual(report["end_bound_ns"], since_last_send_ns)
+                self.assertEqual(report["max_commit_gap_upper_bound_ns"], since_last_send_ns)
+                self.assertEqual(report["passed"], since_last_send_ns < load.MAX_GAP_NS)
+
     def test_fatal_response_fails_even_when_other_workers_cover_the_gap(self):
-        reports = load_reports()
-        reports[11]["attempts"][-1] = {"slot": 443, "outcome": "invalid_registration"}
-        report = load.merge_reports(reports)
-        self.assertLess(report["max_commit_gap_upper_bound_ns"], 5 * load.SECOND)
-        self.assertFalse(report["passed"])
+        for rejection in (
+            {"outcome": "invalid_registration"},
+            {"outcome": "unexpected_http", "phase": "csrf", "status": 503},
+            {"outcome": "unexpected_http", "phase": "register", "status": 500},
+        ):
+            with self.subTest(outcome=rejection["outcome"], status=rejection.get("status")):
+                reports = load_reports()
+                reports[11]["attempts"][-1] = {"slot": 443, **rejection}
+                report = load.merge_reports(reports)
+                self.assertLess(report["max_commit_gap_upper_bound_ns"], 5 * load.SECOND)
+                self.assertFalse(report["passed"])
 
     def test_rejects_shared_sources_incomplete_reports_duplicate_users_and_clock_skew(self):
         baseline = load_reports()

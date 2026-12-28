@@ -142,6 +142,43 @@ class BindingPartialReportTest(unittest.TestCase):
                           '"container_id"', '"enqueued_us"', '"ack_us"', '"resources"', '"fixture"', '"series_sha256"'):
             assert forbidden not in rendered
 
+    def test_preserves_timed_out_receipt_counts_only_for_the_interrupted_series(self):
+        original, before, expanded, _ = deepcopy(self.observations)
+        work = self.temp / "work"
+        cpu = work / "binding-cpu"
+        save_series(work, original)
+        save_pressure(cpu / "original", original)
+        save_series(cpu / "before" / "private", before)
+        save_pressure(cpu / "before", before)
+        write_json(cpu / "interrupted.json", {"arm": "expanded", "phase": "measure"})
+        raw = expanded["binding-trials-5.json"]
+        batch = raw["trials"][0]
+        receipt, *rest = batch["receipts"]
+        progress = {"reason": "deadline", "unconfirmed": {receipt["id"]: receipt["target"]},
+                    "receipts": {r["id"]: [r["id"], r["target"], r["last"], r["outcome"], r["ack_us"]]
+                                 for r in rest}}
+        raw["trials"] = [{k: batch[k] for k in ("jobs", "enqueued_us", "background_start", "outside_work_start",
+                                                "initial_revision", "initial_invitations", "initial_population",
+                                                "initial_fixture")} | {"incomplete": progress}]
+        del expanded["binding-rate-5.json"]
+
+        def observe(label):
+            save_series(cpu / "expanded" / "private", expanded)
+            report, rendered = publish(work, self.temp / f"{label}.json", original)
+            assert receipt["id"] not in rendered and rest[0]["id"] not in rendered and PRIVATE not in rendered
+            assert report["series"]["original"]["topologies"]["5"]["repeats"][0]["state"] == "verified"
+            return report["series"]["expanded"]["topologies"]["5"]["repeats"][0]
+
+        assert observe("deadline") == {"state": "incomplete", "reason": "deadline", "observed": 11, "unconfirmed": 1}
+        progress["reason"] = PRIVATE
+        assert observe("invalid-reason") == {"state": "invalid"}
+        progress["reason"] = "observation_failed"
+        progress["unconfirmed"][receipt["id"]] += 1
+        assert observe("invalid-missing") == {"state": "invalid"}
+        progress["unconfirmed"][receipt["id"]] -= 1
+        progress["receipts"][rest[0]["id"]][1] += 1
+        assert observe("invalid-receipt") == {"state": "invalid"}
+
     def test_falls_back_to_other_repeats_and_verified_ack_intervals(self):
         original, before, *_ = deepcopy(self.observations)
         work = self.temp / "work"

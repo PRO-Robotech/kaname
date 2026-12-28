@@ -42,6 +42,9 @@ SESSION_COOKIE = "kaname_session"
 SCHEMA = 1
 FATAL = {"invalid_csrf", "invalid_registration", "registration_refused", "tls_error", "source_changed", "unexpected_http"}
 OUTCOMES = FATAL | {"registered", "rate_limited", "retry_after", "transient_http", "transport_error", "late_slot"}
+# The Kind nginx edge can time out a request or fail to reach a live upstream.
+# Kaname itself returns 500 and 503 on this lane.
+PROXY_FAILURE_STATUSES = frozenset({408, 502, 504})
 TRANSPORT_OUTCOMES = {"transport_error", "tls_error"}
 REQUEST_PHASES = ("csrf", "register")
 TRANSPORT_STAGES = ("connect", "tls_handshake", "send_request", "response_headers", "response_body", "close")
@@ -168,6 +171,10 @@ def transport_reason(error):
 
 
 class PublicEdge:
+    # The separate CNPG failover probe subclasses this client and has its own
+    # rules for expected application unavailability during primary loss.
+    transient_http_statuses = frozenset({408, *range(500, 600)})
+
     def __init__(self, base_url, connect_host, ca, timeout):
         origin = urlsplit(base_url)
         if (origin.scheme != "https" or not origin.hostname or origin.username is not None
@@ -192,6 +199,7 @@ class PublicEdge:
         if payload is not None:
             headers["Content-Type"] = "application/json"
             headers["Cookie"] = f"{FORM_COOKIE}={form_cookie}"
+        rejected = None
         try:
             self._request_stage = "connect"
             conn.connect()
@@ -204,13 +212,24 @@ class PublicEdge:
             conn.request(method, path, json.dumps(payload) if payload is not None else None, headers)
             self._request_stage = "response_headers"
             with conn.getresponse() as response:
-                acknowledged_at = time.time_ns()
+                if response.status != 200:
+                    # A POST 400 body can refine a failure to a typed refusal.
+                    # Its absence cannot turn a known refusal into a lost reply.
+                    rejected = response.status, response.headers, b"", sent_at, time.time_ns()
+                    if method != "POST" or response.status != 400:
+                        return rejected
                 self._request_stage = "response_body"
                 body = response.read(MAX_BODY_BYTES + 1)
+                acknowledged_at = time.time_ns()
                 if len(body) > MAX_BODY_BYTES:
                     body = b""
+                elif response.length:
+                    # A bounded read can return at EOF with Content-Length bytes still due.
+                    raise http.client.IncompleteRead(body, response.length)
                 return response.status, response.headers, body, sent_at, acknowledged_at
         except (OSError, http.client.HTTPException):
+            if rejected is not None:
+                return rejected
             if self._request_stage == "connect" and conn.handshaking is True:
                 self._request_stage = "tls_handshake"
             raise
@@ -218,8 +237,9 @@ class PublicEdge:
             try:
                 conn.close()
             except (OSError, http.client.HTTPException):
-                self._request_stage = "close"
-                raise
+                if rejected is None:
+                    self._request_stage = "close"
+                    raise
 
     def register(self, email, expected_user_id):
         phase = "csrf"
@@ -228,7 +248,7 @@ class PublicEdge:
         try:
             status, headers, body, _, _ = self.ask("GET", CSRF)
             if status != 200:
-                return rejection(phase, status, headers, body)
+                return rejection(phase, status, headers, body, self.transient_http_statuses)
             token = response_json(body).get("csrfToken")
             form = secure_cookie(headers, FORM_COOKIE)
             if not isinstance(token, str) or not token or not form:
@@ -241,7 +261,7 @@ class PublicEdge:
                 "POST", REGISTER, {"email": email, "password": password, "csrfToken": token}, form
             )
             if status != 200:
-                return rejection(phase, status, headers, body)
+                return rejection(phase, status, headers, body, self.transient_http_statuses)
             user_id = registered_user(headers, body, email, expected_user_id, form)
             if user_id is None:
                 return {"outcome": "invalid_registration"}
@@ -262,6 +282,10 @@ class PublicEdge:
             return result
 
 
+class BindingWindowEdge(PublicEdge):
+    transient_http_statuses = PROXY_FAILURE_STATUSES
+
+
 def registered_user(headers, body, email, expected_user_id, previous_form):
     document = response_json(body)
     user, session = document.get("user"), document.get("session")
@@ -277,11 +301,11 @@ def registered_user(headers, body, email, expected_user_id, previous_form):
     return user_id
 
 
-def rejection(phase, status, headers, body):
+def rejection(phase, status, headers, body, transient_http_statuses):
     result = {"phase": phase, "status": status}
     if status == 429:
         return dict(result, outcome="rate_limited", retry_after=headers.get("Retry-After"))
-    if status == 408 or 500 <= status < 600:
+    if status in transient_http_statuses:
         return dict(result, outcome="transient_http")
     if phase == "register" and status == 400:
         details = response_json(body).get("details")
@@ -409,6 +433,17 @@ def merge_reports(reports, *, clock=None, receipts=None):
         outcome = row.get("outcome")
         if outcome not in OUTCOMES:
             raise EvidenceError("A registration worker reported an unknown outcome")
+        status = row.get("status")
+        if outcome == "transient_http":
+            if type(status) is not int or status not in PROXY_FAILURE_STATUSES:
+                raise EvidenceError("A registration worker reported an invalid transient HTTP status")
+        elif outcome == "rate_limited":
+            if type(status) is not int or status != 429:
+                raise EvidenceError("A registration worker reported an invalid rate limit status")
+        elif outcome not in FATAL and "status" in row:
+            # Only HTTP rejections carry a status. A transport failure has
+            # no reply, and a success carries the verified session instead.
+            raise EvidenceError("A registration worker reported an inconsistent HTTP status")
         counts[outcome] += 1
         if outcome != "registered":
             continue
@@ -701,7 +736,7 @@ def main():
     try:
         if args.command == "worker":
             plan = Plan(args.run_id, args.start_at * SECOND, args.duration, args.interval, args.workers)
-            edge = PublicEdge(args.base_url, args.connect_host, args.ca, timeout=4)
+            edge = BindingWindowEdge(args.base_url, args.connect_host, args.ca, timeout=4)
             report = run_worker(plan, args.worker_index, edge, read_invitations(args.invitations, plan))
             write_report(args.report, report)
             failure = next((row for row in report["attempts"] if row["outcome"] in FATAL), None)

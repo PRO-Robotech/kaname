@@ -180,11 +180,16 @@ def fixture_sql(values):
       JOIN kaname.accounts a ON a.id=b.resource_id)"""
 
 
-def background_sql():
+def background_sql(*, capture=False):
     # Selector work rows can outlive their pending role. Such rows cannot be
     # claimed, but changes to them still reveal activity during the trial.
-    return """
-        SELECT (extract(epoch FROM statement_timestamp())*1e6)::bigint AS at_us,
+    # At admission the queue and baseline use the same statement time.
+    # A finishing ACK may commit while PostgreSQL is acquiring the snapshot
+    # for the final poll, after the start of the statement.
+    clock = "clock_timestamp()" if capture else "statement_timestamp()"
+    return f"""
+        WITH marker AS MATERIALIZED (SELECT {clock} AS observed)
+        SELECT (extract(epoch FROM marker.observed)*1e6)::bigint AS at_us,
             coalesce((extract(epoch FROM sweep.started_at)*1e6)::bigint,0) AS sweep_us,
             coalesce((extract(epoch FROM p8.started_at)*1e6)::bigint,0) AS p8_started_us,
             coalesce((extract(epoch FROM p8.finished_at)*1e6)::bigint,0) AS p8_finished_us,
@@ -199,15 +204,15 @@ def background_sql():
             (SELECT count(*) FROM kaname.resource_reconcile_attempt WHERE token IS NOT NULL) AS resource_claims,
             (SELECT count(*) FROM kaname.role_selector_verbs_pending) AS selector_pending,
             (SELECT count(*) FROM kaname.role_selector_verbs_work
-             WHERE lease_token IS NOT NULL AND available_at>statement_timestamp()) AS selector_claims,
+             WHERE lease_token IS NOT NULL AND available_at>marker.observed) AS selector_claims,
             (SELECT encode(sha256(convert_to(coalesce(jsonb_agg(jsonb_build_array(
                         role_id,requested,completed,lease_token,available_at)
                         ORDER BY role_id COLLATE "C")::text,'[]'),'UTF8')),'hex')
              FROM kaname.role_selector_verbs_work) AS selector_work_fingerprint,
-            (SELECT count(*) FROM kaname.access_bindings WHERE status='ACTIVE' AND expires_at<=statement_timestamp())
+            (SELECT count(*) FROM kaname.access_bindings WHERE status='ACTIVE' AND expires_at<=marker.observed)
                 AS expiry_due,
             (SELECT count(*) FROM kaname.binding_expiry_attempt WHERE token IS NOT NULL) AS expiry_claims
-        FROM kaname.binding_reconcile_schedule p8, kaname.binding_reconcile_schedule sweep
+        FROM marker, kaname.binding_reconcile_schedule p8, kaname.binding_reconcile_schedule sweep
         WHERE p8.kind='converge' AND sweep.kind='sweep'
     """
 
@@ -316,17 +321,26 @@ def proven_enqueue_refusal(batch, refusals):
             and record_admission_refusal(refusals, batch["admission_refusal"]))
 
 
-def capture(site, values, jobs_sql, submitted, end_us):
-    # Link each immutable ACK interval to the observation of its own claim.
-    require(natural(submitted, 1) and natural(end_us, submitted + 1), "invalid database boundaries")
+def capture(site, values, jobs_sql, submitted, *, deadline):
+    # Observe the last ACK and check the surrounding work on the same
+    # statement snapshot. A second kubectl exec could see the next sweep.
+    # Pending polls only return the ACKs already visible to the observer.
+    require(natural(submitted, 1), "invalid submission boundary")
     return site.query(f"""
-        WITH targets(id,requested) AS (VALUES {jobs_sql}), background AS MATERIALIZED ({background_sql()}),
+        WITH targets(id,requested) AS (VALUES {jobs_sql}), background AS MATERIALIZED ({background_sql(capture=True)}),
         receipts AS MATERIALIZED (
             SELECT c.*, c.xmin AS tx, t.requested FROM targets t
               JOIN kaname.binding_reconcile_completion c ON c.binding_id=t.id
                AND t.requested BETWEEN c.first_generation AND c.generation
+        ), progress AS (
+            SELECT count(*)=(SELECT count(*) FROM targets)
+               AND count(DISTINCT binding_id)=count(*)
+               AND bool_and(outcome='converged' AND completed_at>claimed_at) AS ready,
+               (extract(epoch FROM max(completed_at))*1e6)::bigint AS last_us
+            FROM receipts
         )
-        SELECT json_build_object(
+        SELECT CASE WHEN p.ready THEN json_build_object(
+          'last_us',p.last_us,
           'receipts',(SELECT json_agg(json_build_object(
             'id',r.binding_id,'target',r.requested,'first',r.first_generation,'last',r.generation,
             'outcome',r.outcome,'worker',r.worker,'ack_us',(extract(epoch FROM r.completed_at)*1e6)::bigint,
@@ -340,19 +354,19 @@ def capture(site, values, jobs_sql, submitted, end_us):
               ON (r.binding_id,r.generation,r.worker,r.claimed_at)=(o.binding_id,o.generation,o.worker,o.claimed_at)),
           'other_acks',(SELECT count(*) FROM kaname.binding_reconcile_completion c
             WHERE (extract(epoch FROM c.completed_at)*1e6)::bigint >= {submitted}
-              AND (extract(epoch FROM c.claimed_at)*1e6)::bigint <= {end_us}
+              AND (extract(epoch FROM c.claimed_at)*1e6)::bigint <= p.last_us
               AND NOT EXISTS(SELECT FROM receipts r WHERE (r.binding_id,r.generation)=(c.binding_id,c.generation))),
           'other_attempts',(SELECT count(*) FROM kaname.binding_reconcile_observation o
             WHERE (extract(epoch FROM o.finished_at)*1e6)::bigint >= {submitted}
-              AND (extract(epoch FROM o.claimed_at)*1e6)::bigint <= {end_us}
+              AND (extract(epoch FROM o.claimed_at)*1e6)::bigint <= p.last_us
               AND NOT EXISTS(SELECT FROM receipts r WHERE (r.binding_id,r.generation,r.worker,r.claimed_at)=
                                                          (o.binding_id,o.generation,o.worker,o.claimed_at))),
           'other_resource_work',(
             (SELECT count(*) FROM kaname.resource_reconcile_outbox
-              WHERE (extract(epoch FROM created_at)*1e6)::bigint BETWEEN {submitted} AND {end_us}
-                 OR (extract(epoch FROM sent_at)*1e6)::bigint BETWEEN {submitted} AND {end_us})
+              WHERE (extract(epoch FROM created_at)*1e6)::bigint BETWEEN {submitted} AND p.last_us
+                 OR (extract(epoch FROM sent_at)*1e6)::bigint BETWEEN {submitted} AND p.last_us)
             + (SELECT count(*) FROM kaname.role_selector_verbs_completion
-                 WHERE (extract(epoch FROM finished_at)*1e6)::bigint BETWEEN {submitted} AND {end_us})),
+                 WHERE (extract(epoch FROM finished_at)*1e6)::bigint BETWEEN {submitted} AND p.last_us)),
           'failed_claims',(SELECT count(*) FROM kaname.binding_reconcile_observation o JOIN receipts r
              ON o.binding_id=r.binding_id AND o.generation BETWEEN r.requested AND r.generation
              WHERE o.outcome='failed' AND o.finished_at<=r.completed_at),
@@ -362,8 +376,13 @@ def capture(site, values, jobs_sql, submitted, end_us):
           'background_end',(SELECT row_to_json(b) FROM background b),'outside_work_end',{outside_work_sql(values)},
           'revision',(kaname.authority_binding_epoch_read(ARRAY[]::text[])->>'')::bigint,
           'invitations',{originals(site)},
-          'population',{population_sql()},'fixture',{fixture_sql(values)});
-    """)
+          'population',{population_sql()},'fixture',{fixture_sql(values)})
+        ELSE json_build_object('pending',(
+            SELECT coalesce(json_agg(json_build_array(binding_id,requested,generation,outcome,
+                (extract(epoch FROM completed_at)*1e6)::bigint) ORDER BY binding_id),'[]'::json)
+            FROM receipts))
+        END FROM progress p;
+    """, deadline=deadline)
 
 
 def aligned_fixture(rows, ids):

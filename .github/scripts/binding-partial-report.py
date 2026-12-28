@@ -122,11 +122,39 @@ def public_observations(summary):
             "busy_ns_per_replica": summary["worker_occupancy_ns"]["per_replica"]}
 
 
+def incomplete(batch, raw, population):
+    """Report progress on the original targets, never as a measured repeat."""
+    cohort.exact(batch, (*cohort.SUBMISSION_FIELDS, "incomplete"))
+    progress, jobs, submitted = batch["incomplete"], batch["jobs"], batch["enqueued_us"]
+    cohort.exact(progress, ("reason", "receipts", "unconfirmed"))
+    reason, seen, missing = progress["reason"], progress["receipts"], progress["unconfirmed"]
+    cohort.require(reason in ("deadline", "observation_failed") and type(jobs) is dict
+                   and set(jobs) == set(raw["ids"]) and cohort.natural(submitted, 1)
+                   and cohort.matches_initial_baseline(batch, population), "unknown progress origin")
+    cohort.require(type(seen) is dict and type(missing) is dict and set(seen).isdisjoint(missing)
+                   and set(seen) | set(missing) == set(jobs), "incomplete progress census")
+    for key, job in jobs.items():
+        cohort.require(type(job) is list and len(job) == 4 and all(cohort.natural(n) for n in job)
+                       and job[0] == job[3] + 1, "invalid submitted generation")
+        if key in missing:
+            cohort.require(cohort.natural(missing[key], 1) and missing[key] == job[0], "foreign missing generation")
+            continue
+        row = seen[key]
+        cohort.require(type(row) is list and len(row) == 5 and row[0] == key and cohort.natural(row[1], 1)
+                       and row[1] == job[0] and cohort.natural(row[2], row[1])
+                       and row[3] in ("converged", "deferred") and cohort.natural(row[4], submitted + 1),
+                       "invalid partial receipt")
+    return {"state": "incomplete", "reason": reason, "observed": len(seen), "unconfirmed": len(missing)}
+
+
 def completed(batch, raw, population, *, warmup):
     if type(batch) is not dict:
         return {"state": "invalid"}, None
     if set(batch) == set(cohort.SUBMISSION_FIELDS):
         return {"state": "incomplete"}, None
+    if "incomplete" in batch:
+        state, progress = checked(incomplete, batch, raw, population)
+        return progress if state == "verified" else {"state": state}, None
     if not warmup and "resources" in batch:
         state, evidence = checked(receipt_summary, batch, raw, population, trial.validate_trial_diagnostics, warmup)
         if state == "verified":

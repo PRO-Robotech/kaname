@@ -367,8 +367,81 @@ class BindingAdmissionTest(unittest.TestCase):
             self.addCleanup(patcher.stop)
         observer = trial.TrialDiagnostics.return_value.__enter__.return_value
         observer.finish.side_effect = [batch["resources"] for batch in batches[1:]]
-        steps = [[True, start, end, finish] for start, end, finish in zip(submitted, acked, captured, strict=True)]
+        steps = [[True, start, finish | {"last_us": end}]
+                 for start, end, finish in zip(submitted, acked, captured, strict=True)]
         return site, observer, steps, refused, batches
+
+    @staticmethod
+    def first_eleven(batch):
+        return [[r["id"], r["target"], r["last"], r["outcome"], r["ack_us"]]
+                for r in batch["receipts"][:-1]]
+
+    def test_receipts_and_background_are_checked_in_one_snapshot(self):
+        site, observer, steps, _, batches = self.synthetic_benchmark()
+        steps[1].insert(2, {"pending": self.first_eleven(batches[1])})
+        site.query.side_effect = [deepcopy(item) for step in steps for item in step]
+        with mock.patch.object(active.time, "sleep") as sleep:
+            site.benchmark(3)
+        sleep.assert_called_once_with(0.35)
+        self.assertEqual(site.query.call_count, 13)
+        polls = [call for call in site.query.call_args_list if "WITH targets(id,requested)" in call.args[0]]
+        self.assertEqual(len(polls), 5)
+        for call in polls:
+            self.assertEqual(call.kwargs["deadline"], 400)
+            sql, = call.args
+            self.assertEqual(sql.count(";"), 1)
+            self.assertEqual(sql.count("clock_timestamp()"), 1)
+            self.assertIn("WITH marker AS MATERIALIZED (SELECT clock_timestamp() AS observed)", sql)
+            self.assertIn("max(completed_at)", sql)
+            self.assertIn("'background_end'", sql)
+            self.assertIn("'other_attempts'", sql)
+        self.assertEqual(observer.finish.call_count, 3)
+        self.assertEqual(active.write.call_args_list[-2].args[1]["trials"], batches[1:])
+
+    def test_late_or_changed_last_poll_cannot_replace_eleven_timely_receipts(self):
+        for cause in ("at_deadline", "after_deadline", "during_validation", "changed", "missing", "query_failure"):
+            with self.subTest(cause=cause):
+                site, observer, steps, _, batches = self.synthetic_benchmark()
+                previous = self.first_eleven(batches[1])
+                responses = iter([*steps[0], *steps[1][:2], {"pending": previous}, steps[1][2]])
+
+                def respond(sql, *, deadline=None):
+                    result = deepcopy(next(responses))
+                    if site.query.call_count == 5:
+                        active.time.monotonic.return_value = 103
+                    if site.query.call_count >= 6:
+                        self.assertEqual(deadline, 400)
+                    if site.query.call_count == 7:
+                        if cause in ("at_deadline", "after_deadline"):
+                            active.time.monotonic.return_value = 400 if cause == "at_deadline" else 401
+                        elif cause == "during_validation":
+                            # The database returned before the deadline. Receipt validation finished too late.
+                            active.time.monotonic.side_effect = iter((399.99, 400, 400))
+                        elif cause == "changed":
+                            result["receipts"][0]["ack_us"] += 1
+                        elif cause == "missing":
+                            result["receipts"].pop(0)
+                        else:
+                            raise active.Failed("CNPG observation failed")
+                    return result
+
+                site.query.side_effect = respond
+                timeout = cause in ("at_deadline", "after_deadline", "during_validation")
+                reason = ("Timeout waiting" if timeout else "CNPG observation failed" if cause == "query_failure"
+                          else "Cohort receipt disappeared or changed")
+                with mock.patch.object(active.time, "sleep"), self.assertRaisesRegex(active.Failed, reason):
+                    site.benchmark(3)
+                observer.finish.assert_not_called()
+                self.assertEqual(site.query.call_count, 7)
+                file, evidence = active.write.call_args.args
+                self.assertEqual(file.name, "binding-trials-3.json")
+                saved = evidence["trials"][-1]["incomplete"]
+                self.assertEqual(evidence["trials"][-1], steps[1][1] | {"incomplete": saved})
+                missing = batches[1]["receipts"][-1]
+                self.assertEqual(saved, {"receipts": {row[0]: row for row in previous},
+                                         "unconfirmed": {missing["id"]: missing["target"]},
+                                         "reason": "deadline" if timeout else "observation_failed"})
+                self.doCleanups()
 
     def test_clean_run_resets_the_admission_log_for_its_topology(self):
         site, _, steps, _, _ = self.synthetic_benchmark()
@@ -380,14 +453,14 @@ class BindingAdmissionTest(unittest.TestCase):
 
     def test_invalid_repeat_reports_the_check_and_stops_without_replacement(self):
         site, observer, steps, _, _ = self.synthetic_benchmark()
-        steps[1][3]["outside_work_end"] = "synthetic-private-value"
+        steps[1][2]["outside_work_end"] = "synthetic-private-value"
         site.query.side_effect = [deepcopy(item) for step in steps for item in step]
         with self.assertRaises(active.Failed) as failure:
             site.benchmark(3)
         self.assertRegex(str(failure.exception),
                          r"^Invalid trial evidence \(replicas=3, iteration=1, check=cohort\.comparable_background:\d+\)$")
         self.assertEqual(observer.finish.call_count, 1)
-        self.assertEqual(site.query.call_count, 8)
+        self.assertEqual(site.query.call_count, 6)
 
     def test_unknown_observer_value_error_does_not_disclose_its_message(self):
         site, observer, steps, _, _ = self.synthetic_benchmark()
@@ -465,7 +538,7 @@ class BindingAdmissionTest(unittest.TestCase):
         site.query.side_effect = respond
         with self.assertRaisesRegex(active.Failed, "Cohort submission answered after the admission deadline"):
             site.benchmark(3)
-        self.assertEqual(site.query.call_count, 6)
+        self.assertEqual(site.query.call_count, 5)
         observer.start.assert_called_once_with(deadline=190)
         observer.discard_unenqueued.assert_not_called()
         observer.finish.assert_not_called()
@@ -483,7 +556,7 @@ class BindingAdmissionTest(unittest.TestCase):
         site.query.side_effect = [*steps[0], True]
         with self.assertRaisesRegex(active.Failed, "Cohort admission expired before submission"):
             site.benchmark(3)
-        self.assertEqual(site.query.call_count, 5)
+        self.assertEqual(site.query.call_count, 4)
         observer.start.assert_called_once_with(deadline=190)
         observer.finish.assert_not_called()
         _, evidence = active.write.call_args.args
@@ -512,7 +585,7 @@ class BindingAdmissionTest(unittest.TestCase):
                 site.query.side_effect = [*steps[0], True, response]
                 with self.assertRaises(active.Failed):
                     site.benchmark(3)
-                self.assertEqual(site.query.call_count, 6)
+                self.assertEqual(site.query.call_count, 5)
                 observer.start.assert_called_once_with(deadline=190)
                 observer.discard_unenqueued.assert_not_called()
                 observer.finish.assert_not_called()
