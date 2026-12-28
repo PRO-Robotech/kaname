@@ -21,7 +21,7 @@ func TestSelectorVerbsQueue_UpgradeKeepsPendingAndGrantsRuntime(t *testing.T) {
 	if testing.Short() {
 		t.Skip("нужен Postgres")
 	}
-	const version = 20261226170000
+	const version = 20261228044108
 	ctx, admin, owner := authorityTestDB(t, migrationStage{source: migrations.FS, version: version - 1})
 	db := stdlib.OpenDB(*admin.Config().ConnConfig)
 	t.Cleanup(func() { require.NoError(t, db.Close()) })

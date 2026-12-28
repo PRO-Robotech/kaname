@@ -43,7 +43,8 @@ const (
 type AccountServiceClient interface {
 	// Returns the specified Account resource.
 	Get(ctx context.Context, in *GetAccountRequest, opts ...grpc.CallOption) (*Account, error)
-	// Retrieves the list of Account resources.
+	// Retrieves the list of Account resources. An account-bound login can
+	// list only its own account with current access.
 	List(ctx context.Context, in *ListAccountsRequest, opts ...grpc.CallOption) (*ListAccountsResponse, error)
 	// Creates an account using the data specified in the request.
 	// Method starts an asynchronous operation that can be cancelled while it is in progress.
@@ -205,7 +206,8 @@ func (c *accountServiceClient) ListAllOperations(ctx context.Context, in *ListAl
 type AccountServiceServer interface {
 	// Returns the specified Account resource.
 	Get(context.Context, *GetAccountRequest) (*Account, error)
-	// Retrieves the list of Account resources.
+	// Retrieves the list of Account resources. An account-bound login can
+	// list only its own account with current access.
 	List(context.Context, *ListAccountsRequest) (*ListAccountsResponse, error)
 	// Creates an account using the data specified in the request.
 	// Method starts an asynchronous operation that can be cancelled while it is in progress.

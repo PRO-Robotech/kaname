@@ -34,12 +34,17 @@ func (r *OperationRepo) RequireOperationAccountGate(ctx context.Context) error {
 // needs its internal, typed payload.
 type operationOwnerReads struct {
 	*OperationRepo
-	read OperationResultReader
+	read           OperationResultReader
+	readFederation FederationOperationResultReader
 }
 
 func (r *OperationRepo) PublicReads() operations.Repo { return r.PublicResultReads(nil) }
 func (r *OperationRepo) PublicResultReads(read OperationResultReader) operations.Repo {
-	return &operationOwnerReads{OperationRepo: r, read: read}
+	return r.PublicFederationResultReads(read, nil)
+}
+
+func (r *OperationRepo) PublicFederationResultReads(read OperationResultReader, federation FederationOperationResultReader) operations.Repo {
+	return &operationOwnerReads{OperationRepo: r, read: read, readFederation: federation}
 }
 
 var _ operations.OwnedOperationRepo = (*operationOwnerReads)(nil)

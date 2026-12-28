@@ -12,9 +12,8 @@ package membership
 // единичного вопроса об объекте не задают, потому что объекта нет — субъект
 // ответа ЕСТЬ вызывающий. Решение о доступе при этом не снято, а ПЕРЕНЕСЕНО
 // сюда: человек берётся из принципала и уходит доводом запроса к хранилищу
-// (`ListMine(ctx, userID, …)`), поэтому чужая строка не читается вовсе. Поля,
-// которым можно было бы назвать другого человека, у запроса нет by construction
-// (IAM-ID-2-09), и расширить сужение, не тронув контракт, нельзя.
+// (`ListMine(ctx, userID, …)`). Если вход подтверждён для одного аккаунта,
+// тот же запрос добавляет это условие к отбору до формирования страницы.
 //
 // # Отказы — СИНХРОННЫЕ, до открытия чтения, и у каждого назван предмет
 //
@@ -38,6 +37,7 @@ import (
 
 	"github.com/PRO-Robotech/corelib/operations"
 
+	"github.com/PRO-Robotech/kaname/internal/apps/kaname/scopedpage"
 	"github.com/PRO-Robotech/kaname/internal/apps/kaname/shared"
 	"github.com/PRO-Robotech/kaname/internal/authzguard"
 	"github.com/PRO-Robotech/kaname/internal/domain"
@@ -46,6 +46,8 @@ import (
 
 // ErrMineNeedsAHuman — текст отказа машинной учётке; часть контракта.
 const ErrMineNeedsAHuman = "memberships are readable by a user principal only"
+
+const ownMembershipPagePrefix = "mm1."
 
 type ListMyMembershipsUseCase struct{ repo Repo }
 
@@ -57,7 +59,8 @@ func NewListMyMembershipsUseCase(r Repo) *ListMyMembershipsUseCase {
 func (u *ListMyMembershipsUseCase) Execute(
 	ctx context.Context, page repomembership.MinePage,
 ) ([]domain.Membership, string, error) {
-	if err := shared.ValidatePagination(page.PageToken, page.PageSize); err != nil {
+	after, err := scopedpage.Parse(ownMembershipPagePrefix, page.PageToken, int64(page.PageSize))
+	if err != nil {
 		return nil, "", err
 	}
 	userID, err := userIDOfAuthenticatedCaller(ctx)
@@ -65,15 +68,33 @@ func (u *ListMyMembershipsUseCase) Execute(
 		return nil, "", err
 	}
 
-	rd, closeFn, err := readerOf(ctx, u.repo)
+	read, err := openMembershipRead(ctx, u.repo)
 	if err != nil {
 		return nil, "", shared.MapRepoErr(err)
 	}
-	defer closeFn()
+	defer read.Close(ctx)
+	if !read.verified {
+		return nil, "", status.Error(codes.Unauthenticated, "caller login is not active")
+	}
+	visibility, err := read.MembershipVisibility(ctx, read.login.Account, userID)
+	if err != nil {
+		return nil, "", shared.MapRepoErr(err)
+	}
+	view := scopedpage.View{Prefix: ownMembershipPagePrefix, Login: read.login, Visibility: visibility}
+	page.PageToken, err = view.Unwrap(ctx, page.PageToken, after)
+	if err != nil {
+		return nil, "", err
+	}
+	page.AccountID = read.login.Account
 
+	rd := read.Memberships()
 	rows, next, err := rd.ListMine(ctx, userID, page)
 	if err != nil {
 		return nil, "", shared.MapRepoErr(err)
+	}
+	next, err = view.Wrap(ctx, next)
+	if err != nil {
+		return nil, "", err
 	}
 	return rows, next, nil
 }

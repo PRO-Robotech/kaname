@@ -132,6 +132,18 @@ func TestAccountSuspensionVisiblePages(t *testing.T) {
 	cursor := page("", first.ID)
 	require.NotEmpty(t, cursor)
 	require.NotEmpty(t, page(cursor, middle.ID))
+	// B has two visible projects. Its own traversal must not be reset
+	// by a change in A, even for an unrestricted administrator.
+	onlyB := func(token string, want domain.ProjectID) string {
+		t.Helper()
+		rows, next, err := list.Execute(ctx, project.ListFilter{AccountID: b, PageSize: 1, PageToken: token})
+		require.NoError(t, err)
+		require.Len(t, rows, 1)
+		require.Equal(t, want, rows[0].ID)
+		return next
+	}
+	bCursor := onlyB("", first.ID)
+	require.NotEmpty(t, bCursor)
 	_, err = get.Execute(ctx, middle.ID)
 	require.NoError(t, err)
 	listUsers := userapp.NewListUsersUseCase(repo).WithRelationStore(unusedPageRelations{t})
@@ -369,14 +381,28 @@ func TestAccountSuspensionVisiblePages(t *testing.T) {
 	_, _, err = expand.Execute(ctx, "project", string(last.ID), "viewer", 1)
 	require.NoError(t, err)
 	require.Empty(t, page(cursor, last.ID))
-	require.Empty(t, page(page("", first.ID), last.ID))
+	during := page("", first.ID)
+	require.NotEmpty(t, during)
+	require.Empty(t, page(during, last.ID))
+	require.Empty(t, onlyB(bCursor, last.ID))
 	_, err = get.Execute(ctx, middle.ID)
 	require.Equal(t, codes.NotFound, status.Code(err))
 	_, err = get.Execute(ctx, last.ID)
 	require.NoError(t, err)
 	check(true)
 	setSuspensionFixture(t, r, r.a, false, 1)
-	require.NotEmpty(t, page(cursor, middle.ID))
+	// Resume can bring a project back before a previously issued boundary.
+	// Only a fresh traversal may include the newly restored account.
+	for _, stale := range []string{cursor, during} {
+		rows, next, err := list.Execute(ctx, project.ListFilter{PageSize: 1, PageToken: stale})
+		require.Equal(t, codes.InvalidArgument, status.Code(err))
+		require.Empty(t, rows)
+		require.Empty(t, next)
+	}
+	require.Empty(t, onlyB(bCursor, last.ID))
+	fresh := page("", first.ID)
+	require.NotEmpty(t, fresh)
+	require.NotEmpty(t, page(fresh, middle.ID))
 	rows, _, err := expand.Execute(ctx, "project", string(middle.ID), "viewer", 1)
 	require.NoError(t, err)
 	require.Len(t, rows, 1)

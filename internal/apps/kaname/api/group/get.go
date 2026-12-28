@@ -58,6 +58,13 @@ func (u *GetGroupUseCase) Execute(ctx context.Context, id domain.GroupID) (domai
 	if err != nil {
 		return domain.Group{}, shared.MapRepoErr(err)
 	}
+	login, ok, err := authzguard.ResolveReadLogin(ctx, view.OperationSessions())
+	if err != nil {
+		return domain.Group{}, shared.MapRepoErr(err)
+	}
+	if !ok || !login.Allows(g.AccountID) {
+		return domain.Group{}, shared.MapRepoErr(iamerr.Wrapf(iamerr.ErrNotFound, "Group %s not found", id))
+	}
 	allowed, azErr := authzguard.AllowsVGet(ctx, view.Relations, "iam_group", string(id))
 	if azErr != nil {
 		// The read gate could not be evaluated. Not a denial, and above all not

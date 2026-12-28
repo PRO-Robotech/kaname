@@ -61,10 +61,10 @@ func TestOrphanInviteMailArchiveRequiresOwnerReview(t *testing.T) {
 	require.NoError(t, err)
 
 	const (
-		preRetentionVersion = 20261227065000
-		retentionVersion    = 20261227065500
-		fenceVersion        = 20261227010000
-		legacyVersion       = 20261226210000
+		preRetentionVersion = 20261228044305
+		retentionVersion    = 20261228044308
+		fenceVersion        = 20261228044116
+		legacyVersion       = 20261228044111
 	)
 	_, err = provider.UpTo(ctx, preRetentionVersion)
 	require.NoError(t, err)

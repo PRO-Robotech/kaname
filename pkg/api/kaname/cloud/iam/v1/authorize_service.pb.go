@@ -763,7 +763,8 @@ type WhoAmIResponse struct {
 	// Human-readable display name. Falls back to local-part of email when
 	// the user row has no explicit display name.
 	DisplayName string `protobuf:"bytes,4,opt,name=display_name,json=displayName,proto3" json:"display_name,omitempty"`
-	// True when the caller holds `system_admin` on the singleton cluster
+	// False for an account-bound login. Otherwise true when the caller
+	// holds `system_admin` on the singleton cluster
 	// object (`cluster:cluster_root`). Bypasses every per-resource
 	// authz check at the api-gateway middleware (internal
 	// admin RPCs gate on this).
@@ -776,6 +777,8 @@ type WhoAmIResponse struct {
 	ClusterViewer bool `protobuf:"varint,6,opt,name=cluster_viewer,json=clusterViewer,proto3" json:"cluster_viewer,omitempty"`
 	// The caller's accounts — the tenant switcher of the console reads THIS
 	// field, so its definition is a client-facing contract, not a note.
+	// For an account-bound login, only its own account is eligible.
+	// A global login keeps the full set of eligible accounts.
 	//
 	// An account is listed when AT LEAST ONE of three holds, and each is an
 	// independent source rather than a consequence of another:

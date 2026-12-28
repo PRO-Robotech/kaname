@@ -110,6 +110,17 @@ func (r *scopeUserRdr) MembershipProfileIDs(_ context.Context, a domain.AccountI
 	return memberships, r.parent.lookupErr
 }
 
+func (r *scopeUserRdr) MembershipProfileAccount(_ context.Context, id domain.MembershipID) (domain.AccountID, error) {
+	for account, members := range r.parent.memberships {
+		for _, member := range members {
+			if member == id {
+				return account, nil
+			}
+		}
+	}
+	return "", iamerr.ErrNotFound
+}
+
 func (r *scopeUserRdr) ProfileByMembershipID(_ context.Context, id domain.MembershipID) (domain.User, error) {
 	r.parent.pointLookups++
 	if r.parent.lookupErr != nil {

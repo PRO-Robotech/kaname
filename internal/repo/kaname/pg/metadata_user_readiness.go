@@ -65,7 +65,7 @@ WITH root AS (
          'c68fdf34206ccdcc2875d159264459bcb9871ea11efd1ff65e03b5bdfb8a787b',
          'dddbb3462043fe00c4ad222bc41bb0cbe62ab7a707be9acd1674dadd6647dce1'),
         -- The verification journal changes the epoch trigger and all
-        -- transitive callers pinned to it in 20261227060000.
+        -- transitive callers pinned to it in 20261228044256.
         ('8906313f49b66750a797df74f08676f2b0c3307f8494902182f508300f055c7f',
          '47f5860eaac817fdae9cde190c33f680d4239ac170109957833b5dac67d2e96a',
          'bd9492ca918e9e00bf79ef8576150ee96776b0c0b42740e6297d77f79d68e78f')

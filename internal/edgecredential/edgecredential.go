@@ -87,6 +87,17 @@ const MetaSessionID = principalwire.MetaTokenSessionID
 // principalTypeUser — тип личности человека в метаданных края.
 const principalTypeUser = "user"
 
+type forwardedReferencesKey struct{}
+
+// CompleteReferences reports whether the trusted forwarder's session and
+// issuance fields were all read. A principal-only call has no such fields.
+// This is a transport property, not proof of a particular credential kind.
+func CompleteReferences(ctx context.Context) bool {
+	id, ok := ctx.Value(forwardedReferencesKey{}).(string)
+	p, trusted := grpcsrv.TrustedPrincipalFromContext(ctx)
+	return ok && trusted && p.Type == principalTypeUser && p.ID == id
+}
+
 // From — контекст с носителями переданного краем удостоверения. Ничего не
 // названо либо отправитель не доверен — контекст возвращается как есть.
 func From(ctx context.Context) context.Context {
@@ -113,7 +124,21 @@ func From(ctx context.Context) context.Context {
 	if v, ok := single(md, principalwire.MetaTokenJti); ok {
 		ctx = callerorigin.WithCredentialID(ctx, v)
 	}
-	return ctx
+	// A malformed reference must never look like the principal-only path.
+	sid, _ := callerorigin.SessionIDFrom(ctx)
+	jti, _ := callerorigin.CredentialIDFrom(ctx)
+	if !matches(md, MetaSessionID, sid) || !matches(md, principalwire.MetaTokenJti, jti) {
+		return ctx
+	}
+	return context.WithValue(ctx, forwardedReferencesKey{}, p.ID)
+}
+
+func matches(md metadata.MD, key, value string) bool {
+	if len(md.Get(key)) == 0 {
+		return value == ""
+	}
+	v, ok := single(md, key)
+	return ok && v == value
 }
 
 // single — ровно одно непустое значение ключа.

@@ -39,4 +39,15 @@ const (
 	ClaimSAKeyID = "kaname_sa_key_id"
 	// ClaimUserOAuthClientID names the claim carrying the UserOAuthClient row ID.
 	ClaimUserOAuthClientID = "kaname_user_token_id"
+	// ClaimAccountID names the tenant AccountID owning the principal.
+	ClaimAccountID = "kaname_account_id"
+	// ClaimFederationMode marks a token minted by the R4 workload federation
+	// PROVIDER_REF exchange (closed value: workloadfed.ModeR4ProviderRef).
+	ClaimFederationMode = "kaname_fed_mode"
+	// ClaimFederationProviderID carries the immutable external issuer ID.
+	ClaimFederationProviderID = "kaname_fed_provider_id"
+	// ClaimFederationPolicyVersion carries the agreed immutable policy version.
+	ClaimFederationPolicyVersion = "kaname_fed_policy_version"
+	// ClaimFederationSourceKeyID carries the internal ID of the verifying source key.
+	ClaimFederationSourceKeyID = "kaname_fed_source_key_id"
 )

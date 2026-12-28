@@ -13,6 +13,7 @@ import (
 
 	"github.com/PRO-Robotech/kaname/internal/apps/kaname/shared"
 	"github.com/PRO-Robotech/kaname/internal/domain"
+	iamerr "github.com/PRO-Robotech/kaname/internal/errors"
 )
 
 type GetMembershipUseCase struct{ repo Repo }
@@ -45,13 +46,19 @@ func (u *GetMembershipUseCase) Execute(
 		return domain.Membership{}, err
 	}
 
-	rd, closeFn, err := readerOf(ctx, u.repo)
+	rd, err := openMembershipRead(ctx, u.repo)
 	if err != nil {
 		return domain.Membership{}, shared.MapRepoErr(err)
 	}
-	defer closeFn()
+	defer rd.Close(ctx)
+	if !rd.verified || !rd.login.Allows(accountID) {
+		return domain.Membership{}, shared.MapRepoErr(iamerr.Wrapf(iamerr.ErrNotFound, "Membership %s not found", id))
+	}
 
-	m, err := rd.Get(ctx, accountID, id)
+	if err := rd.requireViewer(ctx, accountID); err != nil {
+		return domain.Membership{}, err
+	}
+	m, err := rd.Memberships().Get(ctx, accountID, id)
 	if err != nil {
 		return domain.Membership{}, shared.MapRepoErr(err)
 	}

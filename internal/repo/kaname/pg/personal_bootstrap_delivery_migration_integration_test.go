@@ -90,8 +90,8 @@ func invitationDeliveryProbes(t *testing.T, pool *pgxpool.Pool, schema schemagua
 func invitationDeliveryVersions(t *testing.T) (migrationStage, migrationStage) {
 	t.Helper()
 	stage, previous := historicalMigrationStage(t, "_invitation_delivery.sql")
-	require.EqualValues(t, 20261227060000, previous)
-	require.EqualValues(t, 20261227063000, stage.version)
+	require.EqualValues(t, 20261228044256, previous)
+	require.EqualValues(t, 20261228044259, stage.version)
 	return migrationStage{source: stage.source, version: previous}, stage
 }
 
@@ -150,7 +150,7 @@ func TestInvitationDeliveryMigrationRoundTrip(t *testing.T) {
 	if !t.Run("uncommitted-up", func(t *testing.T) {
 		// Stop after both SQL and the version row exist, before COMMIT.
 		// The two probes use a distinct pool with only the launcher's grants.
-		body, err := fs.ReadFile(stage.source, "20261227063000_invitation_delivery.sql")
+		body, err := fs.ReadFile(stage.source, "20261228044259_invitation_delivery.sql")
 		require.NoError(t, err)
 		up, _, ok := strings.Cut(string(body), "-- +goose Down")
 		require.True(t, ok)

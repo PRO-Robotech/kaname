@@ -25,7 +25,7 @@ import (
 )
 
 func TestEnrolledPersonalVerificationQueueScope(t *testing.T) {
-	stage := migrationStage{source: migrations.FS, version: 20261227063000}
+	stage := migrationStage{source: migrations.FS, version: 20261228044259}
 	var invited domain.User
 	w, seat, seatPool := personalBootstrapTestRig(t, "active", false, func(r protocolRig, repo *kanamepg.Repository) {
 		inviter := bindingPublicOwner(t, r)

@@ -490,9 +490,13 @@ func (r *abReader) ListByScope(ctx context.Context, resourceType domain.Resource
 // (kaname#888): предикат bindingNamesSubject ссылается на оба параметра дважды,
 // поэтому условие собрано здесь готовым, а не шаблоном listWithConds.
 func (r *abReader) ListBySubject(ctx context.Context, subjectType domain.SubjectType, subjectID domain.SubjectID, f access_binding.PageFilter) ([]domain.AccessBinding, string, error) {
-	return r.listWhere(ctx, f,
-		[]string{bindingNamesSubject("access_bindings", 1, 2)},
-		[]any{string(subjectType), string(subjectID)})
+	conditions := []string{bindingNamesSubject("access_bindings", 1, 2)}
+	args := []any{string(subjectType), string(subjectID)}
+	if f.AccountTargets != nil {
+		conditions = append(conditions, "resource_type='account' AND resource_id = ANY($3::text[])")
+		args = append(args, f.AccountTargets)
+	}
+	return r.listWhere(ctx, f, conditions, args)
 }
 
 // ListByAccount — путь администратора: каждая выдача в области аккаунта:

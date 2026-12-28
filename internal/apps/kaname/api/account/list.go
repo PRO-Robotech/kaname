@@ -92,8 +92,10 @@ import (
 	"context"
 
 	"github.com/PRO-Robotech/corelib/operations"
+	"github.com/PRO-Robotech/corelib/pagetoken"
 	"github.com/PRO-Robotech/corelib/safeconv"
 
+	"github.com/PRO-Robotech/kaname/internal/apps/kaname/scopedpage"
 	"github.com/PRO-Robotech/kaname/internal/apps/kaname/shared"
 	"github.com/PRO-Robotech/kaname/internal/authzfilter"
 	"github.com/PRO-Robotech/kaname/internal/authzguard"
@@ -139,6 +141,8 @@ func (u *ListAccountsUseCase) WithRelationStore(relations clients.RelationQuerie
 // fgaAccountType — the object type this list asks the model about.
 const fgaAccountType = "account"
 
+const accountPagePrefix = "av2."
+
 // Execute — sync read + cursor pagination, filtered to the principal's FGA
 // `viewer`-set.
 func (u *ListAccountsUseCase) Execute(ctx context.Context, f account.ListFilter) ([]domain.Account, string, error) {
@@ -147,10 +151,7 @@ func (u *ListAccountsUseCase) Execute(ctx context.Context, f account.ListFilter)
 	// доходит, поэтому проверка, живущая только там, для него не исполняется, и
 	// один и тот же мусорный курсор получал бы разный ответ в зависимости от
 	// того, что вызывающему выдано.
-	if err := shared.ValidateVisiblePagination(f.PageToken, f.PageSize); err != nil {
-		return nil, "", err
-	}
-	after, err := shared.DecodeVisiblePageToken("page_token", f.PageToken)
+	after, err := scopedpage.Parse(accountPagePrefix, f.PageToken, int64(f.PageSize))
 	if err != nil {
 		return nil, "", err
 	}
@@ -162,8 +163,7 @@ func (u *ListAccountsUseCase) Execute(ctx context.Context, f account.ListFilter)
 		return []domain.Account{}, "", nil
 	}
 	principal := operations.PrincipalFromContext(ctx)
-	subject := principalSubject(principal)
-	if subject == "" {
+	if _, ok := authzguard.SubjectFromPrincipal(principal); !ok {
 		// Тип принципала, который не резолвится в субъект модели, видит пусто.
 		return []domain.Account{}, "", nil
 	}
@@ -176,6 +176,13 @@ func (u *ListAccountsUseCase) Execute(ctx context.Context, f account.ListFilter)
 		return nil, "", err
 	}
 	defer view.Close(ctx)
+	login, ok, err := authzguard.ResolveReadLogin(ctx, view.OperationSessions())
+	if err != nil {
+		return nil, "", shared.MapRepoErr(err)
+	}
+	if !ok {
+		return []domain.Account{}, "", nil
+	}
 	bound := *u
 	u = &bound
 	u.repo = view.Repo
@@ -183,7 +190,7 @@ func (u *ListAccountsUseCase) Execute(ctx context.Context, f account.ListFilter)
 
 	// ВОПРОС О СУБЪЕКТЕ — один на запрос, вне цикла набора страницы. Его отказ —
 	// отказ запроса, а не «этот вызывающий не администратор».
-	clusterAdmin, err := authzguard.SubjectIsClusterAdminE(ctx, u.relationQueries, subject)
+	clusterAdmin, err := authzguard.SubjectIsClusterAdminE(ctx, u.relationQueries, login.Subject)
 	if err != nil {
 		return nil, "", shared.MapRepoErr(iamerr.ErrUnavailable)
 	}
@@ -198,7 +205,15 @@ func (u *ListAccountsUseCase) Execute(ctx context.Context, f account.ListFilter)
 	if err != nil {
 		return nil, "", err
 	}
-	return u.collectVisiblePage(ctx, rd, subject, scope, f, after)
+	stamp, err := scopedpage.Visibility(ctx, view, login.Account, scope, fgaAccountType)
+	if err != nil {
+		return nil, "", err
+	}
+	page := scopedpage.View{Prefix: accountPagePrefix, Login: login, Filter: f.Filter, Visibility: stamp}
+	if _, err := page.Unwrap(ctx, f.PageToken, after); err != nil {
+		return nil, "", err
+	}
+	return u.collectVisiblePage(ctx, rd, page, scope, f, after)
 }
 
 // subjectScope resolves the structural facts of the caller once per request.
@@ -229,8 +244,8 @@ func (u *ListAccountsUseCase) subjectScope(
 // collectVisiblePage fills one page with visible rows, reading candidates until
 // the page is full or the caller's own candidates are exhausted.
 func (u *ListAccountsUseCase) collectVisiblePage(
-	ctx context.Context, rd kanamerepo.Reader, subject string,
-	scope visibility.Scope, f account.ListFilter, after *shared.VisibleCursor,
+	ctx context.Context, rd kanamerepo.Reader, page scopedpage.View,
+	scope visibility.Scope, f account.ListFilter, after *pagetoken.Cursor,
 ) ([]domain.Account, string, error) {
 	want := shared.EffectiveListPageSize(f.PageSize)
 	// One row beyond the page: a non-empty token is issued only when a visible row
@@ -258,10 +273,11 @@ func (u *ListAccountsUseCase) collectVisiblePage(
 	scan := shared.ListScan{}
 	for len(visible) < need {
 		rows, _, err := rd.Accounts().List(ctx, account.ListFilter{
-			Filter:     f.Filter,
-			PageSize:   chunk,
-			After:      cursor,
-			Candidates: candidates,
+			EffectiveAccountID: page.Login.Account,
+			Filter:             f.Filter,
+			PageSize:           chunk,
+			After:              cursor,
+			Candidates:         candidates,
 		})
 		if err != nil {
 			return nil, "", shared.MapRepoErr(err)
@@ -273,7 +289,7 @@ func (u *ListAccountsUseCase) collectVisiblePage(
 		last := rows[len(rows)-1]
 		cursor = &account.Cursor{CreatedAt: last.CreatedAt, ID: string(last.ID)}
 
-		judged, err := u.judge(ctx, subject, rows)
+		judged, err := u.judge(ctx, page.Login.Subject, rows)
 		if err != nil {
 			return nil, "", err
 		}
@@ -290,7 +306,7 @@ func (u *ListAccountsUseCase) collectVisiblePage(
 
 	if len(visible) > want {
 		boundary := visible[want-1]
-		return visible[:want], shared.EncodeVisiblePageToken(shared.VisibleCursor{
+		return visible[:want], page.Token(ctx, pagetoken.Cursor{
 			CreatedAt: boundary.CreatedAt,
 			ID:        string(boundary.ID),
 		}), nil
@@ -327,18 +343,4 @@ func accountIDsOf(rows []domain.Account) []string {
 		out = append(out, string(a.ID))
 	}
 	return out
-}
-
-// principalSubject builds the FGA subject string from the principal type:
-// `user:<id>` for users, `service_account:<id>` for SAs.
-// Any other type yields "" (no resolvable subject → deny).
-func principalSubject(p operations.Principal) string {
-	switch p.Type {
-	case "user":
-		return "user:" + p.ID
-	case "service_account":
-		return "service_account:" + p.ID
-	default:
-		return ""
-	}
 }

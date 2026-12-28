@@ -300,7 +300,11 @@ type ListFilter struct {
 	// foreign Account's custom roles are excluded at the SQL layer. Empty → no
 	// Account scope.
 	AccountID domain.AccountID
-	IsSystem  *bool // nil = both
+	// EffectiveAccountID limits custom roles to the account of the verified
+	// login, including roles owned through a project. Empty leaves the ordinary
+	// candidate and verdict checks in effect across accounts.
+	EffectiveAccountID domain.AccountID
+	IsSystem           *bool // nil = both
 
 	// After — курсор keyset В РАЗОБРАННОМ ВИДЕ: страница начинается со строки,
 	// строго следующей за (CreatedAt, ID). nil — с начала.

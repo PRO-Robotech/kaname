@@ -35,7 +35,7 @@ import (
 func TestActiveActiveUpgradeFromCommonAncestor(t *testing.T) {
 	first, previous := historicalMigrationStage(t, "_logical_restore_function_privileges.sql")
 	require.EqualValues(t, 20261221161000, previous, "last migration on 65c18ba")
-	require.EqualValues(t, 20261224020000, first.version)
+	require.EqualValues(t, 20261228044050, first.version)
 	controlDSN := pgtest.NewEmptyDB(t)
 	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Minute)
 	defer cancel()

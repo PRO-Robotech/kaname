@@ -237,7 +237,7 @@ func TestBindingVerificationMigrationRoundTrip(t *testing.T) {
 		runtimeAccess(t, r.runtime, upgraded)
 		runtimeAccess(t, other, upgraded)
 		if upgraded {
-			require.ErrorContains(t, oldReadiness(ctx), "20261227060000")
+			require.ErrorContains(t, oldReadiness(ctx), "20261228044256")
 		} else {
 			require.NoError(t, oldReadiness(ctx))
 		}

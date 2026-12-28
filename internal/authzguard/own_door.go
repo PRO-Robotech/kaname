@@ -569,12 +569,24 @@ func AllowMissingUserReset(ctx context.Context, reader RelationChecker, subject,
 	return probe.UserAbsent(ctx, id)
 }
 
+// ViewerOnSnapshot repeats the public viewer check on a reader that already
+// holds the active target and its owner. The actor is always the caller.
+func ViewerOnSnapshot(ctx context.Context, checker RelationChecker, subject, object string) (bool, error) {
+	if checker == nil || subject == "" || object == "" {
+		return false, nil
+	}
+	return (checkAdapter{inner: checker}).Check(ctx, subject, "viewer", object)
+}
+
 func (a checkAdapter) Check(ctx context.Context, subject, relation, object string) (bool, error) {
 	if relation == "profile_reader" && strings.HasPrefix(object, "membership:") {
 		return a.checkMembershipProfile(ctx, subject, relation, object)
 	}
 	if a.decisions != nil {
 		return a.decisions.WithObjectDecision(ctx, object, func(reader RelationChecker, active bool) (bool, error) {
+			if within, err := a.allowsReadLogin(ctx, reader, subject, object, active); err != nil || !within {
+				return false, err
+			}
 			if !active {
 				id, user := strings.CutPrefix(object, "iam_user:")
 				if user && relation == "identity_suspender" {
@@ -621,6 +633,9 @@ func (a checkAdapter) checkMembershipProfile(ctx context.Context, subject, relat
 		allowed, err = a.inner.Check(ctx, subject, relation, object)
 	} else {
 		allowed, err = a.decisions.WithObjectDecision(ctx, object, func(reader RelationChecker, active bool) (bool, error) {
+			if within, err := a.allowsReadLogin(ctx, reader, subject, object, active); err != nil || !within {
+				return false, err
+			}
 			if !active {
 				return false, nil
 			}
