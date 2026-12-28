@@ -118,30 +118,37 @@ invitation_migration_head() {
 # Exercise the pinned reader itself before trusting the mixed-version result.
 # A successful Go invocation with an empty or skipped selection is insufficient.
 previous_reader_result() {
-  jq -se '
+  jq -sr '
     [ "TestBindingDeltaCapabilityBudget", "TestBindingDeltaCapabilityBudget/project",
       "TestBindingDeltaCapabilityBudget/project/exact", "TestBindingDeltaCapabilityBudget/project/one_row_short",
       "TestBindingDeltaCapabilityBudget/account", "TestBindingDeltaCapabilityBudget/account/exact",
       "TestBindingDeltaCapabilityBudget/account/one_row_short", "TestBindingInviteConfirmationMigrationErrors",
       "TestBindingInviteConfirmationMigrationErrors/missing-internal-function",
       "TestBindingInviteConfirmationMigrationErrors/execute-revoked" ] as $required
-    | all(.[]; .Package == "github.com/PRO-Robotech/kaname/internal/repo/kaname/pg"
-           and .Action != "skip" and .Action != "fail")
-      and ([.[] | select(.Action=="pass" and .Test!=null) | .Test] | sort) == ($required | sort)
-      and ([.[] | select(.Action=="pass" and .Test==null)] | length) == 1
-  ' >/dev/null
+    | [.[] | select(.Action=="pass" and .Test!=null) | .Test] as $seen
+    | [.[] | select(.Action=="fail" or .Action=="skip") | .Test] as $rejected
+    | if length==0 then "empty"
+      elif any(.[]; .Package != "github.com/PRO-Robotech/kaname/internal/repo/kaname/pg") then "package"
+      elif ($rejected|length)>0 then
+        first(.[] | select(.Action=="fail" or .Action=="skip")) as $e
+        | $e.Action + "/" + (if ($required|index($e.Test))==null then "other" else $e.Test end)
+      elif ($required-$seen|length)>0 then "missing/" + ($required-$seen)[0]
+      elif ($seen|sort)!=($required|sort) then "extra"
+      elif ([.[] | select(.Action=="pass" and .Test==null)] | length)!=1 then "package_result"
+      else "pass" end
+  '
 }
 
 verify_previous_reader() {
-  local previous=$1
-  if ! KANAME_REQUIRE_INTEGRATION=1 GOWORK=off go -C "$previous" test -mod=readonly -count=1 -timeout=6m -json \
+  local previous=$1 result status=0
+  # Preserve the producer failure even if its last complete line was a pass.
+  # Print only the fixed test names and outcome, never raw database messages.
+  result=$(KANAME_REQUIRE_INTEGRATION=1 GOWORK=off go -C "$previous" test -mod=readonly -count=1 -timeout=6m -json \
       -run '^Test(BindingDeltaCapabilityBudget|BindingInviteConfirmationMigrationErrors)$' ./internal/repo/kaname/pg |
-      previous_reader_result; then
-    printf 'C08 previous reader budget or verifier check failed\n' >&2
-    return 1
-  fi
+      previous_reader_result) || status=$?
+  printf 'C08 previous reader exit=%d result=%s\n' "$status" "${result:-invalid}" >&2
+  [[ $status == 0 && $result == pass ]] || return 1
   test -z "$(git -C "$previous" status --porcelain)" || return 1
-  printf 'C08 previous reader budget and verifier confirmed\n'
 }
 
 build_previous() {

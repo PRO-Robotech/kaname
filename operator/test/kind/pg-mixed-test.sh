@@ -282,21 +282,6 @@ expect_failure pg_mixed_review_pair 11111111-1111-1111-1111-111111111111 2222222
   expect_failure pg_mixed_account_create_preserved "$receipt"
 )
 
-(
-  # shellcheck source=operator/test/kind/previous-image.sh
-  source "$fixtures/previous-image.sh"
-  reader_result=$(printf '%s\n' TestBindingDeltaCapabilityBudget{,/project{,/exact,/one_row_short},/account{,/exact,/one_row_short}} \
-    TestBindingInviteConfirmationMigrationErrors{,/missing-internal-function,/execute-revoked} '' |
-    jq -Rc '{Package:"github.com/PRO-Robotech/kaname/internal/repo/kaname/pg",Action:"pass"} + if length>0 then {Test:.} else {} end')
-  previous_reader_result <<< "$reader_result"
-  expect_failure previous_reader_result </dev/null
-  expect_failure previous_reader_result <<< "$(tail -n +2 <<< "$reader_result")"
-  expect_failure previous_reader_result <<< "$(sed '1s/"pass"/"skip"/' <<< "$reader_result")"
-  expect_failure previous_reader_result <<< "$(sed '1s/"pass"/"fail"/' <<< "$reader_result")"
-  expect_failure previous_reader_result <<< "$reader_result"$'\n'"$reader_result"
-  expect_failure previous_reader_result <<< "${reader_result/kaname\/pg/kaname\/other}"
-)
-
 # Exercise the artifact verifier with the real embedded migration manifest.
 # A manifest with the same filenames and maximum still fails on changed bytes.
 temp=$(mktemp -d)
@@ -316,6 +301,60 @@ if [[ $GITHUB_SHA == "$TEST_PREVIOUS_SHA" ]]; then
   TEST_PREVIOUS_SHA=1313131313131313131313131313131313131313
 fi
 printf '%s\n' "$GITHUB_SHA" "$TEST_PREVIOUS_SHA" "$TEST_IMAGE_ID" > "$artifact/pair.txt"
+# Run the complete compatible-image step with an isolated build and Go stream.
+# Use the real checkout for the SQL manifest, and a distinct prior Go tree.
+(
+  export KANAME_PREVIOUS_PRODUCT_SHA=$TEST_PREVIOUS_SHA
+  export RUNNER_TEMP="$temp/reader"
+  mkdir -p "$RUNNER_TEMP"
+  git() {
+    case "$*" in
+      '-C .kind-previous-product rev-parse HEAD') printf '%s\n' "$KANAME_PREVIOUS_PRODUCT_SHA" ;;
+      '-C .kind-previous-product status --porcelain') return 0 ;;
+      "-C .kind-previous-product ls-tree $KANAME_PREVIOUS_PRODUCT_SHA:internal/migrations")
+        command git ls-tree "$GITHUB_SHA:internal/migrations" ;;
+      "-C .kind-previous-product ls-tree -r $KANAME_PREVIOUS_PRODUCT_SHA -- cmd/kaname internal")
+        printf '100644 blob %s\tcmd/kaname/previous.go\n' "$KANAME_PREVIOUS_PRODUCT_SHA" ;;
+      *) command git "$@" ;;
+    esac
+  }
+  go() {
+    [[ $1 == -C && $2 == .kind-previous-product && $3 == test &&
+       $KANAME_REQUIRE_INTEGRATION == 1 && $GOWORK == off &&
+       $* == *' -json -run ^Test(BindingDeltaCapabilityBudget|BindingInviteConfirmationMigrationErrors)$ ./internal/repo/kaname/pg' ]] || return 72
+    printf '%s' "$test_reader_stream"
+    return "$test_go_exit"
+  }
+  docker() {
+    case "$1 $2" in
+      'build --platform') printf 'built\n' >> "$RUNNER_TEMP/builds" ;;
+      'image inspect') printf '%s\n' "$TEST_IMAGE_ID" ;;
+      'image save') printf 'image\n' ;;
+      *) return 73 ;;
+    esac
+  }
+  export -f go git docker
+  reader_result=$(printf '%s\n' TestBindingDeltaCapabilityBudget{,/project{,/exact,/one_row_short},/account{,/exact,/one_row_short}} \
+    TestBindingInviteConfirmationMigrationErrors{,/missing-internal-function,/execute-revoked} '' |
+    jq -Rc '{Package:"github.com/PRO-Robotech/kaname/internal/repo/kaname/pg",Action:"pass"} + if length>0 then {Test:.} else {} end')
+  check_reader() {
+    local want=$1 reason=$2 status=0
+    export test_reader_stream=$3 test_go_exit=${4:-0}
+    bash "$fixtures/previous-image.sh" build > "$RUNNER_TEMP/log" 2>&1 || status=$?
+    [[ $status == "$want" && $(<"$RUNNER_TEMP/log") == "C08 previous reader exit=$test_go_exit result=$reason" ]]
+    [[ $(<"$RUNNER_TEMP/builds") == built ]]
+  }
+  check_reader 0 pass "$reader_result"
+  check_reader 1 empty ''
+  check_reader 1 missing/TestBindingDeltaCapabilityBudget "$(tail -n +2 <<< "$reader_result")"
+  check_reader 1 skip/TestBindingDeltaCapabilityBudget "$(sed '1s/"pass"/"skip"/' <<< "$reader_result")"
+  check_reader 1 fail/TestBindingDeltaCapabilityBudget "$(sed '1s/"pass"/"fail"/' <<< "$reader_result")" 1
+  check_reader 1 extra "$reader_result"$'\n'"$reader_result"
+  check_reader 1 package "${reader_result/kaname\/pg/kaname\/other}"
+  check_reader 1 package_result "$(sed '$d' <<< "$reader_result")"
+  check_reader 1 pass "$reader_result" 17
+)
+
 docker() {
   if [[ $* == "image load --input $RUNNER_TEMP/kaname-previous-product/image.tar.gz" ]]; then
     touch "$TEST_DOCKER_LOAD"

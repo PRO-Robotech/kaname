@@ -367,9 +367,19 @@ restore_application_checks() (
   # shellcheck disable=SC2329 # pg_restore_check calls this fixture.
   kn() {
     local stage response
+    if [[ $1 = --request-timeout=* ]]; then
+      [[ $1 =~ ^--request-timeout=([1-9]|10)s$ ]] || return 72
+      shift
+    fi
     [[ $1 = get ]] || return 1
     case "$2" in
-      "kanameinstallation/$fixture_target") stage='installation-read'; response=$fixture_ready_installation ;;
+      "kanameinstallation/$fixture_target")
+        stage='installation-read'
+        response=$fixture_ready_installation
+        if [[ -s $temp/pending ]]; then
+          response=$(<"$temp/pending")
+          : > "$temp/pending"
+        fi ;;
       "deploy/$fixture_target-api") stage='deployment-read'; response=$fixture_ready_deployment ;;
       pod) stage='pods-read'; response=$fixture_api_pods ;;
       *) return 1 ;;
@@ -382,13 +392,14 @@ restore_application_checks() (
   }
 
   read_restored_pod() {
-    pg_restore_application_pod logical "$fixture_database" "$fixture_target" "$fixture_target_uid"
+    pg_restore_application_pod logical "$fixture_database" "$fixture_target" "$fixture_target_uid" \
+      "$fixture_generation" "${fixture_deadline:-$((SECONDS+180))}"
   }
 
   expect_pod_failure() {
-    local stage=$1 expected_status=$2 output status=0
+    local stage=$1 expected_status=$2 output status=0 suffix=${3:+ reason=$3}
     output=$(read_restored_pod 2>&1) || status=$?
-    if [[ $status != "$expected_status" || $output != "External restore failed method=logical stage=$stage status=$expected_status" ]]; then
+    if [[ $status != "$expected_status" || $output != "External restore failed method=logical stage=$stage status=$expected_status$suffix" ]]; then
       printf 'Unexpected restore diagnostic or status for %s (status=%s)\n' "$stage" "$status" >&2
       return 1
     fi
@@ -399,8 +410,46 @@ restore_application_checks() (
     expect_pod_failure "$failed_read" 42
   done
   failed_read=''
-  fixture_ready_installation=$(jq -c '.status.conditions[2].observedGeneration = 1' <<< "$fixture_ready_installation") \
-    failed_read='deployment-read' expect_pod_failure installation-ready 1
+  local mutation reason
+  while IFS='|' read -r reason mutation; do
+    fixture_ready_installation=$(jq -c "$mutation" <<< "$fixture_ready_installation") \
+      failed_read='deployment-read' expect_pod_failure installation-ready 1 "$reason"
+  done <<'READINESS'
+identity|.metadata.uid="other"
+identity|.metadata.deletionTimestamp="terminating"
+generation|.metadata.generation+=1
+database|.spec.postgres.database="other"
+observed|.status.observedGeneration=1
+endpoint|.status.databaseEndpoint="unexpected"
+ready-generation|.status.conditions[2].observedGeneration=1
+ready-generation|.status.conditions+= [.status.conditions[2]]
+ready|.status.conditions[2].status="False"
+ready|.status.conditions[2] += {status:"False",reason:"DatabaseCheckFailed"}
+ready|.status.conditions[2] += {status:"False",reason:"InitializationFailed"}
+ready|.status.conditions[2] += {status:"False",reason:"DeliveryPaused"}
+ready|.status.conditions[2] += {status:"False",reason:"RestoreReviewRequired"}
+replicas|.status.readyReplicas=0
+database-ready|.status.conditions[0].status="False"
+migrations-ready|.status.conditions[1].observedGeneration=1
+READINESS
+  local progress output rc
+  # Advance the subshell clock without crossing a wall-clock second in the fixture.
+  sleep() { [[ $1 == 1 ]] && SECONDS=$((SECONDS+10)); }
+  for progress in RolloutPending DeliveryEvidencePending ImagePending Pruning DatabaseCheckPending InitializationPending \
+    PreviousProcessesUnconfirmed DeliveryDraining DeliveryHandoff PreviousMigrationPending; do
+    jq -c --arg reason "$progress" '.status.conditions[2] += {status:"False",reason:$reason}' \
+      <<< "$fixture_ready_installation" >"$temp/pending"
+    output=$(read_restored_pod 2>"$temp/reason")
+    [[ $output == restored-pod && ! -s $temp/pending &&
+       $(<"$temp/reason") == "External restore waiting method=logical stage=installation-ready reason=pending-$progress" ]]
+  done
+  # A ready snapshot cannot pass after the original deadline, even on a retry.
+  fixture_deadline=$SECONDS expect_pod_failure installation-ready 1 timeout
+  jq -c '.status.conditions[2] += {status:"False",reason:"RolloutPending"}' \
+    <<< "$fixture_ready_installation" >"$temp/pending"
+  rc=0
+  output=$(fixture_deadline=$((SECONDS+8)) read_restored_pod 2>&1) || rc=$?
+  [[ $rc == 1 && $output == $'External restore waiting method=logical stage=installation-ready reason=pending-RolloutPending\nExternal restore failed method=logical stage=installation-ready status=1 reason=timeout' ]]
   fixture_ready_deployment=$(jq -c '.metadata.ownerReferences[0].uid = "foreign"' <<< "$fixture_ready_deployment") \
     expect_pod_failure deployment-revision 4
   fixture_api_pods=$(jq -c '.items[0].metadata.annotations["install.kaname.cloud/revision"] = "previous"' <<< "$fixture_api_pods") \

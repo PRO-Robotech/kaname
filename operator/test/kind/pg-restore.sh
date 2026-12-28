@@ -342,16 +342,56 @@ pg_restore_check() {
 }
 
 # shellcheck disable=SC2016 # jq expands the variables passed with --arg.
+# Check Ready, both initialization conditions and the replica count in one
+# snapshot within the original wait. Pin the approval to the patched spec.
+pg_restore_ready_snapshot() {
+  local method=$1 database=$2 name=$3 uid=$4 generation=$5 deadline=$6 installation decision remaining last=''
+  while (( (remaining = deadline - SECONDS) > 0 )); do
+    if (( remaining > 10 )); then remaining=10; fi
+    installation=$(pg_restore_check "$method" installation-read kn --request-timeout="${remaining}s" get "kanameinstallation/$name" -o json) || return
+    decision=$(pg_restore_check "$method" installation-status jq -er --arg uid "$uid" --arg db "$database" \
+      --arg endpoint "$pg_host:6433" --argjson generation "$generation" '
+        .status as $s |
+        def condition($type): [$s.conditions[]? | select(.type==$type)] |
+          if length == 1 then .[0] else null end;
+        condition("Ready") as $ready |
+        if .metadata.uid != $uid or .metadata.deletionTimestamp != null then "identity"
+        elif .metadata.generation != $generation then "generation"
+        elif .spec.postgres.database != $db then "database"
+        elif $s.observedGeneration != $generation then "observed"
+        elif $s.databaseEndpoint != $endpoint then "endpoint"
+        elif $ready.observedGeneration != $generation then "ready-generation"
+        elif $ready.status == "False" and
+          (["RolloutPending","DeliveryEvidencePending","ImagePending","Pruning",
+            "DatabaseCheckPending","InitializationPending","PreviousProcessesUnconfirmed",
+            "DeliveryDraining","DeliveryHandoff","PreviousMigrationPending"] | index($ready.reason)) != null
+          then "pending-" + $ready.reason
+        elif $ready.status != "True" then "ready"
+        elif $s.readyReplicas != 1 then "replicas"
+        elif (condition("DatabaseReady") | .status != "True" or .observedGeneration != $generation) then "database-ready"
+        elif (condition("MigrationsReady") | .status != "True" or .observedGeneration != $generation) then "migrations-ready"
+        else "confirmed" end' <<< "$installation") || return
+    (( SECONDS < deadline )) || break
+    case "$decision" in
+      confirmed) return 0 ;;
+      pending-*)
+        if [[ $last != "$decision" ]]; then
+          printf 'External restore waiting method=%s stage=installation-ready reason=%s\n' "$method" "$decision" >&2
+          last=$decision
+        fi
+        sleep 1 || return ;;
+      *)
+        printf 'External restore failed method=%s stage=installation-ready status=1 reason=%s\n' "$method" "$decision" >&2
+        return 1 ;;
+    esac
+  done
+  printf 'External restore failed method=%s stage=installation-ready status=1 reason=timeout\n' "$method" >&2
+  return 1
+}
+
 pg_restore_application_pod() {
-  local method=$1 database=$2 name=$3 uid=$4 installation deployment deployment_revision pods pod
-  installation=$(pg_restore_check "$method" installation-read kn get "kanameinstallation/$name" -o json) || return
-  pg_restore_check "$method" installation-ready jq -e --arg uid "$uid" --arg endpoint "$pg_host:6433" '
-    .metadata.generation as $generation | .status as $status |
-    .metadata.uid == $uid and $status.observedGeneration == $generation and
-    $status.readyReplicas == 1 and $status.databaseEndpoint == $endpoint and
-    all(("DatabaseReady", "MigrationsReady", "Ready"); . as $type | any($status.conditions[];
-      .type == $type and .status == "True" and .observedGeneration == $generation))
-  ' <<< "$installation" >/dev/null || return
+  local method=$1 database=$2 name=$3 uid=$4 deployment deployment_revision pods pod
+  pg_restore_ready_snapshot "$@" || return
   deployment=$(pg_restore_check "$method" deployment-read kn get "deploy/$name-api" -o json) || return
   deployment_revision=$(pg_restore_check "$method" deployment-revision jq -er --arg uid "$uid" '
     select(any(.metadata.ownerReferences[]?; .uid == $uid and .controller)) |
@@ -502,17 +542,20 @@ pg_restore_verify_application() (
     pg_restore_p8_sql "$database" observe >/dev/null
     restore_p8_observed=true
   fi
-  kn patch "$resource" --type=json --patch '[{"op":"replace","path":"/spec/access/encryptionKeys/source",
-    "value":{"secret":{"name":"kaname-authn"}}}]'
+  local restore_generation restore_deadline
+  restore_generation=$(kn patch "$resource" --type=json --patch '[{"op":"replace","path":"/spec/access/encryptionKeys/source",
+    "value":{"secret":{"name":"kaname-authn"}}}]' -o 'jsonpath={.metadata.generation}') || return
+  [[ $restore_generation =~ ^[1-9][0-9]*$ ]] || return 1
   pg_wait 150 'owner review for the attached backup on the new installation' \
-    pg_restore_confirm_writer "$database" "$name" "$uid" "$backup_kind"
-  kn wait --for=condition=Ready "$resource" --timeout=180s
-  pg_restore_source_fenced
-  pg_restore_attached "$database" "$(pg_restore_binding "$name" "$uid")" "$backup_kind" active
-  local restore_method=${method,,}
+    pg_restore_confirm_writer "$database" "$name" "$uid" "$backup_kind" || return
+  local restore_method=${method,,} restored_writer
   restore_method=${restore_method// /-}
+  restore_deadline=$((SECONDS + 180))
+  pod=$(pg_restore_application_pod "$restore_method" "$database" "$name" "$uid" "$restore_generation" "$restore_deadline") || return
+  pg_restore_source_fenced || return
+  restored_writer=$(pg_restore_binding "$name" "$uid") || return
+  pg_restore_attached "$database" "$restored_writer" "$backup_kind" active || return
   stamp "L06 Kind writer restored revision=$revision method=$restore_method new_role_oids=$new_oids source_fenced=true evidence_verified=true previous_epoch_closed=true active=true"
-  pod=$(pg_restore_application_pod "$restore_method" "$database" "$name" "$uid") || return
   pg_restore_check "$restore_method" installation-jobs assert_no_installation_jobs "$uid" || return
   pg_restore_check "$restore_method" signing-observation \
     pg_signing_observed "$signing_before" "$signing_pending" "$signing_since" pg_restore_sql "$database" || return
