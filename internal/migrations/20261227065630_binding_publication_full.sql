@@ -1,6 +1,7 @@
 -- Copyright (c) PRO-Robotech
 -- SPDX-License-Identifier: AGPL-3.0-or-later
 
+-- Приёмка: docs/engineering/acceptance/active-active-binding-account-create.md (C01, C06)
 -- +goose Up
 SELECT kaname.authority_protocol_drain();
 
