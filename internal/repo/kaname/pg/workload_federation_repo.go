@@ -26,9 +26,9 @@ import (
 // key revocations, PROVIDER_REF bindings, reassignment fences, and versioned
 // invalidation events) on primary PostgreSQL (ADR-0003).
 //
-// Canonical lock ordering across every write and primary-confirmation tx:
+// Lock order for primary confirmation and the binding rows it shares with writers:
 //
-//	external_issuers -> external_issuer_policies -> external_issuer_keys /
+//	accounts -> external_issuers -> external_issuer_policies -> external_issuer_keys /
 //	external_issuer_key_revocations -> service_accounts ->
 //	service_account_oauth_clients -> federated_subject_bindings /
 //	federation_subject_fences
@@ -708,6 +708,11 @@ func (r *WorkloadFederationRepo) IssueProviderRefBinding(
 
 	var out workloadfed.SubjectBinding
 	err = pgx.BeginTxFunc(ctx, r.pool, pgx.TxOptions{IsoLevel: pgx.ReadCommitted}, func(tx pgx.Tx) error {
+		if in.ReplacesKeyID != "" {
+			if err := lockFederatedCredentialWriteTable(ctx, tx, string(in.ReplacesKeyID)); err != nil {
+				return err
+			}
+		}
 		// Canonical lock order: external_issuers -> external_issuer_policies -> service_accounts -> service_account_oauth_clients -> federated_subject_bindings.
 		var issuerAccount, issuerPurpose, issuerState, profileStr string
 		var issuerNotAfter *time.Time
@@ -795,6 +800,23 @@ SELECT account_id, enabled
 
 		var nextRev int64 = 1
 		if in.ReplacesKeyID != "" {
+			if err := lockProviderRefCredentialForDelete(ctx, tx, in.SvaID, in.ReplacesKeyID); err != nil {
+				if !errors.Is(err, workloadfed.ErrUnknownBinding) {
+					return err
+				}
+				// Preserve the replacement mismatch for a binding on another
+				// service account without locking that account's credential.
+				var bindingExists bool
+				if err := tx.QueryRow(ctx, `
+SELECT EXISTS (SELECT FROM kaname.federated_subject_bindings WHERE credential_id = $1)`,
+					string(in.ReplacesKeyID)).Scan(&bindingExists); err != nil {
+					return wrapPgErr(err, "FederatedSubjectBinding", string(in.ReplacesKeyID))
+				}
+				if bindingExists {
+					return workloadfed.ErrReplacementMismatch
+				}
+				return workloadfed.ErrUnknownBinding
+			}
 			var oldProvider, oldSva, oldSub string
 			var oldRev int64
 			err := tx.QueryRow(ctx, `
@@ -914,13 +936,52 @@ func (r *WorkloadFederationRepo) RevokeProviderRefBinding(
 
 	var fence workloadfed.SubjectFence
 	err := pgx.BeginTxFunc(ctx, r.pool, pgx.TxOptions{IsoLevel: pgx.ReadCommitted}, func(tx pgx.Tx) error {
+		// Pin the account and issuer before the credential. Inserting the
+		// invalidation and subject fence also checks these foreign keys.
 		var providerID, accountID, subject string
 		var policyVersion, objRev int64
 		err := tx.QueryRow(ctx, `
-SELECT provider_id, policy_version, account_id, subject, object_revision
+SELECT a.id, b.provider_id
+  FROM kaname.accounts a
+  JOIN kaname.federated_subject_bindings b ON b.account_id = a.id
+ WHERE b.credential_id = $1 AND b.sva_id = $2
+   FOR KEY SHARE OF a`, string(credentialID), string(svaID)).Scan(&accountID, &providerID)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return workloadfed.ErrUnknownBinding
+		}
+		if err != nil {
+			return wrapPgErr(err, "FederatedSubjectBinding", string(credentialID))
+		}
+		if err := lockFederatedCredentialWriteTable(ctx, tx, string(credentialID)); err != nil {
+			return err
+		}
+
+		var found int
+		err = tx.QueryRow(ctx, `
+SELECT 1
+  FROM kaname.external_issuers
+ WHERE id = $1 AND account_id = $2
+   FOR KEY SHARE`, providerID, accountID).Scan(&found)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return workloadfed.ErrUnknownBinding
+		}
+		if err != nil {
+			return wrapPgErr(err, "ExternalIssuer", providerID)
+		}
+
+		// Confirmation, deletion and the cascade all take the credential
+		// before the binding. Use the same lock mode as the upcoming DELETE.
+		if err := lockProviderRefCredentialForDelete(ctx, tx, svaID, credentialID); err != nil {
+			return err
+		}
+
+		// Recheck the binding under lock after waiting on the parent rows.
+		err = tx.QueryRow(ctx, `
+SELECT policy_version, subject, object_revision
   FROM kaname.federated_subject_bindings
  WHERE credential_id = $1 AND sva_id = $2
-   FOR UPDATE`, string(credentialID), string(svaID)).Scan(&providerID, &policyVersion, &accountID, &subject, &objRev)
+   AND account_id = $3 AND provider_id = $4
+   FOR UPDATE`, string(credentialID), string(svaID), accountID, providerID).Scan(&policyVersion, &subject, &objRev)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return workloadfed.ErrUnknownBinding
 		}
@@ -980,6 +1041,30 @@ RETURNING provider_id, subject, previous_sva_id, min_iat, retain_until, updated_
 		return shared.RecordOperationEffect(ctx, tx)
 	})
 	return fence, err
+}
+
+// Reserve the same table lock that UPDATE or DELETE will need. The protected
+// issuer of SA keys holds SHARE ROW EXCLUSIVE here before it locks the binding.
+// ROW EXCLUSIVE is compatible across exchanges and revocations on different keys.
+func lockFederatedCredentialWriteTable(ctx context.Context, tx pgx.Tx, credentialID string) error {
+	_, err := tx.Exec(ctx, `LOCK TABLE ONLY kaname.service_account_oauth_clients IN ROW EXCLUSIVE MODE`)
+	return wrapPgErr(err, "SAOAuthClient", credentialID)
+}
+
+func lockProviderRefCredentialForDelete(
+	ctx context.Context, tx pgx.Tx, svaID domain.ServiceAccountID, credentialID domain.SAOAuthClientID,
+) error {
+	var found int
+	err := tx.QueryRow(ctx, `
+SELECT 1
+  FROM kaname.service_account_oauth_clients
+ WHERE id = $1 AND sva_id = $2
+   AND credential_kind = 'FEDERATED' AND trust_format = 'PROVIDER_REF'
+   FOR UPDATE`, string(credentialID), string(svaID)).Scan(&found)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return workloadfed.ErrUnknownBinding
+	}
+	return wrapPgErr(err, "SAOAuthClient", string(credentialID))
 }
 
 func insertKeyRevocationTx(
@@ -1546,6 +1631,9 @@ SELECT EXISTS (
 		}
 		if err != nil {
 			return wrapPgErr(err, "Account", req.AccountID)
+		}
+		if err := lockFederatedCredentialWriteTable(ctx, tx, req.CredentialID); err != nil {
+			return err
 		}
 
 		// 1. Lock external_issuers (FOR KEY SHARE, compatible with concurrent exchanges, serialized against disable/revoke).
