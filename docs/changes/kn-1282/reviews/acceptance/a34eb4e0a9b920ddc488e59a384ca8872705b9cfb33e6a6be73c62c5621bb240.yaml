@@ -1,0 +1,258 @@
+schema_version: 1
+kind: acceptance_review
+subject:
+  repository: PRO-Robotech/kaname
+  path: docs/engineering/acceptance/active-active-binding-account-certificate.md
+  sha256: a34eb4e0a9b920ddc488e59a384ca8872705b9cfb33e6a6be73c62c5621bb240
+  revision: 8
+  round: 8
+  static_status: DRAFT
+  static_status_note: Вердикт относится к отпечатку редакции 8 в шапке DRAFT.
+  base_commit: ee254dbe2e4ae9900a9289a6352379551439e9c7
+  content_commit: ee254dbe2e4ae9900a9289a6352379551439e9c7
+  branch: '1282'
+  task: https://github.com/PRO-Robotech/kaname/issues/1285
+  related_tasks:
+    - https://github.com/PRO-Robotech/kaname/issues/1262
+    - https://github.com/PRO-Robotech/kaname/issues/1282
+  predecessor_record: docs/changes/kn-1282/reviews/acceptance/bed8f53d2bf6cc98e20f4756c450412b72a82a3beffb3c2f42fb480b0ba3825c.yaml
+  lines: 652
+  fingerprint_predicate: sha256sum docs/engineering/acceptance/active-active-binding-account-certificate.md
+
+verdict: CHANGES_REQUESTED
+reviewer_role: acceptance-reviewer
+reviewed_at: '2026-12-28T01:19:56Z'
+review_stage: retrospective_static
+publication_mode: local_record
+scope_of_review: >-
+  Независимо сверены AC-01–AC-16 по agent.md, документам active-active,
+  записи R7, SQL и Go, сценариям PostgreSQL и шагам chart-own / keys.
+  Границы транзакций, нагрузка, права и восстановление проверены чтением
+  реализации и утверждений тестов. Для валидаторов CI и сводных отчётов
+  использованы только офлайн синтетические данные.
+premise_check:
+  verdict: confirmed
+  evidence: >-
+    Detached HEAD и локальная refs/heads/1282 указывали на
+    ee254dbe2e4ae9900a9289a6352379551439e9c7. Рабочее дерево было чистым.
+    SHA-256 документа совпал с SHA-256 blob из HEAD. Запись R8
+    отсутствовала в дереве и локальной истории. Проверена 41 уникальная
+    цель локальных ссылок документа.
+  predecessor_record_file_sha256: 62094d548cf98abced0c5d179c29cf5790965feb3945835a7fead73cfc0fa648
+
+history_disposition:
+  R1-R6: >-
+    Сценарии PostgreSQL и COMMIT/ACK сохраняют штатные входы проверки.
+    Живые результаты на R8 и отдельный посев границы AC-04 остаются открытыми.
+  R7-B1: >-
+    Исправлены воспроизведения R7 в CLI окна и окончательном shell-блоке.
+    Для каждой границы с 5/3 ≤1 независимое подтверждение требуется и при
+    предварительном объяснении. Без контроля строгий режим даёт код 1
+    без файла. Диагностический даёт код 3, 450 подтверждённых регистраций
+    на штатной фикстуре и acceptance_complete=false. При валидном контроле
+    режимы дают одинаковый результат с отпечатками серии и плана.
+    Финальный шаг отклоняет разные отпечатки AC-15 и окна с плато и при росте.
+    Сквозная проверка публикации обязательных артефактов остаётся неполной.
+    См. R8-B1.
+  R7-B2: >-
+    Исправлено. Частичный отчёт сверяет время постановки относительно
+    background_end, счётчики и поколения, границы PostgreSQL-ресурсов
+    попарно через пропущенные позиции. У обеих спорных позиций state=invalid
+    и обезличенная причина, показатели удалены. Фикстуры проверили границы
+    допуска 0, 1, 1.25 и 5 000 мкс, пересечение через неполный повтор,
+    нарушение порядка ACK и повтор поколения. При отдельно утраченных
+    ресурсах проверяемое завершение видимо как completion_verified.
+
+scenario_coverage:
+  AC-01: >-
+    TestBindingAccountCertificateMigration, binding_account_certificate_integration_test.go:73–166,
+    проводит четыре перехода через SweepBinding, сверяет определение,
+    атрибуты, двух участников, три команды и две выдачи. Захват на рабочем
+    соединении проверяет 14/9 и отказ при снижении каждого лимита.
+  AC-02: >-
+    requireCertificateAccountAccess в том же файле на строках 176–190
+    вызывает Allowed в новой транзакции с clock_timestamp и тем же bundle.
+    Сверяет два отказа до Sweep и решение только для своего аккаунта после.
+  AC-03: >-
+    TestBindingAccountCertificateCensus, binding_account_catalog_integration_test.go:21–60,193–359,
+    сопоставляет один рабочий захват и отдельные проверки на том же
+    экспортированном снимке. Сверяются пять счётчиков, корень, группы,
+    проекции, предки, команды, выдачи, Ask и соседний аккаунт.
+  AC-04: >-
+    Census вызывает retired, empty и retained_group на обеих схемах
+    через binding_account_fallback_integration_test.go:19–91.
+    065930 расширяет условие общей проверки для живой узкой привязки
+    с единственной строкой корня. 20261226010000_binding_inventory.sql:209–220,330–341
+    сначала сравнивает полную строку индекса с 67 108 864 через строгое >,
+    затем строит сокращённый индекс. В прежней ветви сохраняется
+    предикат специального членства. Пограничное выполнение открыто.
+  AC-05: >-
+    TestBindingStageActualEntryPointsCoverLastPageAndStrict,
+    binding_stage_integration_test.go:102–196, сверяет все 259 ID
+    в порядке БД, Ask, выдачи и оба строгих входа. Проверяет 42501
+    и первоначальную метку, затем COMMIT штатного изменения и все выдачи.
+  AC-06: >-
+    TestBindingMirrorLocalityFullCurrentRetainedAndDeleted,
+    binding_mirror_footprint_integration_test.go:77–131, проверяет четыре
+    независимых области перехвата и сохранение или удаление выдачи.
+  AC-07: >-
+    TestBindingAccountUserCoordinatePages,
+    binding_coordinate_user_integration_test.go:35–128, сверяет рабочую
+    и прежнюю выборку в одном REPEATABLE READ и независимый список ID
+    на страницах 256, 5, 0, включая пересечение и прежнюю координату.
+  AC-08: >-
+    TestBindingOriginalProjectPopulation, binding_original_population_integration_test.go:39–302,
+    проверяет исходный масштаб, бюджеты, независимые координаты
+    и источники 683/1206 и 686/1210, отклонённые совпадения, право владельца,
+    аудит, повтор и ACK при параллельном создании аккаунта.
+  AC-09: >-
+    TestBindingAccountCertificateReadiness,
+    binding_account_certificate_integration_test.go:192–265, использует
+    одну активированную пару для двух фабрик до наката, после и после отката.
+  AC-10: >-
+    Тот же тест поочерёдно меняет три определения. Для каждого проверяет
+    ErrSemanticIdentityUnavailable, nil и возврат готовности обеих фабрик
+    после восстановления. metadata_user_readiness.go:187–226 удерживает
+    защиту authority во время проверки установленного комплекта.
+  AC-11: >-
+    TestDeliveryRollbackCLIProtectsTheWholeRequestedRange,
+    delivery_rollback_integration_test.go:691–736, проверяет три цели,
+    определения и повторный накат, а для точной цели также историю goose.
+  AC-12: >-
+    Тот же тест, строки 622–655. Три входа CLI отклоняют неприменённый
+    предшественник с 55000 и сохраняют снимок. Положительные пары стоят
+    в AC-11 и AC-14.
+  AC-13: >-
+    Тот же тест, строки 657–675. Оба направления, подстановка
+    предшественника и шестой зависимости, отказ с 55000 и возврат
+    штатного снимка после восстановления определения.
+  AC-14: >-
+    Тот же тест, строки 677–689. Снимок сохраняется при позднем DDL
+    с 2BP01. После снятия зависимости есть переход до 065630 и обратно.
+    delivery_rollback.go:240–305 собирает группу совместимых откатов
+    в единый транзакционный файл миграции.
+  AC-15: >-
+    Проверены штатные точки входа 1/3/5, повторы без замены, обе границы,
+    план по исходному PSI, A/B/A, UID и история процессов, штатная
+    диагностика и структура итоговой проверки keys. Сопоставимость
+    обязательных артефактов нарушается в случае R8-B1.
+  AC-16: >-
+    binding-distribution.sh:295–364 отдельно проходит 1→3→5→3→1.
+    binding-active.py:646–687 и binding-window.py сверяют окно, очередь
+    и замену. binding-rights.py:426–510 проверяет отсутствие выдачи
+    исходному читателю и доступ владельца после удаления.
+    TestBindingWorkersActiveActive, binding_workers_integration_test.go:133–276,
+    приостанавливает шесть исполнителей после COMMIT и до ACK, проверяет
+    продолжение двух работ после остановки первой реплики в том же P8.
+    Живая проверка и решение по артефактам остаются открытыми.
+
+measurement_evidence: >-
+  binding_stage.go:282–341,420–498,660–725 использует один снимок REPEATABLE
+  READ для подготовки, выбирает отсортированную область, перепроверяет
+  эпохи и состояние привязки при записи, применяет подготовленные команды
+  и квитанцию в одной транзакции. Обе измеряемые границы вычисляются из
+  подтверждённых времён PostgreSQL. План CPU фиксирует исходные показания
+  PSI, выбранную фазу и медианы до трёх повторов A/B/A.
+  binding-performance-acceptance.py:194–214,254–376 сверяет контрфакторы,
+  установку, очередность, счётчики и периоды, возврат исходного CPU,
+  3/1, 5/1 и показатели каждой затронутой границы. Набор CPU восстанавливается
+  в finally. При прерывании отдельно проверяются UID, продуктовая установка,
+  готовая реплика и история. Утверждения описывают код и синтетику.
+
+blocking_count: 1
+blocking_kinds_distinct: [DoD]
+blocking:
+  - id: R8-B1
+    kind: DoD
+    scenarios: [AC-15, AC-16]
+    claim: >-
+      Сквозная сверка исходной серии охватывает только ранний вердикт
+      и позднее окно. Обязательный throughput-артефакт остаётся без
+      отпечатка и вне сравнения. Шаг публикации обычного артефакта окна
+      также предшествует сравнительной проверке.
+    predicate: >-
+      agent.md:449–457 и active-active-binding-account-certificate.md:475–481,603–609
+      требуют одинаковой исходной серии и согласованного решения об
+      обязательных артефактах. .github/scripts/active-active-report.py:311–319
+      сохраняет ранние измерения без original_series_sha256.
+      .github/workflows/e2e-newman.yml:3002–3014,3370–3380 сравнивает только
+      binding-performance-acceptance.json и kaname-active-active.json.
+      На штатной синтетической серии с ростом 5/3 на обеих границах создан
+      ранний отчёт. Затем изменено лишь rr_capture_ns завершающей попытки
+      первого измерения пяти реплик с 400 до 1700 нс. Раннее и позднее
+      свидетельства содержат разные измерения при одном SHA, UID,
+      когорте и скоростях. Через штатные CLI throughput, AC-15 и окно,
+      а также через точный финальный Bash получены коды 0, 0, 0, 0.
+      Если ту же замену сделать между вердиктом AC-15 и окном, точный
+      run блока active_active с подставленной завершившейся нагрузкой
+      выдаёт 0, report=passed и 450 регистраций. Обычная публикация
+      разрешена на строках 3337–3347 до того, как финальный шаг отвергнет
+      расхождение с кодом 1. В файле окна отсутствует признак открытой
+      приёмки. Вызовы действия upload-artifact не выполнялись.
+    fix: >-
+      Вычислять единый отпечаток также для опубликованной исходной серии.
+      Сверять три результата, а при плато и отпечаток плана до разрешения
+      обычного артефакта окна. При отказе связанного сравнения сохранить
+      подтверждённое функциональное окно в диагностическом режиме.
+      Зафиксировать оба порядка замены через штатную проводку keys.
+
+constructibility:
+  seeded: 0
+  executed: 0
+  named_scenarios: 16
+  detail: >-
+    Счётчики отражают живые PostgreSQL и Kind. Синтетические фикстуры
+    использованы только для локальных валидаторов и shell-блоков.
+  synthetic_checks:
+    - command: "python3 -B -m unittest discover -s tests/newman/scripts -p 'binding_*_test.py'"
+      status: passed
+      count: 392
+    - command: "python3 -B -m unittest discover -s tests/newman/scripts -p 'stand_binding_convergence_test.py'"
+      status: passed
+      count: 37
+    - command: "python3 -B -m pytest -q -p no:cacheprovider tests/newman/scripts/own_collections_test.py -k 'test_active_active_rejects_disabled_report_publication or test_window_publication_step_marks_only_a_verified_report'"
+      status: passed
+      count: 16
+    - check: Изменение фазы отдельного повтора после раннего throughput и до раннего AC-15.
+      status: reproduced
+      finding: R8-B1
+    - check: Изменение фазы того же повтора после раннего AC-15 и до окна.
+      status: reproduced
+      finding: R8-B1
+
+not_performed:
+  - scenario: AC-01–AC-14
+    status: not_performed
+    reason: Живая PostgreSQL 16 на точном SHA не запускалась.
+  - scenario: AC-04
+    status: not_performed
+    reason: >-
+      Отдельный посев для 67 108 864 и 67 108 865 байт не запускался.
+      Затронутый предикат и порядок проверены чтением SQL.
+  - scenario: AC-15
+    status: not_performed
+    reason: >-
+      Не запускались Kind, замеры на 1/3/5, изменение CPU, фактический PSI
+      и измерения размещения и истории процессов.
+  - scenario: AC-16
+    status: not_performed
+    reason: >-
+      Не запускались окно регистраций, реальные проверки прав, замена
+      pod, удаление и долг. Тест PostgreSQL COMMIT/ACK не запускался.
+  - scenario: DoD
+    status: not_performed
+    reason: >-
+      Не запускались внешние CI, публикация и приёмка. Семь заданий,
+      фактические образы, живой профиль и артефакты CI остаются открытыми.
+
+event:
+  type: none
+  status: not_performed
+  published: false
+event_body: "acceptance-reviewer · CHANGES_REQUESTED · sha256 a34eb4e0a9b920ddc488e59a384ca8872705b9cfb33e6a6be73c62c5621bb240"
+attribution:
+  reviewer_kind: codex_subagent
+  assigned_agent: aa68_review_ac8
+  publishing_actor: null
+  personal_review_by_publishing_actor_claimed: false
+  history_is_appended_not_rewritten: true

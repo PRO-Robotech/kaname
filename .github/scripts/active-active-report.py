@@ -311,8 +311,9 @@ def checked_throughput(read, rates, checkout):
 def public_throughput(sha, checkout, read):
     check_checkout(sha, checkout)
     rates = [read(f"binding-rate-{n}.json") for n in (1, 3, 5)]
-    details, criterion, stages, _ = checked_throughput(read, rates, checkout)
+    details, criterion, stages, _, digest = measured_series(read, rates, checkout)
     return {"report_type": "binding_throughput", "acceptance_complete": False, "head_sha": sha,
+            "original_series_sha256": digest,
             "performance_criterion": criterion,
             "measurements": {name: details[name] for name in THROUGHPUT_MEASUREMENTS},
             "topologies": details["topologies"], "saturation": details["saturation"],
@@ -374,8 +375,8 @@ def series_digest(sources):
     return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
 
 
-def _checked_evidence(read, metrics, rates, database, checkout, *, performance_diagnostics):
-    """Recompute the rates, cross-check all five stages and export counts only."""
+def measured_series(read, rates, checkout):
+    """Fingerprint precisely the inputs used to verify this series in both reports."""
     sources = {f"binding-rate-{size}.json": rate for size, rate in zip((1, 3, 5), rates, strict=True)}
 
     def measured(name):
@@ -383,7 +384,13 @@ def _checked_evidence(read, metrics, rates, database, checkout, *, performance_d
             sources[name] = read(name)
         return sources[name]
 
-    details, criterion, early, installation = checked_throughput(measured, rates, checkout)
+    result = checked_throughput(measured, rates, checkout)
+    return (*result, series_digest(sources))
+
+
+def _checked_evidence(read, metrics, rates, database, checkout, *, performance_diagnostics):
+    """Recompute the rates, cross-check all five stages and export counts only."""
+    details, criterion, early, installation, digest = measured_series(read, rates, checkout)
     if not performance_diagnostics:
         try:
             binding_tool("cohort").require_performance(criterion)
@@ -414,7 +421,7 @@ def _checked_evidence(read, metrics, rates, database, checkout, *, performance_d
             for row in load["registrations"] if row["invited"] is False
         ), "Queue interval disagrees with confirmed registration times")
     report = {"topologies": details["topologies"], "saturation": details["saturation"],
-              "original_series_sha256": series_digest(sources),
+              "original_series_sha256": digest,
               "commit_observation": timing,
               "authenticated": counts, "throughput_authenticated": early, "window": observed, "drain": drained,
               "rights_rechecks": {"after_replacement": replacement_rights, "after_deletion": deletion_rights}}

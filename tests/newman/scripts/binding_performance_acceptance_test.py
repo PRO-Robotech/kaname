@@ -556,15 +556,58 @@ class BindingPerformanceAcceptanceTest(unittest.TestCase):
         self.check_final_step(result, window, passes=True)
         self.check_final_step(result, window | {"original_series_sha256": "a" * 64}, passes=False)
 
-    def check_final_step(self, verdict, window, *, passes):
+    def early_report(self):
+        return validator["report"].public_throughput(
+            self.sha, self.sha, lambda name: json.loads((self.origin_path / name).read_text()))
+
+    def test_window_rejects_changed_earlier_trial_even_if_the_new_pair_is_consistent(self):
+        original = fixture.series(0, 4, 200000)
+        self.save_series(self.origin_path, original, private=False)
+        steps = yaml.safe_load((ROOT / ".github/workflows/e2e-newman.yml").read_text())["jobs"]["chart-own"]["steps"]
+        step, = [s for s in steps if s.get("id") == "binding_throughput"]
+        log = self.work / "early-output"
+        subprocess.run(["bash", "-euo", "pipefail", "-c", step["run"]], check=True, cwd=ROOT, timeout=20,
+                       env=os.environ | {"RUNNER_TEMP": str(self.work), "GITHUB_SHA": self.sha,
+                                         "GITHUB_OUTPUT": str(log), "KANAME_KIND_WORKDIR": str(self.origin_path)})
+        early_bytes = (self.work / "kaname-binding-throughput.json").read_bytes()
+        self.assertEqual(log.read_text(), "digest=" + hashlib.sha256(early_bytes).hexdigest() + "\n")
+        early = json.loads(early_bytes)
+        self.assertEqual(early["original_series_sha256"], series_digest(private_evidence(original)))
+        set_outside_phase(original, 5, 1, "rr_capture_ns", 1700)
+        self.save_series(self.origin_path, original, private=False)
+        current = self.early_report()
+        verdict, _ = self.outcome(0)
+        window = self.publish_current_window(0)
+        self.assertEqual(early["measurements"], current["measurements"])
+        self.assertNotEqual(early["original_series_sha256"], current["original_series_sha256"])
+        self.check_final_step(verdict, window, early=early, passes=False)
+        self.check_final_step(verdict, window, early=current, passes=True)
+        for field in ("THROUGHPUT_DIGEST", "VERDICT_DIGEST", "HISTORY_CODE", "ACCEPTANCE_CODE"):
+            with self.subTest(field=field):
+                self.check_final_step(verdict, window, early=current, env={field: "1"}, passes=False)
+
+    def check_final_step(self, verdict, window, *, passes, early=None, env=None):
         steps = yaml.safe_load((ROOT / ".github/workflows/e2e-newman.yml").read_text())["jobs"]["chart-own"]["steps"]
         gate, = [step["run"] for step in steps if 'test "$ACCEPTANCE_CODE" = 0' in step.get("run", "")]
-        write_json(self.work / "binding-performance-acceptance.json", verdict)
-        write_json(self.work / "kaname-active-active.json", window)
+        throughput_file = self.work / "kaname-binding-throughput.json"
+        window_file = self.work / "kaname-active-active.json"
+        output = self.work / "gate-output"
+        output.unlink(missing_ok=True)
+        write_json(throughput_file, self.early_report() if early is None else early)
+        write_json(self.output, verdict)
+        write_json(window_file, window)
         result = subprocess.run(["bash", "-euo", "pipefail", "-c", gate], capture_output=True, text=True,
                                 timeout=10, env=os.environ | {"ACCEPTANCE_CODE": "0", "HISTORY_CODE": "0",
-                                                            "RUNNER_TEMP": str(self.work), "GITHUB_SHA": self.sha})
+                                   "RUNNER_TEMP": str(self.work), "GITHUB_SHA": self.sha, "GITHUB_OUTPUT": str(output),
+                                   "THROUGHPUT_DIGEST": digest(throughput_file.read_text()),
+                                   "VERDICT_DIGEST": digest(self.output.read_text())} | (env or {}))
         self.assertEqual(result.returncode == 0, passes, result.stderr)
+        if passes:
+            self.assertFalse(output.exists())
+            self.assertEqual(window, json.loads(window_file.read_text()))
+        else:
+            self.assertEqual(output.read_text(), "report=unverified\n")
+            self.assertIs(json.loads(window_file.read_text())["acceptance_complete"], False)
 
     def test_observed_plan_leaves_no_partial_plan_at_the_noise_threshold(self):
         for delay, expected in ((0, 3), (1000, 3), (1001, 0)):

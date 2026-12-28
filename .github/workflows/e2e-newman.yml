@@ -3000,10 +3000,12 @@ jobs:
       # Keep the checked measurements if a later phase fails. The full
       # report still recomputes them and requires the continuous window.
       - name: Проверить время пересчёта на одной, трёх и пяти репликах
+        id: binding_throughput
         if: matrix.half == 'keys'
         run: |
           python3 -B .github/scripts/active-active-report.py --throughput \
             "$KANAME_KIND_WORKDIR" "$RUNNER_TEMP/kaname-binding-throughput.json"
+          sha256sum < "$RUNNER_TEMP/kaname-binding-throughput.json" | cut -d" " -f1 | sed "s/^/digest=/" >> "$GITHUB_OUTPUT"
 
       - name: Сохранить обезличенные измерения перед Newman
         if: matrix.half == 'keys'
@@ -3040,6 +3042,7 @@ jobs:
           python3 -B .github/scripts/binding-performance-acceptance.py \
             "$KANAME_KIND_WORKDIR" "$RUNNER_TEMP/binding-performance-acceptance.json" "${evidence[@]}" || rc=$?
           test -s "$RUNNER_TEMP/binding-performance-acceptance.json"
+          sha256sum < "$RUNNER_TEMP/binding-performance-acceptance.json" | cut -d" " -f1 | sed "s/^/digest=/" >> "$GITHUB_OUTPUT"
           # Preserve the independent AC-16 window after a recoverable
           # measurement failure. The final step requires both verdicts.
           if [[ $diag = 1 || -e "$control/interrupted.json" ]]; then rc=1; fi
@@ -3334,26 +3337,28 @@ jobs:
           esac
           exit "$rc"
 
-      - name: обезличенные измерения active-active
-        if: >-
-          matrix.half == 'keys' &&
-          ((success() && steps.active_active.outputs.report == 'passed') ||
-           (failure() && steps.active_active.outcome == 'failure' &&
-            steps.active_active.outputs.report == 'performance-failed'))
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a  # v7
-        with:
-          name: ${{ steps.active_active.outputs.report == 'performance-failed' && 'kaname-active-active-performance-failed' || 'kaname-active-active' }}-${{ github.sha }}
-          path: ${{ runner.temp }}/kaname-active-active.json
-          if-no-files-found: error
-
       - name: Подтвердить рост или проверенную причину насыщения по каждой границе
+        id: binding_verdict
         if: matrix.half == 'keys'
         env:
+          THROUGHPUT_DIGEST: ${{ steps.binding_throughput.outputs.digest }}
+          VERDICT_DIGEST: ${{ steps.binding_acceptance.outputs.digest }}
           ACCEPTANCE_CODE: ${{ steps.binding_acceptance.outputs.code }}
           HISTORY_CODE: ${{ steps.binding_history.outputs.code }}
         run: |
+          set -euo pipefail
+          mark_unverified() {
+            local window="$RUNNER_TEMP/kaname-active-active.json"
+            jq -e --arg sha "$GITHUB_SHA" 'select(.head_sha==$sha) | .acceptance_complete=false' \
+              "$window" > "$window.unverified" &&
+              mv -- "$window.unverified" "$window" &&
+              echo 'report=unverified' >> "$GITHUB_OUTPUT"
+          }
+          trap 'mark_unverified; exit 1' ERR
           test "$HISTORY_CODE" = 0
           test "$ACCEPTANCE_CODE" = 0
+          test "$THROUGHPUT_DIGEST" = "$(sha256sum < "$RUNNER_TEMP/kaname-binding-throughput.json" | cut -d' ' -f1)"
+          test "$VERDICT_DIGEST" = "$(sha256sum < "$RUNNER_TEMP/binding-performance-acceptance.json" | cut -d' ' -f1)"
           jq -e --arg sha "$GITHUB_SHA" '
             .report_type=="binding_performance_acceptance" and .schema_version==1 and .criterion=="AC-15"
             and .head_sha==$sha and .status=="passed" and .acceptance_complete==true
@@ -3367,7 +3372,16 @@ jobs:
             and (. as $result | all(.original_performance_criterion.unexplained_five_vs_three_boundaries[];
               $result.boundaries[.].status=="confirmed"))
           ' "$RUNNER_TEMP/binding-performance-acceptance.json" >/dev/null
-          jq -e --arg sha "$GITHUB_SHA" --slurpfile verdict "$RUNNER_TEMP/binding-performance-acceptance.json" '
+          jq -e --arg sha "$GITHUB_SHA" --slurpfile verdict "$RUNNER_TEMP/binding-performance-acceptance.json" \
+            --slurpfile early "$RUNNER_TEMP/kaname-binding-throughput.json" '
+            ($early|length)==1 and $early[0].report_type=="binding_throughput" and
+            $early[0].head_sha==$sha and $early[0].acceptance_complete==false and
+            $early[0].original_series_sha256==.original_series_sha256 and
+            ($early[0].measurements|type=="object" and length>0) and
+            (.measurements as $window | all($early[0].measurements|to_entries[]; $window[.key]==.value)) and
+            $early[0].topologies==.topologies and $early[0].saturation==.saturation and
+            $early[0].throughput_authenticated==.throughput_authenticated and
+            $early[0].performance_criterion==$verdict[0].original_performance_criterion and
             .head_sha==$sha and .acceptance_complete!=false and ($verdict|length)==1 and
             (.original_series_sha256|type=="string" and test("^[0-9a-f]{64}$")) and
             .original_series_sha256==$verdict[0].original_series_sha256 and
@@ -3378,6 +3392,20 @@ jobs:
               .confirmed_saturation.plan_sha256==$verdict[0].cpu_control.plan_sha256
             else .confirmed_saturation==null and $verdict[0].original_performance_criterion.met==true end)
           ' "$RUNNER_TEMP/kaname-active-active.json" >/dev/null
+
+      - name: обезличенные измерения active-active
+        if: >-
+          matrix.half == 'keys' &&
+          ((success() && steps.active_active.outputs.report == 'passed' && steps.binding_verdict.outcome == 'success') ||
+           (failure() && steps.active_active.outcome == 'failure' &&
+            steps.active_active.outputs.report == 'performance-failed') ||
+           (failure() && steps.binding_verdict.outcome == 'failure' &&
+            steps.binding_verdict.outputs.report == 'unverified'))
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a  # v7
+        with:
+          name: ${{ steps.active_active.outputs.report == 'performance-failed' && 'kaname-active-active-performance-failed' || steps.binding_verdict.outputs.report == 'unverified' && 'kaname-active-active-unverified' || 'kaname-active-active' }}-${{ github.sha }}
+          path: ${{ runner.temp }}/kaname-active-active.json
+          if-no-files-found: error
 
       - name: Диагностика KanameInstallation
         if: failure() && env.KUBECONFIG != ''

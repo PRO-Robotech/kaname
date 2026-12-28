@@ -222,6 +222,7 @@ class BindingEvidenceTest(unittest.TestCase):
         checked = self.checked(self.artifacts)
         self.assertEqual(public, {
             "report_type": "binding_throughput", "acceptance_complete": False, "head_sha": sha,
+            "original_series_sha256": checked["original_series_sha256"],
             "performance_criterion": {
                 "met": True,
                 "first_claim_to_last_ack": {

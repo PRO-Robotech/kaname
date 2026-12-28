@@ -5,7 +5,7 @@ SPDX-License-Identifier: AGPL-3.0-or-later
 
 # Повторное использование проверки каталога в одном снимке
 
-**DRAFT · редакция 8 от 28 декабря 2026 года.** Область
+**DRAFT · редакция 9 от 28 декабря 2026 года.** Область
 [#1285](https://github.com/PRO-Robotech/kaname/issues/1285),
 [#1262](https://github.com/PRO-Robotech/kaname/issues/1262) и
 [#1282](https://github.com/PRO-Robotech/kaname/issues/1282).
@@ -36,6 +36,9 @@ SPDX-License-Identifier: AGPL-3.0-or-later
 - 28 декабря 2026, 00:59:58 UTC · R7 · `CHANGES_REQUESTED` ·
   SHA-256 `bed8f53d2bf6cc98e20f4756c450412b72a82a3beffb3c2f42fb480b0ba3825c` ·
   [независимое ревью R7][r7].
+- 28 декабря 2026, 01:19:56 UTC · R8 · `CHANGES_REQUESTED` ·
+  SHA-256 `a34eb4e0a9b920ddc488e59a384ca8872705b9cfb33e6a6be73c62c5621bb240` ·
+  [независимое ревью R8][r8].
 
 ## Область общего результата
 
@@ -481,6 +484,16 @@ PSI и суммарный прирост `some.total` за всю исходну
 с `acceptance_complete=false` и кодом 3.
 Повреждённые данные самого окна по-прежнему исключают публикацию.
 
+Ранний отчёт скорости до Newman, решение AC-15 и окно AC-16 содержат
+один отпечаток по полному набору исходных данных. Перед загрузкой первых
+двух файлов шаги закрепляют их SHA-256 в собственных выходных параметрах.
+Итоговый шаг сверяет эти значения, исходные серии, сводки, обе границы
+и историю. Изменение фазы отдельного повтора при прежних медианах
+исключает успех. Загрузка окна под обычным именем разрешена только после
+всех сверок. Если окно проверено, но итоговая сверка не прошла, задание
+завершается ошибкой. Сохраняется только диагностика окна
+`kaname-active-active-unverified-<SHA>` с `acceptance_complete=false`.
+
 При обрыве контроля [диагностический отчёт](../../../.github/scripts/binding-partial-report.py)
 сохраняет проверенные результаты завершённых повторов в
 `binding-partial-report.json` до удаления стенда. Указывается серия и
@@ -623,6 +636,7 @@ Kind-профиль остаются открытыми в этой записи
 [r5]: ../../changes/kn-1282/reviews/acceptance/8a09deb8f8122d976840aa3820b4e4e58fa393a64f5af8efcd4be44221ae279e.yaml
 [r6]: ../../changes/kn-1282/reviews/acceptance/1fdf878459224c257d0a551ed04ecdb83c7c388b830d93fd2a2d6143f85f0c8e.yaml
 [r7]: ../../changes/kn-1282/reviews/acceptance/bed8f53d2bf6cc98e20f4756c450412b72a82a3beffb3c2f42fb480b0ba3825c.yaml
+[r8]: ../../changes/kn-1282/reviews/acceptance/a34eb4e0a9b920ddc488e59a384ca8872705b9cfb33e6a6be73c62c5621bb240.yaml
 [aa]: ../architecture/active-active.md
 [aa-goal]: ../architecture/active-active-goal.md
 [aa11]: ../architecture/active-active.md#aa-11-измеримый-прогресс

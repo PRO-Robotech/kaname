@@ -4,6 +4,7 @@
 
 """Check orchestration with local fixture files and simulated Docker responses."""
 
+import hashlib
 import importlib.util
 import json
 import os
@@ -228,7 +229,8 @@ exit "$OUTCOME"
                     self.assertFalse(output.exists())
                 else:
                     self.assertEqual(result.returncode, 0, result.stderr)
-                    self.assertEqual(output.read_text(), f"code={1 if diag == 1 else outcome}\n")
+                    expected = hashlib.sha256(b"checked\n").hexdigest()
+                    self.assertEqual(output.read_text(), f"digest={expected}\ncode={1 if diag == 1 else outcome}\n")
 
     def test_incomplete_evidence_is_published_and_rejected_after_the_window(self):
         workflow = yaml.safe_load((ROOT / ".github/workflows/e2e-newman.yml").read_text())

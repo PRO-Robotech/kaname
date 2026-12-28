@@ -60,10 +60,14 @@ def required_active_active_report_upload(job, report="kaname-active-active"):
     condition = "matrix.half == 'keys'"
     if report == "kaname-active-active":
         name = ("${{ steps.active_active.outputs.report == 'performance-failed' && "
-                "'kaname-active-active-performance-failed' || 'kaname-active-active' }}-${{ github.sha }}")
-        condition += (" && ((success() && steps.active_active.outputs.report == 'passed') || "
+                "'kaname-active-active-performance-failed' || steps.binding_verdict.outputs.report == 'unverified' && "
+                "'kaname-active-active-unverified' || 'kaname-active-active' }}-${{ github.sha }}")
+        condition += (" && ((success() && steps.active_active.outputs.report == 'passed' && "
+                      "steps.binding_verdict.outcome == 'success') || "
                       "(failure() && steps.active_active.outcome == 'failure' && "
-                      "steps.active_active.outputs.report == 'performance-failed'))")
+                      "steps.active_active.outputs.report == 'performance-failed') || "
+                      "(failure() && steps.binding_verdict.outcome == 'failure' && "
+                      "steps.binding_verdict.outputs.report == 'unverified'))")
     uploads = [step for step in job["steps"] if step.get("with", {}).get("name") == name]
     assert len(uploads) == 1
     upload = uploads[0]
@@ -916,7 +920,11 @@ def test_active_active_keeps_one_build_and_six_kind_scenarios(own_job):
         assert command in distribution
     history = required(".github/scripts/stand-operator.sh verify-binding-history")
     upload = required_active_active_report_upload(own_job)
-    assert steps.index(postgres) < steps.index(history) < steps.index(load) < steps.index(upload)
+    [verdict] = [s for s in steps if s.get("id") == "binding_verdict"]
+    assert verdict["if"] == "matrix.half == 'keys'" and not verdict.get("continue-on-error")
+    assert verdict["env"]["THROUGHPUT_DIGEST"] == "${{ steps.binding_throughput.outputs.digest }}"
+    assert verdict["env"]["VERDICT_DIGEST"] == "${{ steps.binding_acceptance.outputs.digest }}"
+    assert steps.index(postgres) < steps.index(history) < steps.index(load) < steps.index(verdict) < steps.index(upload)
     fixture = (ROOT / ".github/scripts/stand-operator.sh").read_text()
     assert fixture.index("seed_stored_value.py") < fixture.index('python3 -B "$ROOT/operator/test/kind/binding-baseline.py"') < fixture.index(
         "measure_binding_throughput", fixture.index("seed_stored_value.py")) < fixture.index("seed_mail_pace.py")
@@ -938,9 +946,11 @@ def test_active_active_keeps_one_build_and_six_kind_scenarios(own_job):
     assert "--deleted-binding-state" in distribution and "drain.before_scale(site, deleted_binding=" in active
     [seed] = [s for s in steps if ".github/scripts/stand-operator.sh seed-stored-value" in s.get("run", "")]
     early = required("active-active-report.py --throughput")
+    assert early["id"] == "binding_throughput"
     assert early["run"].splitlines() == [
         "python3 -B .github/scripts/active-active-report.py --throughput \\",
         '  "$KANAME_KIND_WORKDIR" "$RUNNER_TEMP/kaname-binding-throughput.json"',
+        'sha256sum < "$RUNNER_TEMP/kaname-binding-throughput.json" | cut -d" " -f1 | sed "s/^/digest=/" >> "$GITHUB_OUTPUT"',
     ]
     early_upload = required_active_active_report_upload(own_job, "kaname-binding-throughput")
     [newman] = [s for s in steps if s.get("env", {}).get("OWN_HALF") == "${{ matrix.half }}"]
