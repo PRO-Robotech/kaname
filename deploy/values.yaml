@@ -742,6 +742,14 @@ authn:
     # authorizeInFlightCeiling — потолок одновременных запросов авторизации,
     # свой; сверх — 503 (читается при собранной церемонии):
     #   authorizeInFlightCeiling: 32
+    # workloadFederationExchangeEnabled — переключатель полосы RFC 8693
+    # workload token-exchange (Р4, kaname#1186, ADR-0005). По умолчанию выключен;
+    # при true страж старта требует revocationCacheTtl <= 2s и готовности kaname#1185.
+    workloadFederationExchangeEnabled: false
+    # При true новые регистрации WORKLOAD приостановлены через оба API.
+    workloadFederationRegistrationDisabled: false
+    # ID аккаунтов через запятую, для которых остановлена новая INLINE-выдача RFC 7523.
+    inlineFederationIssuanceDisabledAccounts: ""
     #
     # Источник — адрес из X-Forwarded-For только у пира с проверенным
     # сертификатом края, иначе адрес пира. Поэтому при собранной церемонии

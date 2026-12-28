@@ -263,6 +263,11 @@ var Profile = listfiltergate.Profile{
 		// аккаунте из запроса, и право выдавать на нём (три пути) спрашивается до
 		// чтения страницы — оно и есть вся защита перечня.
 		"grant_delegation.List": subjectGate("requireAccountGrantAuthority"),
+		// Провайдеры идентичности аккаунта (kaname#1185): страница целиком лежит
+		// в ОДНОМ аккаунте из запроса, право Account.Get (account#v_get либо
+		// system_admin) спрашивается до чтения страницы, а activeBindingsCount
+		// дополнительно сужается по SAKey.List (iam_service_account#v_list).
+		"identity_provider.List": subjectGate("requireAccountGetAuthority"),
 		// ListAllOperations and ListIamOperations both gate first and then call the
 		// UNSCOPED operations repo — the one carrying an explicit IDOR warning — so
 		// the gate preceding the read is the whole of their protection, and a

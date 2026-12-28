@@ -134783,6 +134783,441 @@
           ]
         },
         {
+          "name": "IAM-ACCESSKEY-AUTHZ-LMR-03-F12-30-ADMIN-RESET-RIGHTS :: f1230-u-relogin-login-csrf",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/iam/v1/auth/csrf?form=login",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "iam",
+                "v1",
+                "auth",
+                "csrf?form=login"
+              ]
+            }
+          },
+          "protocolProfileBehavior": {
+            "strictSSL": false,
+            "disableCookies": true
+          },
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "// per-step auth: anonymous step",
+                  "pm.request.headers.remove('Authorization');",
+                  "// HARNESS-CONFIG GUARD — loginLaneBaseUrl is injected by the newman runner (--env-var).",
+                  "// Missing value = misconfigured harness, NOT a legal mode: FAIL, then skip.",
+                  "const __cfgUrl = pm.environment.get('loginLaneBaseUrl') || pm.variables.get('loginLaneBaseUrl') || '';",
+                  "if (__cfgUrl) {",
+                  "  pm.request.url = __cfgUrl + pm.variables.replaceIn('/iam/v1/auth/csrf?form=login');",
+                  "} else {",
+                  "  pm.test('[УСЛОВИЕ НЕ СОЗДАНО] harness config: loginLaneBaseUrl is set — слушатель полосы формы службы; поднимается только посадкой `own` — на посадке `external` его нет, и это условие, которого стенд не создал', () => {",
+                  "    pm.expect.fail('loginLaneBaseUrl is not set — the newman runner (deploy/scripts/newman-e2e.sh / newman-parallel.sh --env-var) did not inject it. This step cannot run, and a check that cannot run MUST NOT be silently dropped.');",
+                  "  });",
+                  "  pm.execution.skipRequest();",
+                  "}",
+                  "pm.request.headers.upsert({key: 'X-Forwarded-For', value: pm.environment.get('akMuSrc') || ''});",
+                  "const __cookie = ((pm.environment.get('akMuFormCookie') ? 'kaname_form' + '=' + pm.environment.get('akMuFormCookie') + '; ' : '')).replace(/; $/, '');",
+                  "if (__cookie) { pm.request.headers.upsert({key: 'Cookie', value: __cookie}); }",
+                  "(function () {",
+                  "  var _u = '';",
+                  "  try { _u = pm.request.url.toString(); } catch (e) { return; }",
+                  "  try {",
+                  "    if (pm.request.body && pm.request.body.raw) { _u = _u + ' ' + pm.request.body.raw; }",
+                  "  } catch (e) { /* тела может не быть — это не находка */ }",
+                  "  var _all = _u.match(/\\{\\{[A-Za-z0-9_]+\\}\\}/g);",
+                  "  if (!_all) { return; }",
+                  "  var _n = null;",
+                  "  for (var _i = 0; _i < _all.length; _i++) {",
+                  "    var _c = _all[_i].slice(2, -2);",
+                  "    if (!pm.variables.has(_c)) { _n = _c; break; }",
+                  "  }",
+                  "  if (_n === null) { return; }",
+                  "  pm.test('предусловие: {{' + _n + '}} не было захвачено — запрос не отправлен', function () {",
+                  "    pm.expect.fail(_n + ' не определена ни в одной области. Мутация, которая должна была её захватить, не вернула Operation (была отвергнута), либо захват не состоялся. Отправка ушла бы литералом и повтор не сошёлся бы никогда.');",
+                  "  });",
+                  "  pm.execution.skipRequest();",
+                  "})();"
+                ]
+              }
+            },
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('F1230-U-RELOGIN-LOGIN-CSRF: ответ 200', () => pm.expect(pm.response.code).to.eql(200));",
+                  "let __j = {}; try { __j = pm.response.json(); } catch (e) { __j = {}; }",
+                  "pm.environment.set('akMuCsrf', __j.csrfToken || '');",
+                  "{",
+                  "  const __sc = pm.response.headers.all().filter(h => h.key.toLowerCase() === 'set-cookie' && h.value.startsWith('kaname_form='));",
+                  "  if (__sc.length === 1) { pm.environment.set('akMuFormCookie', __sc[0].value.split(\";\")[0].slice(12)); }",
+                  "}",
+                  "const __last = parseInt(pm.environment.get('akMuLastStep') || '0', 10);",
+                  "const __n = parseInt(pm.environment.get('_akStep_akMu_f1230_u_relogin_login_csrf') || '0', 10);",
+                  "const __ready = Math.floor(Date.now() / 30000) >= __last;",
+                  "pm.test('F1230-U-RELOGIN-LOGIN-CSRF: ступень кода в окне либо ожидание в пределе', () => pm.expect(__ready || __n < 140).to.eql(true));",
+                  "if (!__ready && __n < 140) {",
+                  "  pm.environment.set('_akStep_akMu_f1230_u_relogin_login_csrf', String(__n + 1));",
+                  "  const _aks = Date.now(); while (Date.now() - _aks < 500) { /* ступень кода по времени ещё не сменилась */ }",
+                  "  pm.execution.setNextRequest(pm.info.requestName);",
+                  "  return;",
+                  "}",
+                  "pm.environment.unset('_akStep_akMu_f1230_u_relogin_login_csrf');"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "IAM-ACCESSKEY-AUTHZ-LMR-03-F12-30-ADMIN-RESET-RIGHTS :: f1230-u-relogin-login",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/iam/v1/auth/login",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "iam",
+                "v1",
+                "auth",
+                "login"
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\"email\": \"{{akMuEmail}}\", \"password\": \"{{akMuPassword}}\", \"csrfToken\": \"{{akMuCsrf}}\", \"secondFactor\": {\"method\": \"totp\", \"code\": \"{{akMuTotpCode}}\"}}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "protocolProfileBehavior": {
+            "strictSSL": false,
+            "disableCookies": true
+          },
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "// per-step auth: anonymous step",
+                  "pm.request.headers.remove('Authorization');",
+                  "const __totp = (secretB32, step) => {",
+                  "  const CryptoJS = require('crypto-js');",
+                  "  const alphabet = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ' + '234567';",
+                  "  let bits = 0, value = 0; const bytes = [];",
+                  "  for (const ch of String(secretB32 || '').toUpperCase()) {",
+                  "    const idx = alphabet.indexOf(ch); if (idx < 0) { continue; }",
+                  "    value = (value << 5) | idx; bits += 5;",
+                  "    if (bits >= 8) { bytes.push((value >>> (bits - 8)) & 0xff); bits -= 8; }",
+                  "  }",
+                  "  const toHex = arr => arr.map(b => b.toString(16).padStart(2, '0')).join('');",
+                  "  const msg = []; let s = step;",
+                  "  for (let i = 7; i >= 0; i--) { msg[i] = s % 256; s = Math.floor(s / 256); }",
+                  "  const mac = CryptoJS.HmacSHA1(CryptoJS.enc.Hex.parse(toHex(msg)), CryptoJS.enc.Hex.parse(toHex(bytes)));",
+                  "  const h = CryptoJS.enc.Hex.stringify(mac);",
+                  "  const off = parseInt(h.slice(-1), 16);",
+                  "  const bin = (parseInt(h.slice(off * 2, off * 2 + 8), 16) & 0x7fffffff) % 1000000;",
+                  "  return String(bin).padStart(6, '0');",
+                  "};",
+                  "const __stepNow = () => Math.floor(Date.now() / 1000 / 30);",
+                  "const __lastStep = () => parseInt(pm.environment.get('akMuLastStep') || '0', 10);",
+                  "const __freshStep = () => Math.max(__lastStep() + 1, __stepNow());",
+                  "const __wrongCode = (secretB32) => {",
+                  "  const now = __stepNow();",
+                  "  const near = [now - 1, now, now + 1].map(s => __totp(secretB32, s));",
+                  "  for (let i = 0; i < 1000; i++) { const c = String(i).padStart(6, '0'); if (!near.includes(c)) { return c; } }",
+                  "  return '999999';",
+                  "};",
+                  "const __s = __freshStep();",
+                  "pm.environment.set('akMuPresentedStep', String(__s));",
+                  "pm.environment.set('akMuTotpCode', __totp(pm.environment.get('akMuTotpSecret'), __s));",
+                  "// HARNESS-CONFIG GUARD — loginLaneBaseUrl is injected by the newman runner (--env-var).",
+                  "// Missing value = misconfigured harness, NOT a legal mode: FAIL, then skip.",
+                  "const __cfgUrl = pm.environment.get('loginLaneBaseUrl') || pm.variables.get('loginLaneBaseUrl') || '';",
+                  "if (__cfgUrl) {",
+                  "  pm.request.url = __cfgUrl + pm.variables.replaceIn('/iam/v1/auth/login');",
+                  "} else {",
+                  "  pm.test('[УСЛОВИЕ НЕ СОЗДАНО] harness config: loginLaneBaseUrl is set — слушатель полосы формы службы; поднимается только посадкой `own` — на посадке `external` его нет, и это условие, которого стенд не создал', () => {",
+                  "    pm.expect.fail('loginLaneBaseUrl is not set — the newman runner (deploy/scripts/newman-e2e.sh / newman-parallel.sh --env-var) did not inject it. This step cannot run, and a check that cannot run MUST NOT be silently dropped.');",
+                  "  });",
+                  "  pm.execution.skipRequest();",
+                  "}",
+                  "pm.request.headers.upsert({key: 'X-Forwarded-For', value: pm.environment.get('akMuSrc') || ''});",
+                  "const __cookie = ((pm.environment.get('akMuFormCookie') ? 'kaname_form' + '=' + pm.environment.get('akMuFormCookie') + '; ' : '')).replace(/; $/, '');",
+                  "if (__cookie) { pm.request.headers.upsert({key: 'Cookie', value: __cookie}); }",
+                  "(function () {",
+                  "  var _u = '';",
+                  "  try { _u = pm.request.url.toString(); } catch (e) { return; }",
+                  "  try {",
+                  "    if (pm.request.body && pm.request.body.raw) { _u = _u + ' ' + pm.request.body.raw; }",
+                  "  } catch (e) { /* тела может не быть — это не находка */ }",
+                  "  var _all = _u.match(/\\{\\{[A-Za-z0-9_]+\\}\\}/g);",
+                  "  if (!_all) { return; }",
+                  "  var _n = null;",
+                  "  for (var _i = 0; _i < _all.length; _i++) {",
+                  "    var _c = _all[_i].slice(2, -2);",
+                  "    if (!pm.variables.has(_c)) { _n = _c; break; }",
+                  "  }",
+                  "  if (_n === null) { return; }",
+                  "  pm.test('предусловие: {{' + _n + '}} не было захвачено — запрос не отправлен', function () {",
+                  "    pm.expect.fail(_n + ' не определена ни в одной области. Мутация, которая должна была её захватить, не вернула Operation (была отвергнута), либо захват не состоялся. Отправка ушла бы литералом и повтор не сошёлся бы никогда.');",
+                  "  });",
+                  "  pm.execution.skipRequest();",
+                  "})();"
+                ]
+              }
+            },
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('F1230-U-RELOGIN-LOGIN: ответ 200', () => pm.expect(pm.response.code).to.eql(200));",
+                  "if (pm.response.code === 200) { pm.environment.set('akMuLastStep', pm.environment.get('akMuPresentedStep')); }",
+                  "let __j = {}; try { __j = pm.response.json(); } catch (e) { __j = {}; }",
+                  "pm.test('F1230-U-RELOGIN-LOGIN: тело называет человека, адрес подтверждён, уровень 2', () => pm.expect([typeof (__j.user && __j.user.id), !!__j.session && __j.session.emailVerified, __j.session && __j.session.assuranceLevel]).to.eql(['string', true, '2']));",
+                  "if (__j.user && __j.user.id) { pm.environment.set('akMuUserId', __j.user.id); }",
+                  "{",
+                  "  const __sc = pm.response.headers.all().filter(h => h.key.toLowerCase() === 'set-cookie' && h.value.startsWith('kaname_session='));",
+                  "  pm.test('F1230-U-RELOGIN-LOGIN: ответ ставит печенье kaname_session', () => pm.expect(__sc.length).to.eql(1));",
+                  "  if (__sc.length === 1) { pm.environment.set('akMuSessionCookie', __sc[0].value.split(\";\")[0].slice(15)); }",
+                  "}"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "IAM-ACCESSKEY-AUTHZ-LMR-03-F12-30-ADMIN-RESET-RIGHTS :: f1230-u-relogin-authorize",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/iam/v1/authorize?{{akMuQuery}}",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "iam",
+                "v1",
+                "authorize?{{akMuQuery}}"
+              ]
+            }
+          },
+          "protocolProfileBehavior": {
+            "strictSSL": false,
+            "followRedirects": false,
+            "disableCookies": true
+          },
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "// per-step auth: anonymous step",
+                  "pm.request.headers.remove('Authorization');",
+                  "if (!pm.environment.get('oauthClientId') || !pm.environment.get('oauthClientSecret') || !pm.environment.get('oauthRedirectUri')) {",
+                  "  pm.test('[УСЛОВИЕ НЕ СОЗДАНО] посев стенда: oauthClientId, oauthClientSecret, oauthRedirectUri заданы', () => {",
+                  "    pm.expect.fail('посев церемонии стенда посадки own (`stand-chart.sh seed-ceremony`) не завёл конфиденциального клиента — выковать токен человека нечем. Шаг не может исполниться, и молча выпасть ему нельзя.');",
+                  "  });",
+                  "  pm.execution.skipRequest();",
+                  "}",
+                  "const _akB64u = (wa) => { let s = CryptoJS.enc.Base64.stringify(wa).split('+').join('-').split('/').join('_'); while (s.endsWith('=')) { s = s.slice(0, -1); } return s; };",
+                  "const _akV = _akB64u(CryptoJS.lib.WordArray.random(32));",
+                  "pm.environment.set('akMuVerifier', _akV);",
+                  "const _akS = _akB64u(CryptoJS.lib.WordArray.random(32));",
+                  "pm.environment.set('akMuState', _akS);",
+                  "const _akQ = [['response_type', 'code'], ['client_id', pm.environment.get('oauthClientId')],",
+                  "  ['redirect_uri', pm.environment.get('oauthRedirectUri')], ['scope', 'openid'], ['state', _akS],",
+                  "  ['code_challenge', _akB64u(CryptoJS.SHA256(_akV))], ['code_challenge_method', 'S256']]",
+                  "  .map((kv) => encodeURIComponent(kv[0]) + '=' + encodeURIComponent(kv[1])).join('&');",
+                  "pm.environment.set('akMuQuery', _akQ);",
+                  "pm.environment.unset('akMuOauthCode');",
+                  "// HARNESS-CONFIG GUARD — iamRegistryTokenBaseUrl is injected by the newman runner (--env-var).",
+                  "// Missing value = misconfigured harness, NOT a legal mode: FAIL, then skip.",
+                  "const __cfgUrl = pm.environment.get('iamRegistryTokenBaseUrl') || pm.variables.get('iamRegistryTokenBaseUrl') || '';",
+                  "if (__cfgUrl) {",
+                  "  pm.request.url = __cfgUrl + pm.variables.replaceIn('/iam/v1/authorize?{{akMuQuery}}');",
+                  "} else {",
+                  "  pm.test('[УСЛОВИЕ НЕ СОЗДАНО] harness config: iamRegistryTokenBaseUrl is set — поверхность выдачи службы: точка авторизации и токен-эндпоинт церемонии стоят на ней и больше нигде', () => {",
+                  "    pm.expect.fail('iamRegistryTokenBaseUrl is not set — the newman runner (deploy/scripts/newman-e2e.sh / newman-parallel.sh --env-var) did not inject it. This step cannot run, and a check that cannot run MUST NOT be silently dropped.');",
+                  "  });",
+                  "  pm.execution.skipRequest();",
+                  "}",
+                  "if (!pm.environment.get('akMuSessionCookie')) {",
+                  "  pm.test('F1230-U-RELOGIN-AUTHORIZE: сессия человека не захвачена входом', () => {",
+                  "    pm.expect.fail('вход выше не выдал kaname_session — точке авторизации нечего предъявить; причина — в шаге входа, не здесь');",
+                  "  });",
+                  "  pm.execution.skipRequest();",
+                  "} else {",
+                  "  pm.request.headers.upsert({key: 'Cookie', value: 'kaname_session=' + pm.environment.get('akMuSessionCookie')});",
+                  "}",
+                  "(function () {",
+                  "  var _u = '';",
+                  "  try { _u = pm.request.url.toString(); } catch (e) { return; }",
+                  "  try {",
+                  "    if (pm.request.body && pm.request.body.raw) { _u = _u + ' ' + pm.request.body.raw; }",
+                  "  } catch (e) { /* тела может не быть — это не находка */ }",
+                  "  var _all = _u.match(/\\{\\{[A-Za-z0-9_]+\\}\\}/g);",
+                  "  if (!_all) { return; }",
+                  "  var _n = null;",
+                  "  for (var _i = 0; _i < _all.length; _i++) {",
+                  "    var _c = _all[_i].slice(2, -2);",
+                  "    if (!pm.variables.has(_c)) { _n = _c; break; }",
+                  "  }",
+                  "  if (_n === null) { return; }",
+                  "  pm.test('предусловие: {{' + _n + '}} не было захвачено — запрос не отправлен', function () {",
+                  "    pm.expect.fail(_n + ' не определена ни в одной области. Мутация, которая должна была её захватить, не вернула Operation (была отвергнута), либо захват не состоялся. Отправка ушла бы литералом и повтор не сошёлся бы никогда.');",
+                  "  });",
+                  "  pm.execution.skipRequest();",
+                  "})();"
+                ]
+              }
+            },
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('F1230-U-RELOGIN-AUTHORIZE: ответ 302', () => pm.expect(pm.response.code).to.eql(302));",
+                  "const _akLoc = String(pm.response.headers.get('Location') || '');",
+                  "const _akQs = {}; (_akLoc.split('?')[1] || '').split('#')[0].split('&').forEach((kv) => { const i = kv.indexOf('=');",
+                  "  if (i > 0) { _akQs[decodeURIComponent(kv.slice(0, i))] = decodeURIComponent(kv.slice(i + 1)); } });",
+                  "pm.test('F1230-U-RELOGIN-AUTHORIZE: перенаправление несёт код и state запроса', () => pm.expect([typeof _akQs.code === 'string' && _akQs.code.length > 0, _akQs.state === pm.environment.get('akMuState')]).to.eql([true, true]));",
+                  "if (_akQs.code) { pm.environment.set('akMuOauthCode', _akQs.code); }"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "IAM-ACCESSKEY-AUTHZ-LMR-03-F12-30-ADMIN-RESET-RIGHTS :: f1230-u-relogin-exchange",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/x-www-form-urlencoded"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/iam/v1/token",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "iam",
+                "v1",
+                "token"
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "grant_type=authorization_code&code={{_akFCode}}&redirect_uri={{_akFRedirect}}&code_verifier={{_akFVerifier}}"
+            }
+          },
+          "protocolProfileBehavior": {
+            "strictSSL": false,
+            "disableCookies": true
+          },
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "// per-step auth: anonymous step",
+                  "pm.request.headers.remove('Authorization');",
+                  "if (!pm.environment.get('akMuOauthCode')) {",
+                  "  pm.test('F1230-U-RELOGIN-EXCHANGE: код не выдан точкой авторизации', () => {",
+                  "    pm.expect.fail('шаг авторизации выше не выдал code — обменивать нечего; причина — в нём, не здесь');",
+                  "  });",
+                  "  pm.execution.skipRequest();",
+                  "}",
+                  "pm.variables.set('_akFCode', encodeURIComponent(pm.environment.get('akMuOauthCode') || ''));",
+                  "pm.variables.set('_akFRedirect', encodeURIComponent(pm.environment.get('oauthRedirectUri') || ''));",
+                  "pm.variables.set('_akFVerifier', encodeURIComponent(pm.environment.get('akMuVerifier') || ''));",
+                  "// HARNESS-CONFIG GUARD — iamRegistryTokenBaseUrl is injected by the newman runner (--env-var).",
+                  "// Missing value = misconfigured harness, NOT a legal mode: FAIL, then skip.",
+                  "const __cfgUrl = pm.environment.get('iamRegistryTokenBaseUrl') || pm.variables.get('iamRegistryTokenBaseUrl') || '';",
+                  "if (__cfgUrl) {",
+                  "  pm.request.url = __cfgUrl + pm.variables.replaceIn('/iam/v1/token');",
+                  "} else {",
+                  "  pm.test('[УСЛОВИЕ НЕ СОЗДАНО] harness config: iamRegistryTokenBaseUrl is set — поверхность выдачи службы: точка авторизации и токен-эндпоинт церемонии стоят на ней и больше нигде', () => {",
+                  "    pm.expect.fail('iamRegistryTokenBaseUrl is not set — the newman runner (deploy/scripts/newman-e2e.sh / newman-parallel.sh --env-var) did not inject it. This step cannot run, and a check that cannot run MUST NOT be silently dropped.');",
+                  "  });",
+                  "  pm.execution.skipRequest();",
+                  "}",
+                  "pm.request.headers.upsert({key: 'Authorization', value: 'Basic ' + CryptoJS.enc.Base64.stringify(CryptoJS.enc.Utf8.parse(",
+                  "  encodeURIComponent(pm.environment.get('oauthClientId') || '') + ':' + encodeURIComponent(pm.environment.get('oauthClientSecret') || '')))});",
+                  "(function () {",
+                  "  var _u = '';",
+                  "  try { _u = pm.request.url.toString(); } catch (e) { return; }",
+                  "  try {",
+                  "    if (pm.request.body && pm.request.body.raw) { _u = _u + ' ' + pm.request.body.raw; }",
+                  "  } catch (e) { /* тела может не быть — это не находка */ }",
+                  "  var _all = _u.match(/\\{\\{[A-Za-z0-9_]+\\}\\}/g);",
+                  "  if (!_all) { return; }",
+                  "  var _n = null;",
+                  "  for (var _i = 0; _i < _all.length; _i++) {",
+                  "    var _c = _all[_i].slice(2, -2);",
+                  "    if (!pm.variables.has(_c)) { _n = _c; break; }",
+                  "  }",
+                  "  if (_n === null) { return; }",
+                  "  pm.test('предусловие: {{' + _n + '}} не было захвачено — запрос не отправлен', function () {",
+                  "    pm.expect.fail(_n + ' не определена ни в одной области. Мутация, которая должна была её захватить, не вернула Operation (была отвергнута), либо захват не состоялся. Отправка ушла бы литералом и повтор не сошёлся бы никогда.');",
+                  "  });",
+                  "  pm.execution.skipRequest();",
+                  "})();"
+                ]
+              }
+            },
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.environment.unset('akMuToken');",
+                  "pm.test('F1230-U-RELOGIN-EXCHANGE: ответ 200', () => pm.expect(pm.response.code).to.eql(200));",
+                  "let __j = {}; try { __j = pm.response.json(); } catch (e) { __j = {}; }",
+                  "pm.test('F1230-U-RELOGIN-EXCHANGE: выдан токен доступа человека', () => pm.expect(typeof __j.access_token === 'string' && __j.access_token.length > 0).to.eql(true));",
+                  "if (__j.access_token) { pm.environment.set('akMuToken', __j.access_token); }"
+                ]
+              }
+            }
+          ]
+        },
+        {
           "name": "IAM-ACCESSKEY-AUTHZ-LMR-03-F12-30-ADMIN-RESET-RIGHTS :: f1230-u-factor-before",
           "request": {
             "method": "GET",

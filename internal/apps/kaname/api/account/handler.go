@@ -106,6 +106,9 @@ func (h *Handler) Update(ctx context.Context, req *iamv1.UpdateAccountRequest) (
 	if mask := req.GetUpdateMask(); mask != nil {
 		in.UpdateMask = append([]string{}, mask.GetPaths()...)
 	}
+	if change := req.GetExternalIssuerChange(); change != nil {
+		in.ExternalIssuerChange = change
+	}
 	op, err := h.update.Execute(ctx, in)
 	if err != nil {
 		return nil, err
@@ -131,6 +134,19 @@ func (h *Handler) Get(ctx context.Context, req *iamv1.GetAccountRequest) (*iamv1
 	pb, err := accountToPb(a)
 	if err != nil {
 		return nil, status.Error(codes.Internal, "internal error")
+	}
+	if req.GetIncludeExternalIssuers() {
+		page, perr := h.get.externalIssuersPage(
+			ctx,
+			domain.AccountID(req.GetAccountId()),
+			req.GetExternalIssuerProviderId(),
+			req.GetExternalIssuersPageSize(),
+			req.GetExternalIssuersPageToken(),
+		)
+		if perr != nil {
+			return nil, perr
+		}
+		pb.ExternalIssuers = page
 	}
 	return pb, nil
 }

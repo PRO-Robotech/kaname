@@ -21,6 +21,7 @@ import (
 	"github.com/PRO-Robotech/corelib/credsecret"
 	"github.com/PRO-Robotech/kaname/internal/domain"
 	"github.com/PRO-Robotech/kaname/internal/presentedcred"
+	"github.com/PRO-Robotech/kaname/internal/workloadfed"
 	iamv1 "github.com/PRO-Robotech/kaname/pkg/api/kaname/cloud/iam/v1"
 )
 
@@ -65,6 +66,10 @@ func (directJWTAuthority) FamilyRevoked(context.Context, string) (bool, error) {
 
 func (directJWTAuthority) PersonMarks(context.Context, []string) (map[string]bool, error) {
 	return nil, errors.New("opaque reached JWT person authority")
+}
+
+func (directJWTAuthority) FederationChainActive(context.Context, workloadfed.ChainRef) (bool, error) {
+	return false, errors.New("opaque reached JWT federation authority")
 }
 
 func TestDirectOpaqueWhoAmIAndCheck(t *testing.T) {

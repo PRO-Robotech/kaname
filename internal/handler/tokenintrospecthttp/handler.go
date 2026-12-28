@@ -102,7 +102,15 @@ type Config struct {
 	// бы недоступен потребителю без сертификата), поэтому отказывать обязан
 	// сам обработчик — считать, что за него это сделал транспорт, нельзя.
 	RequireClientCert bool
+	// MaxPositiveConfirmationAge bounds the upper freshness horizon `fresh_until`
+	// returned to downstream introspection caches (E03 / R4 budget: <= 2s;
+	// defaults to 2s when <= 0; ADR-0003).
+	MaxPositiveConfirmationAge time.Duration
 }
+
+// DefaultMaxPositiveConfirmationAge is the E03/R4 positive confirmation age
+// ceiling communicated to edge caches via `fresh_until`.
+const DefaultMaxPositiveConfirmationAge = 2 * time.Second
 
 // Stats — величины по каждому исходу. «Ноль отказов за всё время жизни»
 // обязано быть отличимо от «контроль не исполнялся».
@@ -130,6 +138,9 @@ func NewHandler(cfg Config) *Handler {
 	}
 	if cfg.Clock == nil {
 		cfg.Clock = time.Now
+	}
+	if cfg.MaxPositiveConfirmationAge <= 0 {
+		cfg.MaxPositiveConfirmationAge = DefaultMaxPositiveConfirmationAge
 	}
 	return &Handler{cfg: cfg, logger: logger}
 }
@@ -170,7 +181,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	verdict, err := h.judge(r.Context(), raw)
+	verdict, expUnix, freshUntil, err := h.judge(r.Context(), raw)
 	if err != nil {
 		// Недоступность источника НЕ ЕСТЬ «да» и не есть «нет»: авторитет
 		// отвечает отказом, по которому спрашивающий закрывается сам.
@@ -183,21 +194,30 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	if verdict {
 		h.active.Add(1)
-	} else {
-		h.inactive.Add(1)
+		body := map[string]any{
+			"active":      true,
+			"fresh_until": freshUntil.UTC().Format(time.RFC3339Nano),
+		}
+		if expUnix > 0 {
+			body["exp"] = expUnix
+		}
+		writeJSON(w, http.StatusOK, body)
+		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"active": verdict})
+	h.inactive.Add(1)
+	writeJSON(w, http.StatusOK, map[string]any{"active": false})
 }
 
-// judge отвечает, действителен ли предъявленный токен.
+// judge отвечает, действителен ли предъявленный токен, вместе с его exp и
+// верхней границей свежести положительного подтверждения (fresh_until).
 //
 // Возвращаемая ошибка означает «ответить не смогли», и это ТРЕТИЙ исход,
 // отличный от обоих суждений: смешать его с «недействителен» значило бы
 // сделать сбой базы неотличимым от отзыва.
-func (h *Handler) judge(ctx context.Context, raw string) (bool, error) {
+func (h *Handler) judge(ctx context.Context, raw string) (bool, int64, time.Time, error) {
 	keys, err := h.cfg.Keys.PublishedSet(ctx)
 	if err != nil {
-		return false, fmt.Errorf("key set: %w", err)
+		return false, 0, time.Time{}, fmt.Errorf("key set: %w", err)
 	}
 
 	claims := jwt.MapClaims{}
@@ -222,18 +242,20 @@ func (h *Handler) judge(ctx context.Context, raw string) (bool, error) {
 		// Ключ ИЗ НАШЕГО набора не разобрался — наша поломка, а не суждение о
 		// токене: спрашивающий получает отказ, по которому закрывается сам, а
 		// ряд «ответить не смогли» растёт вместо ряда «недействителен».
-		return false, fmt.Errorf("key set: %w", err)
+		return false, 0, time.Time{}, fmt.Errorf("key set: %w", err)
 	}
 	if err != nil || !tok.Valid {
 		// Токен, за который поручиться нельзя, недействителен. Это СУЖДЕНИЕ,
 		// а не сбой: спрашивающий получил ответ.
-		return false, nil
+		return false, 0, time.Time{}, nil
 	}
 
 	sub, _ := claims["sub"].(string)
 	if sub == "" {
-		return false, nil
+		return false, 0, time.Time{}, nil
 	}
+
+	readAt := h.cfg.Clock().UTC()
 
 	// Правило отзыва — ОДНО на обе поверхности, объявленное в своём пакете.
 	//
@@ -253,12 +275,20 @@ func (h *Handler) judge(ctx context.Context, raw string) (bool, error) {
 	if err != nil {
 		// Недоступность источника отсечек НЕ ЕСТЬ «не отозван»: это третий
 		// исход, и спрашивающий закрывается сам.
-		return false, fmt.Errorf("revocations: %w", err)
+		return false, 0, time.Time{}, fmt.Errorf("revocations: %w", err)
 	}
 	if revoked {
-		return false, nil
+		return false, 0, time.Time{}, nil
 	}
-	return true, nil
+	freshUntil := readAt.Add(h.cfg.MaxPositiveConfirmationAge)
+	var expUnix int64
+	if exp, err := claims.GetExpirationTime(); err == nil && exp != nil {
+		expUnix = exp.Time.UTC().Unix()
+		if exp.Time.UTC().Before(freshUntil) {
+			freshUntil = exp.Time.UTC()
+		}
+	}
+	return true, expUnix, freshUntil, nil
 }
 
 // clientCertVerified отвечает, предъявил ли пир сертификат, ПРОВЕРЕННЫЙ

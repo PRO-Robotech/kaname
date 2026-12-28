@@ -49,10 +49,12 @@ import (
 	"github.com/PRO-Robotech/kaname/internal/domain"
 	"github.com/PRO-Robotech/kaname/internal/exchangepace"
 	"github.com/PRO-Robotech/kaname/internal/handler/ceremonyhttp"
+	"github.com/PRO-Robotech/kaname/internal/handler/tokenintrospecthttp"
 	"github.com/PRO-Robotech/kaname/internal/issuingsource"
 	kanamepg "github.com/PRO-Robotech/kaname/internal/repo/kaname/pg"
 	"github.com/PRO-Robotech/kaname/internal/revocationpolicy"
 	"github.com/PRO-Robotech/kaname/internal/tokensigner"
+	"github.com/PRO-Robotech/kaname/internal/workloadfed"
 )
 
 // ceremonyOperationDeadline — срок ВСЕЙ операции церемонии (выдачи кода,
@@ -269,12 +271,20 @@ func buildCeremonySurface(
 	if err != nil {
 		return nil, fmt.Errorf("ceremony: %w", err)
 	}
+	grantTypes := append(token.Grants(), tokenpolicy.GrantTypeClientCredentials, tokenpolicy.GrantTypeJWTBearer)
+	if cfg.AuthN.ClientToken.WorkloadFederationExchangeEnabled {
+		if err := validateWorkloadFederationRuntimeReadiness(cfg, pool != nil, tokenintrospecthttp.DefaultMaxPositiveConfirmationAge); err != nil {
+			return nil, fmt.Errorf("ceremony discovery: %w", err)
+		}
+		grantTypes = append(grantTypes, workloadfed.RFC8693GrantExchange)
+	}
 	discovery, err := ceremonyhttp.NewDiscovery(ceremonyhttp.DiscoveryConfig{
 		Issuer:                signer.Issuer(),
 		AuthorizationEndpoint: authorizeURL,
 		TokenEndpoint:         tokenURL,
-		// Виды выдачи токен-эндпоинта целиком: полосы церемонии и машинные.
-		GrantTypes: append(token.Grants(), tokenpolicy.GrantTypeClientCredentials, tokenpolicy.GrantTypeJWTBearer),
+		// Виды выдачи токен-эндпоинта целиком: полосы церемонии, машинные и
+		// (при включённом флаге) Р4 workload token exchange.
+		GrantTypes: grantTypes,
 		Scopes:     domain.CeremonyScopes(),
 	})
 	if err != nil {

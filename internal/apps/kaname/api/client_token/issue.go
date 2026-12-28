@@ -31,6 +31,7 @@ package client_token
 import (
 	"context"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -108,12 +109,16 @@ type Config struct {
 	// this audience must have a committed issuance record before it is returned.
 	PersonalTokenAudience string
 	PersonalTokens        PersonalTokenRecorder
+	// InlineIssuanceDisabledAccounts stops new RFC 7523 tokens for these account IDs.
+	InlineIssuanceDisabledAccounts []string
 }
 
 // Input — вход выдачи.
 type Input struct {
 	// Client — строка реестра, чью личность доказало утверждение.
 	Client domain.AssertionClient
+	// InlineFederated is set by the jwt-bearer grant handler after authenticating the assertion.
+	InlineFederated bool
 	// RequestedAudience — адресат ИЗ ЗАПРОСА. Никогда из предъявленного
 	// утверждения: адресат утверждения — это идентификатор нашего издателя, и
 	// перенос его в адресат выданного токена дал бы токен, адресованный нам
@@ -230,6 +235,15 @@ func (u *UseCase) Issue(ctx context.Context, in Input) (Output, clientassertion.
 	})
 	if err != nil {
 		return Output{}, clientassertion.OutcomeIssuanceFailed, fmt.Errorf("client_token: claims: %w", err)
+	}
+	if in.InlineFederated && len(u.cfg.InlineIssuanceDisabledAccounts) != 0 {
+		accountID, _ := claims[domain.ClaimAccountID].(string)
+		if principal.Kind != service.PrincipalServiceAccount || accountID == "" {
+			return Output{}, clientassertion.OutcomeIssuanceFailed, fmt.Errorf("client_token: account for INLINE issuance is unavailable")
+		}
+		if slices.Contains(u.cfg.InlineIssuanceDisabledAccounts, accountID) {
+			return Output{}, clientassertion.OutcomeInlineIssuanceDisabled, fmt.Errorf("client_token: INLINE issuance is disabled for this account")
+		}
 	}
 	recordPersonal := in.Client.Kind == domain.AssertionClientUser &&
 		u.cfg.PersonalTokenAudience != "" && allowed(audience, u.cfg.PersonalTokenAudience)

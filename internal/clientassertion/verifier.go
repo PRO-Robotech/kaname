@@ -161,6 +161,8 @@ const (
 	OutcomeClientExpired Outcome = "client-expired"
 	// OutcomeOwnerNotActive — владелец клиента не в состоянии ACTIVE.
 	OutcomeOwnerNotActive Outcome = "owner-not-active"
+	// OutcomeInlineIssuanceDisabled is an operator stop after successful authentication.
+	OutcomeInlineIssuanceDisabled Outcome = "inline-issuance-disabled"
 	// OutcomeOwnerRevoked — ключ человека выдан не позже записанной отсечки
 	// отзыва-всех его владельца — любой, каким бы действием, выводящим
 	// человека отовсюду, она ни была записана. Отдельный счётчик от «владелец
@@ -180,6 +182,16 @@ const (
 	OutcomeRevocationCheckFailed Outcome = "revocation-check-failed"
 	// OutcomeIssuanceFailed — аутентификация прошла, выпуск не состоялся.
 	OutcomeIssuanceFailed Outcome = "issuance-failed"
+	// OutcomeSnapshotStale — локальный снимок JWKS провайдера Р4 просрочен (stale_after).
+	OutcomeSnapshotStale Outcome = "federation-snapshot-stale"
+	// OutcomeKeyRevoked — исходный ключ провайдера Р4 находится под аварийным запретом.
+	OutcomeKeyRevoked Outcome = "federation-key-revoked"
+	// OutcomeProfileClaimMismatch — внешний JWT не прошёл профильные правила claims Р4.
+	OutcomeProfileClaimMismatch Outcome = "federation-profile-claim-mismatch"
+	// OutcomeReassignmentFenced — внешний JWT выпущен не позже барьера переназначения субъекта.
+	OutcomeReassignmentFenced Outcome = "federation-reassignment-fenced"
+	// OutcomeTargetAmbiguous — выходной адресат Р4 неоднозначен или недопустим (invalid_target).
+	OutcomeTargetAmbiguous Outcome = "federation-target-ambiguous"
 )
 
 // Outcomes возвращает закрытый словарь исходов целиком.
@@ -225,10 +237,16 @@ func Outcomes() []Outcome {
 		OutcomeAudienceNotAllowed,
 		OutcomeClientExpired,
 		OutcomeOwnerNotActive,
+		OutcomeInlineIssuanceDisabled,
 		OutcomeOwnerRevoked,
 		OutcomeOwnerUnverified,
 		OutcomeRevocationCheckFailed,
 		OutcomeIssuanceFailed,
+		OutcomeSnapshotStale,
+		OutcomeKeyRevoked,
+		OutcomeProfileClaimMismatch,
+		OutcomeReassignmentFenced,
+		OutcomeTargetAmbiguous,
 	}
 }
 

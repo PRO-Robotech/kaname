@@ -320,6 +320,66 @@ var catalogPendingEntries = []CatalogPendingEntry{
 		Refs:    "PRO-Robotech/kaname#1032",
 	},
 	{
+		OwnFQN:  "kaname.cloud.iam.v1.IdentityProviderService/Create",
+		Why:     identityProviderPendingWhy,
+		Removal: identityProviderPendingRemoval,
+		Refs:    "PRO-Robotech/kaname#1185",
+	},
+	{
+		OwnFQN:  "kaname.cloud.iam.v1.IdentityProviderService/Disable",
+		Why:     identityProviderPendingWhy,
+		Removal: identityProviderPendingRemoval,
+		Refs:    "PRO-Robotech/kaname#1185",
+	},
+	{
+		OwnFQN:  "kaname.cloud.iam.v1.IdentityProviderService/Enable",
+		Why:     identityProviderPendingWhy,
+		Removal: identityProviderPendingRemoval,
+		Refs:    "PRO-Robotech/kaname#1185",
+	},
+	{
+		OwnFQN:  "kaname.cloud.iam.v1.IdentityProviderService/Get",
+		Why:     identityProviderPendingWhy,
+		Removal: identityProviderPendingRemoval,
+		Refs:    "PRO-Robotech/kaname#1185",
+	},
+	{
+		OwnFQN:  "kaname.cloud.iam.v1.IdentityProviderService/List",
+		Why:     identityProviderPendingWhy,
+		Removal: identityProviderPendingRemoval,
+		Refs:    "PRO-Robotech/kaname#1185",
+	},
+	{
+		OwnFQN:  "kaname.cloud.iam.v1.IdentityProviderService/PreparePolicy",
+		Why:     identityProviderPendingWhy,
+		Removal: identityProviderPendingRemoval,
+		Refs:    "PRO-Robotech/kaname#1185",
+	},
+	{
+		OwnFQN:  "kaname.cloud.iam.v1.IdentityProviderService/Retire",
+		Why:     identityProviderPendingWhy,
+		Removal: identityProviderPendingRemoval,
+		Refs:    "PRO-Robotech/kaname#1185",
+	},
+	{
+		OwnFQN:  "kaname.cloud.iam.v1.IdentityProviderService/RevokeKey",
+		Why:     identityProviderPendingWhy,
+		Removal: identityProviderPendingRemoval,
+		Refs:    "PRO-Robotech/kaname#1185",
+	},
+	{
+		OwnFQN:  "kaname.cloud.iam.v1.IdentityProviderService/Test",
+		Why:     identityProviderPendingWhy,
+		Removal: identityProviderPendingRemoval,
+		Refs:    "PRO-Robotech/kaname#1185",
+	},
+	{
+		OwnFQN:  "kaname.cloud.iam.v1.IdentityProviderService/UpdateConfig",
+		Why:     identityProviderPendingWhy,
+		Removal: identityProviderPendingRemoval,
+		Refs:    "PRO-Robotech/kaname#1185",
+	},
+	{
 		OwnFQN:  "kaname.cloud.iam.v1.InternalIAMService/CheckRegistration",
 		Why:     "прямой mTLS RPC чтения регистрации объявлен контрактом Kaname; каталог края порождает строку без HTTP-привязки",
 		Removal: "копия края содержит этот RPC после обновления пина Kaname и генерации каталога",
@@ -371,6 +431,12 @@ const (
 	// grantDelegationPendingRemoval — внешний предикат снятия тех же четырёх записей.
 	grantDelegationPendingRemoval = "копия края на стволе платформы несёт глагол — платформа подняла пин " +
 		"службы до ревизии с GrantDelegationService и перегенерировала каталог; тогда запись снимается"
+
+	identityProviderPendingWhy = "самостоятельный ресурс аккаунта IdentityProviderService (WORKLOAD и HUMAN_LOGIN) " +
+		"заведён контрактом службы (kaname#1185); наша копия несёт строки из дескриптора контракта, а край " +
+		"породит свою копию после подъёма пина службы; до того край отвечает отказом «нет записи каталога»"
+	identityProviderPendingRemoval = "копия края на стволе платформы несёт IdentityProviderService после " +
+		"подъёма пина Kaname и регенерации каталога; тогда запись снимается"
 )
 
 // CatalogPendingEntries — объявленный перечень (копия, см. CatalogFoundationRenames).

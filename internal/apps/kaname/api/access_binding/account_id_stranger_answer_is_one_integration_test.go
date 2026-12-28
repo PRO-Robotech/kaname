@@ -82,6 +82,7 @@ import (
 	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/types/known/fieldmaskpb"
 
+	"github.com/PRO-Robotech/corelib/grpcsrv"
 	"github.com/PRO-Robotech/corelib/ids"
 	"github.com/PRO-Robotech/corelib/operations"
 
@@ -91,6 +92,7 @@ import (
 	authorizeapp "github.com/PRO-Robotech/kaname/internal/apps/kaname/api/authorize"
 	grantapp "github.com/PRO-Robotech/kaname/internal/apps/kaname/api/grant_delegation"
 	groupapp "github.com/PRO-Robotech/kaname/internal/apps/kaname/api/group"
+	identityproviderapp "github.com/PRO-Robotech/kaname/internal/apps/kaname/api/identity_provider"
 	internaloperationsapp "github.com/PRO-Robotech/kaname/internal/apps/kaname/api/internal_operations"
 	membershipapp "github.com/PRO-Robotech/kaname/internal/apps/kaname/api/membership"
 	projectapp "github.com/PRO-Robotech/kaname/internal/apps/kaname/api/project"
@@ -122,8 +124,8 @@ const (
 	aid36Pkg = "kaname.cloud.iam.v1"
 	// aid36Mask — метка, которой заменяется присланный идентификатор.
 	aid36Mask = "<ID>"
-	// aid36RowsInAcceptance — строк переписи §1.11 под Р15.
-	aid36RowsInAcceptance = 33
+	// aid36RowsInAcceptance — строк переписи §1.11 под Р15 (база 33 + 2 IdentityProviderService из kaname#1185).
+	aid36RowsInAcceptance = 35
 )
 
 // aid36Excluded — закрытый перечень исключений §1.11 с доводом: внутренний
@@ -169,6 +171,7 @@ type aid36World struct {
 	ab       *accessbindingapp.Handler
 	abBroken *accessbindingapp.Handler
 	grp      *groupapp.Handler
+	idp      *identityproviderapp.Handler
 	mbr      *membershipapp.Handler
 	prj      *projectapp.Handler
 	rol      *roleapp.Handler
@@ -357,6 +360,12 @@ func (w *aid36World) buildHandlers(rel *authzcascade.Client) {
 	w.abBroken = w.accessBindingHandler(brokenRelations{}, rel, rec)
 
 	w.iops = internaloperationsapp.NewHandler(internaloperationsapp.NewListIamOperationsUseCase(ops).WithAdminChecker(rel))
+	w.idp = identityproviderapp.NewHandler(identityproviderapp.Config{
+		Store:     kanamepg.NewWorkloadFederationRepo(pool),
+		Accounts:  aid36AccountOwnerReader{repo: repo},
+		OpsRepo:   ops,
+		Relations: rel,
+	})
 
 	svc := service.NewAuthorizeService(service.AuthorizeServiceConfig{
 		Catalog:             src,
@@ -400,6 +409,23 @@ func (w *aid36World) accessBindingHandler(store clients.RelationStore, rel *auth
 type devNull struct{}
 
 func (devNull) Write(p []byte) (int, error) { return len(p), nil }
+
+type aid36AccountOwnerReader struct {
+	repo *kanamepg.Repository
+}
+
+func (a aid36AccountOwnerReader) GetAccountOwner(ctx context.Context, accountID domain.AccountID) (domain.UserID, error) {
+	rd, err := a.repo.Reader(ctx)
+	if err != nil {
+		return "", err
+	}
+	acct, err := rd.Accounts().Get(ctx, accountID)
+	_ = rd.Rollback(ctx)
+	if err != nil {
+		return "", err
+	}
+	return acct.OwnerUserID, nil
+}
 
 // via — вызов метода через дверь мира.
 func (w *aid36World) via(ctx context.Context, method string, req proto.Message,
@@ -537,7 +563,7 @@ func aid36Rows() []aid36Row {
 			req := &iamv1.ListAssignableRolesRequest{ResourceType: "account", ResourceId: id}
 			return w.via(ctx, m("AccessBindingService", "ListAssignableRoles"), req, func(c context.Context) (proto.Message, error) { return w.ab.ListAssignableRoles(c, req) })
 		}, false},
-		// обработчик — 2 (GrantDelegationService) + 1 (AccessBindingService/Create)
+		// обработчик — 2 (GrantDelegationService) + 1 (AccessBindingService/Create) + 2 (IdentityProviderService, kaname#1185)
 		{m("GrantDelegationService", "Create"), aid36ClassHandler, func(w *aid36World, ctx context.Context, id string) (proto.Message, error) {
 			req := &iamv1.CreateGrantDelegationRequest{AccountId: id, Delegate: svaSubject(delegateID), RoleIds: []string{domain.SystemViewerRoleID}, TargetTypes: []string{"iam.project"}, SubjectTypes: []iamv1.SubjectType{iamv1.SubjectType_SUBJECT_TYPE_USER}}
 			return w.via(ctx, m("GrantDelegationService", "Create"), req, func(c context.Context) (proto.Message, error) { return w.gd.Create(c, req) })
@@ -548,6 +574,32 @@ func aid36Rows() []aid36Row {
 		}, false},
 		{m("AccessBindingService", "Create"), aid36ClassHandler, func(w *aid36World, ctx context.Context, id string) (proto.Message, error) {
 			return w.grant(w.ab, ctx, "iam.account", id)
+		}, false},
+		{m("IdentityProviderService", "Create"), aid36ClassHandler, func(w *aid36World, ctx context.Context, id string) (proto.Message, error) {
+			p := operations.PrincipalFromContext(ctx)
+			ctx = grpcsrv.WithTrustedPrincipal(ctx, p, true)
+			ctx = grpcsrv.WithTrustedACR(ctx, "2", true)
+			req := &iamv1.CreateIdentityProviderRequest{
+				AccountId:      id,
+				Name:           w.name("idp"),
+				Purpose:        iamv1.IdentityProvider_WORKLOAD,
+				IdempotencyKey: w.name("idemp"),
+				Config: &iamv1.CreateIdentityProviderRequest_Workload{
+					Workload: &iamv1.WorkloadIdentityProviderInput{
+						Issuer:    "https://aid36.example.invalid/" + w.name("iss"),
+						Profile:   "KUBERNETES",
+						TrustMode: "MANAGED_PUSH",
+						SourceConfig: map[string]string{
+							"source_id": "aid36-src",
+						},
+					},
+				},
+			}
+			return w.via(ctx, m("IdentityProviderService", "Create"), req, func(c context.Context) (proto.Message, error) { return w.idp.Create(c, req) })
+		}, false},
+		{m("IdentityProviderService", "List"), aid36ClassHandler, func(w *aid36World, ctx context.Context, id string) (proto.Message, error) {
+			req := &iamv1.ListIdentityProvidersRequest{AccountId: id}
+			return w.via(ctx, m("IdentityProviderService", "List"), req, func(c context.Context) (proto.Message, error) { return w.idp.List(c, req) })
 		}, false},
 		// фильтр перечня — 6
 		{m("AccessBindingService", "List"), aid36ClassFilter, func(w *aid36World, ctx context.Context, id string) (proto.Message, error) {

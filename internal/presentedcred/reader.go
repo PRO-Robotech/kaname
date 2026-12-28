@@ -670,6 +670,14 @@ func (r *Reader) revoked(ctx context.Context, raw string, claims jwt.MapClaims) 
 		return true, nil
 	}
 
+	until = now.Add(r.cfg.RevocationCacheTTL)
+	if exp, err := claims.GetExpirationTime(); err == nil && exp != nil && exp.Time.Before(until) {
+		until = exp.Time
+	}
+	if !now.Before(until) {
+		return false, nil
+	}
+
 	r.mu.Lock()
 	if len(r.cache) >= maxCachedVerdicts {
 		// Обход карты стоит O(n) под общим замком, поэтому платится ТОЛЬКО у
@@ -678,9 +686,18 @@ func (r *Reader) revoked(ctx context.Context, raw string, claims jwt.MapClaims) 
 		// предъявленный трафик за одним замком.
 		r.pruneLocked(now)
 	}
-	r.cache[key] = now.Add(r.cfg.RevocationCacheTTL)
+	r.cache[key] = until
 	r.mu.Unlock()
 	return false, nil
+}
+
+// InvalidateAll evicts all cached positive revocation verdicts immediately so
+// subsequent requests re-evaluate tokenrevocation.Revoked against primary state
+// (used by R4/E03 invalidation consumers; ADR-0003).
+func (r *Reader) InvalidateAll() {
+	r.mu.Lock()
+	clear(r.cache)
+	r.mu.Unlock()
 }
 
 // pruneLocked снимает истёкшие записи и, если потолок всё равно достигнут,

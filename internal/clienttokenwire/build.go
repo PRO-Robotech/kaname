@@ -44,6 +44,7 @@ import (
 	"github.com/PRO-Robotech/kaname/internal/handler/clienttokenhttp"
 	kanamepg "github.com/PRO-Robotech/kaname/internal/repo/kaname/pg"
 	"github.com/PRO-Robotech/kaname/internal/revocationpolicy"
+	"github.com/PRO-Robotech/kaname/internal/workloadfed"
 )
 
 // BuildConfig — вход сборки. Каждая величина обязательна.
@@ -101,6 +102,13 @@ type BuildConfig struct {
 	// Source — адрес источника запроса по правилу Р7 (`issuingsource`): ключ
 	// П3. Обязателен — без него окну нечем ключеваться.
 	Source func(*http.Request) string
+	// WorkloadExchangeEnabled включает полосу RFC 8693 workload token exchange
+	// при сборке из пула (FromPool). При false grant_type выключен.
+	WorkloadExchangeEnabled bool
+	// WorkloadExchange — готовая полоса RFC 8693 (опциональна; nil = выключена).
+	WorkloadExchange clienttokenhttp.WorkloadExchangeLane
+	// InlineIssuanceDisabledAccounts names accounts that have completed migration from RFC 7523.
+	InlineIssuanceDisabledAccounts []string
 }
 
 // New собирает эндпоинт из уже готовых портов.
@@ -127,12 +135,13 @@ func New(
 	}
 
 	h, err := clienttokenhttp.NewHandler(clienttokenhttp.Config{
-		BodyCeiling:     cfg.BodyCeiling,
-		InFlightCeiling: cfg.InFlightCeiling,
-		FailedProofs:    failedProofs,
-		Source:          cfg.Source,
-		Logger:          cfg.Logger,
-		Ceremony:        cfg.Ceremony,
+		BodyCeiling:      cfg.BodyCeiling,
+		InFlightCeiling:  cfg.InFlightCeiling,
+		FailedProofs:     failedProofs,
+		Source:           cfg.Source,
+		Logger:           cfg.Logger,
+		Ceremony:         cfg.Ceremony,
+		WorkloadExchange: cfg.WorkloadExchange,
 	}, verifier, issue)
 	if err != nil {
 		return nil, fmt.Errorf("clienttokenwire: endpoint: %w", err)
@@ -223,12 +232,13 @@ func Prepare(cfg BuildConfig, clients clientassertion.ClientResolver,
 		personalTokens = deadlinePersonalTokens{inner: personalTokens, timeout: cfg.PeerTimeout}
 	}
 	issue, err := client_token.New(client_token.Config{
-		AllowedAudiences:      cfg.AllowedAudiences,
-		DefaultAudience:       cfg.DefaultAudience,
-		TokenTTL:              cfg.TokenTTL,
-		Clock:                 cfg.Clock,
-		PersonalTokenAudience: cfg.PersonalTokenAudience,
-		PersonalTokens:        personalTokens,
+		AllowedAudiences:               cfg.AllowedAudiences,
+		DefaultAudience:                cfg.DefaultAudience,
+		TokenTTL:                       cfg.TokenTTL,
+		Clock:                          cfg.Clock,
+		PersonalTokenAudience:          cfg.PersonalTokenAudience,
+		PersonalTokens:                 personalTokens,
+		InlineIssuanceDisabledAccounts: cfg.InlineIssuanceDisabledAccounts,
 	},
 		signer, claims, cutoffs)
 	if err != nil {
@@ -258,12 +268,68 @@ func FromPool(
 		return nil, fmt.Errorf("clienttokenwire: pool is required")
 	}
 	cfg.PersonalTokens = kanamepg.NewPersonalTokenIssuanceRepo(pool)
+	if cfg.WorkloadExchangeEnabled && cfg.WorkloadExchange == nil {
+		if cfg.PeerTimeout <= 0 {
+			return nil, fmt.Errorf("clienttokenwire: per-call timeout must be declared as a positive number for workload exchange")
+		}
+		wfPace, err := exchangepace.New(cfg.ExchangesPerClientPerSec, cfg.Clock)
+		if err != nil {
+			return nil, fmt.Errorf("clienttokenwire: workload exchange pace: %w", err)
+		}
+		wfStore := deadlineWorkloadRepo{
+			inner:   kanamepg.NewWorkloadFederationRepo(pool),
+			timeout: cfg.PeerTimeout,
+		}
+		wfVerifier, err := workloadfed.NewVerifier(workloadfed.VerifierConfig{
+			OwnIssuer:         cfg.ExpectedAudience,
+			ReservedAudiences: cfg.AllowedAudiences,
+			ClockSkew:         cfg.ClockSkew,
+			Clock:             cfg.Clock,
+			Store:             wfStore,
+			Pace:              wfPace,
+		})
+		if err != nil {
+			return nil, fmt.Errorf("clienttokenwire: workload verifier: %w", err)
+		}
+		wfExchange, err := client_token.NewWorkloadExchange(client_token.WorkloadExchangeConfig{
+			AllowedAudiences: cfg.AllowedAudiences,
+			TokenTTL:         cfg.TokenTTL,
+			Clock:            cfg.Clock,
+		}, wfVerifier, signer, claims, wfStore)
+		if err != nil {
+			return nil, fmt.Errorf("clienttokenwire: workload exchange: %w", err)
+		}
+		cfg.WorkloadExchange = wfExchange
+	}
 	return New(cfg,
 		kanamepg.NewAssertionClientRepo(pool),
 		kanamepg.NewTrustedIssuerRepo(pool),
 		kanamepg.NewClientAssertionReplayRepo(pool),
 		signer, claims,
 		kanamepg.NewSessionRevocationsAdapter(pool))
+}
+
+type deadlineWorkloadRepo struct {
+	inner   *kanamepg.WorkloadFederationRepo
+	timeout time.Duration
+}
+
+func (d deadlineWorkloadRepo) ResolveExchangeCandidate(ctx context.Context, assertionAudience, kid string) (workloadfed.ExchangeCandidate, error) {
+	ctx, cancel := context.WithTimeout(ctx, d.timeout)
+	defer cancel()
+	return d.inner.ResolveExchangeCandidate(ctx, assertionAudience, kid)
+}
+
+func (d deadlineWorkloadRepo) ResolveBindingForExchange(ctx context.Context, providerID, subject, keyID, thumbprint string) (workloadfed.ExchangeBindingResolution, error) {
+	ctx, cancel := context.WithTimeout(ctx, d.timeout)
+	defer cancel()
+	return d.inner.ResolveBindingForExchange(ctx, providerID, subject, keyID, thumbprint)
+}
+
+func (d deadlineWorkloadRepo) ConfirmExchangeAndAudit(ctx context.Context, req workloadfed.ConfirmExchangeRequest) error {
+	ctx, cancel := context.WithTimeout(ctx, d.timeout)
+	defer cancel()
+	return d.inner.ConfirmExchangeAndAudit(ctx, req)
 }
 
 // ── предел времени на каждом внешнем вызове ─────────────────────────────────

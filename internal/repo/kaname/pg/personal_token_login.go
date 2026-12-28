@@ -16,6 +16,7 @@ import (
 	iamerr "github.com/PRO-Robotech/kaname/internal/errors"
 	"github.com/PRO-Robotech/kaname/internal/repo/kaname/pg/personmarks"
 	"github.com/PRO-Robotech/kaname/internal/tokenrevocation"
+	"github.com/PRO-Robotech/kaname/internal/workloadfed"
 )
 
 // Standalone checks use a single primary snapshot too. On a paged read
@@ -95,5 +96,9 @@ func (r personalTokenSnapshot) PersonMarks(ctx context.Context, ids []string) (m
 }
 
 func (personalTokenSnapshot) ServiceAccountEnabled(context.Context, string) (bool, error) {
+	return false, nil
+}
+
+func (personalTokenSnapshot) FederationChainActive(context.Context, workloadfed.ChainRef) (bool, error) {
 	return false, nil
 }
