@@ -1,0 +1,46 @@
+schema_version: 1
+kind: acceptance_review
+subject:
+  repository: PRO-Robotech/kaname
+  path: docs/engineering/acceptance/active-active-operation-recovery.md
+  sha256: c4fa8d8fccd0861168cfce8c108453d06a74a35b27b8b52bf2473dd6dfdf2fb7
+  revision: 3
+  static_status: DRAFT
+  base_commit: 8f78531398304f5c37c610d183a4413f4f664999
+  content_commit: 23c5b58e4e99b8bc845ac15b923caa731de2a83b
+  branch: '1282'
+  task: PRO-Robotech/kaname#1282
+  round: 4
+  predecessor_record: docs/changes/kn-1282/reviews/acceptance/8879bef173528082da964ff3e6410098fd30a0ac824e286ce30d284efe160ba9.yaml
+  round_scope: >-
+    Повторная экспертиза L06 после уточнения границ переноса, потери
+    соединения и смены primary. Для L01–L05 и L07 сохранены результаты
+    ревью второй редакции.
+  fingerprint_predicate: >-
+    Рецензент проверил отпечаток рабочего файла в изолированной копии ветки 1282.
+    Вердикт относится только к этой редакции требований.
+
+verdict: APPROVED
+reviewer_role: acceptance-reviewer
+reviewer: aa75_restore_track
+reviewed_at: '2026-12-28'
+verdict_note: >-
+  Три замечания L06 устранены. Сохранение поколения требует независимого
+  подтверждения непрерывности WAL в одной установке. При восстановлении
+  из копии требуется новое поколение. Проверка потерянного ответа по XID
+  отделена от чтения ранее выполненной отмены при штатном повторе клиента.
+blocking: []
+summary:
+  blocking: 0
+  runtime_executed: 0
+  scope: >-
+    Статическая проверка требований. Реализацию, стендовые проверки
+    и результаты CI оценивают отдельно.
+publication_mode: Локальная запись независимого вердикта агента.
+attribution:
+  reviewer_kind: codex_agent
+  assigned_agent: aa75_restore_track
+  publishing_actor: null
+event:
+  status: not_performed
+  published: false

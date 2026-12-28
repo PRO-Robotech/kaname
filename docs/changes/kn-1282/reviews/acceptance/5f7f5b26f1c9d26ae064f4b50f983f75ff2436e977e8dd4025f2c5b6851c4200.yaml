@@ -1,0 +1,47 @@
+schema_version: 1
+kind: acceptance_review
+subject:
+  repository: PRO-Robotech/kaname
+  path: docs/engineering/acceptance/active-active-binding-invite-confirmation.md
+  sha256: 5f7f5b26f1c9d26ae064f4b50f983f75ff2436e977e8dd4025f2c5b6851c4200
+  revision: 5
+  static_status: DRAFT
+  base_commit: 8f78531398304f5c37c610d183a4413f4f664999
+  content_commit: 23c5b58e4e99b8bc845ac15b923caa731de2a83b
+  branch: '1282'
+  task: PRO-Robotech/kaname#1287
+  round: 5
+  predecessor_record: docs/changes/kn-1282/reviews/acceptance/9a1c21c357f1e056a9e7e238db56e96c81b956765fcf79b898d46a6a25852dd6.yaml
+  round_scope: >-
+    Проверка I01–I07, включая I06a, всех прежних замечаний и описания
+    исполнителей сценариев. Отдельно проверены связи между документами.
+  fingerprint_predicate: >-
+    Рецензент проверил отпечаток рабочего файла в изолированной копии ветки 1282.
+    Вердикт относится только к этой редакции требований.
+
+verdict: APPROVED
+reviewer_role: acceptance-reviewer
+reviewer: aa76_accept_invite
+reviewed_at: '2026-12-28T06:36:56+03:00'
+verdict_note: >-
+  R4-B1 устранено. Все четыре контроля I05 завершают следующее поколение,
+  изменённые стороны учитывают новый проект на свежем снимке. Обязательны
+  точные решения о доступе, один отказ и один аудит. Сохранены результаты
+  R2-B1–R2-B4, включая требования к парным проверкам, снимкам, P8 и отдельной
+  квитанции. Для исполнения остаются повтор с обычным лимитом в I03,
+  полный комплект именных сторон и C08 на общей схеме 199.
+blocking: []
+summary:
+  blocking: 0
+  runtime_executed: 0
+  scope: >-
+    Статическая проверка требований. Реализацию, стендовые проверки
+    и результаты CI оценивают отдельно.
+publication_mode: Локальная запись независимого вердикта агента.
+attribution:
+  reviewer_kind: codex_agent
+  assigned_agent: aa76_accept_invite
+  publishing_actor: null
+event:
+  status: not_performed
+  published: false
