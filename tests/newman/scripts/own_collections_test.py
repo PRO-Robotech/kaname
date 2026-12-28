@@ -188,6 +188,39 @@ def test_entry_waits_for_each_postgres_result(own_job, pair):
             paired_postgres_step(dict(step, run=step["run"].replace(token, "true")))
 
 
+@pytest.mark.parametrize("failed", ["neither", "readiness", "presentation", "both"])
+def test_registration_joins_readiness_and_presentation(own_job, tmp_path, failed):
+    [step] = [s for s in own_job["steps"] if s.get("id") == "registration-and-locks"]
+    _, registration, _ = paired_postgres_step(step)
+    script = registration[registration.index("bash -eo pipefail <<'READINESS' &"):]
+    for phase, other, first in (
+        ("readiness", "presentation", "kaname-dropguard.log"),
+        ("presentation", "readiness", "kaname-entry-login-boundary.log"),
+    ):
+        end = phase.upper()
+        body = script.split(f"<<'{end}' &\n", 1)[1].split(f"\n{end}\n", 1)[0]
+        assert first in body and "go test " in body and "'--- SKIP:'" in body
+        # Each participant must see the other before either can finish.
+        outcome = "false" if failed in (phase, "both") else "true"
+        script = script.replace(body, f"""touch {phase}.started
+for attempt in {{1..100}}; do
+  if test -f {other}.started; then break; fi
+  sleep 0.01
+done
+test -f {other}.started
+touch {phase}.observed
+{outcome} | cat
+touch {phase}.done""")
+    result = subprocess.run(["bash", "-eo", "pipefail", "-c", script],
+                            cwd=tmp_path, capture_output=True, text=True, timeout=5)
+    assert (result.returncode == 0) == (failed == "neither"), result.stderr
+    for phase in ("readiness", "presentation"):
+        assert (tmp_path / f"{phase}.observed").exists()
+        assert (tmp_path / f"{phase}.done").exists() == (failed not in (phase, "both"))
+    codes = tuple(int(failed in (phase, "both")) for phase in ("readiness", "presentation"))
+    assert f"exit codes {codes[0]} and {codes[1]}\n" in result.stdout
+
+
 def test_active_active_keeps_one_build_and_six_kind_scenarios(own_job):
     def jobs(name):
         return yaml.safe_load((ROOT / ".github/workflows" / name).read_text())["jobs"]

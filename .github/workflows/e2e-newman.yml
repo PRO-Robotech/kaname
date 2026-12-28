@@ -1756,6 +1756,9 @@ jobs:
             grep -Fq -- "--- PASS: TestBindingRejectionLocksetCancelAcrossAudit/$scenario (" "$log"
           done
           if grep -Fq -- '--- SKIP:' "$log"; then exit 1; fi
+          # These packages use independent PostgreSQL fixtures. Start the two
+          # groups after registration so they can reuse its Go build cache.
+          bash -eo pipefail <<'READINESS' &
           log="$RUNNER_TEMP/kaname-dropguard.log"
           go test -count=1 -timeout=5m -v ./internal/migrations -run '^TestIntegration_IamDropsAreMeasured$' | tee "$log"
           grep -Fq -- '--- PASS: TestIntegration_IamDropsAreMeasured (' "$log"
@@ -1771,6 +1774,9 @@ jobs:
             grep -Fq -- "--- PASS: $probe (" "$log"
           done
           if grep -Fq -- '--- SKIP:' "$log"; then exit 1; fi
+          READINESS
+          readiness_pid=$!
+          bash -eo pipefail <<'PRESENTATION' &
           boundary=(TestForceLogoutRespectsLoginMomentAcrossTheSessionLock
                     TestForceLogoutLoginBoundarySurvivesAuditRollbackAndRetry
                     TestActiveActivePresentation_UserForceLogout
@@ -1854,6 +1860,15 @@ jobs:
             grep -Fq -- "--- PASS: TestTokenLane_PKCEConsumptionRefusalsKeepTheirHTTPContract/$scenario (" "$log"
           done
           if grep -Fq -- '--- SKIP:' "$log"; then exit 1; fi
+          PRESENTATION
+          presentation_pid=$!
+          readiness=0
+          presentation=0
+          wait "$readiness_pid" || readiness=$?
+          wait "$presentation_pid" || presentation=$?
+          printf 'Readiness and presentation checks completed with exit codes %s and %s\n' "$readiness" "$presentation"
+          test "$readiness" -eq 0
+          test "$presentation" -eq 0
           REGISTRATION
           left_pid=$!
           timeout --kill-after=10s 12m bash -eo pipefail <<'LOCKS' &
