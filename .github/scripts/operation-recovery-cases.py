@@ -76,7 +76,7 @@ ENTRY = {
         "TestManagedAuthorityRealLauncherPostgreSQL": ("TestManagedAuthorityWithRealMigrator",),
         "TestManagedUpRealLauncherPostgreSQL": (
             "TestManagedUpWithRealMigrator", "TestManagedUpProvisionedOperationBootstrap",
-            "TestManagedUpProvisionedOperationBootstrapTail",
+            "TestManagedUpProvisionedOperationBootstrapTail", "TestManagedUpProvisionedOperationBootstrapTailFrom210",
         ),
         "TestManagedUpRealLauncherAfterPostmasterRestart": (
             "TestManagedUpAfterPostmasterRestart_before", "TestManagedUpAfterPostmasterRestart_after",

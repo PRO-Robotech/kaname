@@ -24,6 +24,15 @@ import (
 )
 
 func TestManagedUpProvisionedOperationBootstrapTail(t *testing.T) {
+	testManagedUpProvisionedOperationBootstrapTail(t, false)
+}
+
+func TestManagedUpProvisionedOperationBootstrapTailFrom210(t *testing.T) {
+	testManagedUpProvisionedOperationBootstrapTail(t, true)
+}
+
+func testManagedUpProvisionedOperationBootstrapTail(t *testing.T, from210 bool) {
+	t.Helper()
 	baseDSN := os.Getenv("KANAME_MANAGED_UP_TEST_DSN")
 	migrator := os.Getenv("KANAME_MANAGED_UP_TEST_EXECUTABLE")
 	marker := os.Getenv("KANAME_MANAGED_UP_TEST_MARKER")
@@ -38,14 +47,15 @@ func TestManagedUpProvisionedOperationBootstrapTail(t *testing.T) {
 	}
 	const registrationSIEM int64 = 20261228044329
 	const providerReplacement int64 = 20261228044332
+	const bindingEmptyAccount int64 = 20261228044335
 	versions, err := readOperationManifest()
 	if err != nil {
 		t.Fatal(err)
 	}
 	boundary := slices.Index(versions, operationMigrationVersion)
-	if boundary == -1 || len(versions) <= boundary+2 ||
-		versions[boundary+1] != registrationSIEM || versions[boundary+2] != providerReplacement {
-		t.Fatal("the fixture needs the operation migration and the two following release migrations")
+	if boundary == -1 || len(versions) <= boundary+3 || versions[boundary+1] != registrationSIEM ||
+		versions[boundary+2] != providerReplacement || versions[boundary+3] != bindingEmptyAccount {
+		t.Fatal("the fixture needs the operation migration and the three following release migrations")
 	}
 	address, err := url.Parse(baseDSN)
 	if err != nil {
@@ -69,13 +79,17 @@ func TestManagedUpProvisionedOperationBootstrapTail(t *testing.T) {
 	const (
 		installation = "managed-up-tail-test"
 		creationID   = "bc54a7e1-2071-43da-b997-fe2b680c50ad"
-		ownerName    = "managed_up_tail_owner"
-		runtimeName  = "managed_up_tail_runtime"
-		writerName   = "managed_up_tail_writer"
 		password     = "managed_up_tail_fixture"
 		stopAfter208 = "kaname-managed-up-tail-stop-208"
 		stopAfter209 = "kaname-managed-up-tail-stop-209"
+		stopAfter210 = "kaname-managed-up-tail-stop-210"
 	)
+	ownerName, runtimeName, writerName := "managed_up_tail_owner", "managed_up_tail_runtime", "managed_up_tail_writer"
+	if from210 {
+		ownerName += "_210"
+		runtimeName += "_210"
+		writerName += "_210"
+	}
 	binding := strings.Repeat("f", 64)
 	t.Setenv("KANAME_INITIALIZER_CNPG", "true")
 	t.Setenv("KANAME_INSTALLATION_UID", installation)
@@ -127,20 +141,21 @@ func TestManagedUpProvisionedOperationBootstrapTail(t *testing.T) {
 	installInterruption := func(t *testing.T, observer *pgx.Conn) {
 		t.Helper()
 		execSQL(t, observer, `CREATE SEQUENCE public.managed_up_tail_interruptions;
-			GRANT USAGE ON SEQUENCE public.managed_up_tail_interruptions TO managed_up_tail_owner;
+			GRANT USAGE ON SEQUENCE public.managed_up_tail_interruptions TO `+pgx.Identifier{ownerName}.Sanitize()+`;
 			CREATE FUNCTION public.managed_up_tail_interrupt() RETURNS event_trigger
 			LANGUAGE plpgsql SET search_path=pg_catalog,pg_temp AS $fixture$
 			DECLARE
 				application text := current_setting('application_name');
 				head bigint;
 			BEGIN
-				IF application NOT IN ('kaname-managed-up-tail-stop-208','kaname-managed-up-tail-stop-209') OR
+				IF application NOT IN ('kaname-managed-up-tail-stop-208','kaname-managed-up-tail-stop-209','kaname-managed-up-tail-stop-210') OR
 					to_regclass('public.goose_db_version') IS NULL THEN
 					RETURN;
 				END IF;
 				SELECT max(version_id) INTO head FROM ONLY public.goose_db_version WHERE is_applied;
 				IF (application='kaname-managed-up-tail-stop-208' AND head=20261228044326) OR
-					(application='kaname-managed-up-tail-stop-209' AND head=20261228044329) THEN
+					(application='kaname-managed-up-tail-stop-209' AND head=20261228044329) OR
+					(application='kaname-managed-up-tail-stop-210' AND head=20261228044332) THEN
 					PERFORM nextval('public.managed_up_tail_interruptions');
 					RAISE SQLSTATE '57014' USING MESSAGE='fixture interrupted the next migration';
 				END IF;
@@ -171,7 +186,21 @@ func TestManagedUpProvisionedOperationBootstrapTail(t *testing.T) {
 		}
 		return lock, bootstrap
 	}
-	interruptFreshUp := func(t *testing.T, observer *pgx.Conn, dsn func(string, string) string) {
+	reportInterruption := func(t *testing.T, observer *pgx.Conn, wantHead int64, wantHits int) {
+		t.Helper()
+		head, hits := int64(-1), -1
+		if err := observer.QueryRow(t.Context(), `SELECT coalesce(max(version_id),0)
+			FROM ONLY public.goose_db_version WHERE is_applied`).Scan(&head); err != nil {
+			head = -1
+		}
+		if err := observer.QueryRow(t.Context(), `SELECT CASE WHEN is_called THEN last_value ELSE 0 END
+			FROM public.managed_up_tail_interruptions`).Scan(&hits); err != nil {
+			hits = -1
+		}
+		t.Logf("migration interruption expected-head=%d observed-head=%d expected-count=%d observed-count=%d",
+			wantHead, head, wantHits, hits)
+	}
+	interruptFreshUp := func(t *testing.T, observer *pgx.Conn, dsn func(string, string) string, application string, head int64) {
 		t.Helper()
 		ctx := t.Context()
 		lock, bootstrap := openBootstrap(t, dsn)
@@ -184,30 +213,33 @@ func TestManagedUpProvisionedOperationBootstrapTail(t *testing.T) {
 				return errors.New("expected an empty journal and a reserved managed Up handoff")
 			}
 			installInterruption(t, observer)
-			return runManagedMigrator(ctx, migratorCommand(ctx, dsn(ownerName, stopAfter208), "", "up"), *handoff)
+			return runManagedMigrator(ctx, migratorCommand(ctx, dsn(ownerName, application), "", "up"), *handoff)
 		})
 		if err == nil {
-			t.Fatal("the first tail migration was not interrupted")
+			reportInterruption(t, observer, head, 1)
+			t.Fatal("fresh Up reached the end of the migration tail without the expected interruption")
 		}
 	}
 	type witness struct {
 		ledger, generation, instance, epoch string
 	}
-	requireHistory := func(t *testing.T, observer *pgx.Conn, want []int64) {
+	requireHistory := func(t *testing.T, observer *pgx.Conn, want []int64, interruptions int) {
 		t.Helper()
 		var history []int64
 		err := observer.QueryRow(t.Context(), `SELECT ARRAY(SELECT version_id FROM ONLY public.goose_db_version
 			WHERE version_id<>0 AND is_applied ORDER BY id)`).Scan(&history)
 		if err != nil || !slices.Equal(history, want) {
+			reportInterruption(t, observer, want[len(want)-1], interruptions)
 			t.Fatalf("committed Goose journal differs at version %d: %v", want[len(want)-1], err)
 		}
 	}
-	requireInterruptions := func(t *testing.T, observer *pgx.Conn, want int) {
+	requireInterruptions := func(t *testing.T, observer *pgx.Conn, through int64, want int) {
 		t.Helper()
 		var hits int
 		err := observer.QueryRow(t.Context(), `SELECT CASE WHEN is_called THEN last_value ELSE 0 END
 			FROM public.managed_up_tail_interruptions`).Scan(&hits)
 		if err != nil || hits != want {
+			reportInterruption(t, observer, through, want)
 			t.Fatalf("want %d migration interruption(s), got %d: %v", want, hits, err)
 		}
 	}
@@ -230,10 +262,11 @@ func TestManagedUpProvisionedOperationBootstrapTail(t *testing.T) {
 			operationMigrationVersion, creationID, binding, runtimeName).Scan(&observed.ledger, &observed.generation, &observed.instance,
 			&observed.epoch, &exact, &fenced, &unprepared)
 		if err != nil || !exact || !fenced || !unprepared {
+			reportInterruption(t, observer, through, interruptions)
 			t.Fatalf("version %d was not visible with its exact migrated witness, fence and unprepared authority: %v", through, err)
 		}
-		requireHistory(t, observer, versions[:slices.Index(versions, through)+1])
-		requireInterruptions(t, observer, interruptions)
+		requireHistory(t, observer, versions[:slices.Index(versions, through)+1], interruptions)
+		requireInterruptions(t, observer, through, interruptions)
 		return observed
 	}
 	const insertOperation = `INSERT INTO kaname.operations (id,description) VALUES ($1,'synthetic managed Up admission')`
@@ -310,7 +343,7 @@ func TestManagedUpProvisionedOperationBootstrapTail(t *testing.T) {
 		witness
 		proofRow, protocolRow, deliveryDatabase string
 	}
-	requireInitialized := func(t *testing.T, observer *pgx.Conn, phase string, before witness) initializedState {
+	requireInitialized := func(t *testing.T, observer *pgx.Conn, phase string, before witness, interruptions int) initializedState {
 		t.Helper()
 		var state initializedState
 		var actualPhase string
@@ -337,8 +370,8 @@ func TestManagedUpProvisionedOperationBootstrapTail(t *testing.T) {
 			state.generation != before.generation || state.instance != before.instance || state.epoch != before.epoch {
 			t.Fatalf("completed initialization did not keep the original writer and exact %s witness: %v", phase, err)
 		}
-		requireHistory(t, observer, versions)
-		requireInterruptions(t, observer, 2)
+		requireHistory(t, observer, versions, interruptions)
+		requireInterruptions(t, observer, versions[len(versions)-1], interruptions)
 		data, err := os.ReadFile(logPath)
 		if err != nil {
 			t.Fatalf("read final delivery evidence: %v", err)
@@ -365,9 +398,25 @@ func TestManagedUpProvisionedOperationBootstrapTail(t *testing.T) {
 		return row
 	}
 
+	if from210 {
+		t.Run("resumes from committed 210", func(t *testing.T) {
+			observer, dsn := newDatabase(t, "resume210")
+			interruptFreshUp(t, observer, dsn, stopAfter210, providerReplacement)
+			at210 := checkpoint(t, observer, providerReplacement, 1)
+			if err := initializeDB(t, observer, dsn, "", at210.ledger, true, true); err != nil {
+				t.Fatal(err)
+			}
+			consumed := requireInitialized(t, observer, "consumed", at210, 1)
+			runtime := connect(t, dsn(runtimeName, ""))
+			execSQL(t, runtime, insertOperation, "after-resume-210")
+			readAdmission(t, observer, "after-resume-210", consumed)
+		})
+		return
+	}
+
 	t.Run("continues from both committed prefixes", func(t *testing.T) {
 		observer, dsn := newDatabase(t, "resume")
-		interruptFreshUp(t, observer, dsn)
+		interruptFreshUp(t, observer, dsn, stopAfter208, operationMigrationVersion)
 		at208 := checkpoint(t, observer, operationMigrationVersion, 1)
 		var at209 witness
 		if !t.Run("resumes from 208", func(t *testing.T) {
@@ -376,6 +425,7 @@ func TestManagedUpProvisionedOperationBootstrapTail(t *testing.T) {
 				t.Fatal(err)
 			}
 			if err := initializeDB(t, observer, dsn, stopAfter209, at208.ledger, true, true); err == nil {
+				reportInterruption(t, observer, registrationSIEM, 2)
 				t.Fatal("the second tail migration was not interrupted")
 			}
 			at209 = checkpoint(t, observer, registrationSIEM, 2)
@@ -392,7 +442,7 @@ func TestManagedUpProvisionedOperationBootstrapTail(t *testing.T) {
 			if err := initializeDB(t, observer, dsn, "", at209.ledger, true, true); err != nil {
 				t.Fatal(err)
 			}
-			consumed = requireInitialized(t, observer, "consumed", at209)
+			consumed = requireInitialized(t, observer, "consumed", at209, 2)
 			runtime := connect(t, dsn(runtimeName, ""))
 			execSQL(t, runtime, insertOperation, "after-consumption")
 			firstAdmission = readAdmission(t, observer, "after-consumption", consumed)
@@ -403,7 +453,7 @@ func TestManagedUpProvisionedOperationBootstrapTail(t *testing.T) {
 			if err := initializeDB(t, observer, dsn, "", consumed.ledger, false, false); err != nil {
 				t.Fatal(err)
 			}
-			if after := requireInitialized(t, observer, "consumed", at209); after != consumed {
+			if after := requireInitialized(t, observer, "consumed", at209, 2); after != consumed {
 				t.Fatal("reinitialization wrote a second activation or changed the installed journal")
 			}
 			if after := readAdmission(t, observer, "after-consumption", consumed); after != firstAdmission {
@@ -417,7 +467,7 @@ func TestManagedUpProvisionedOperationBootstrapTail(t *testing.T) {
 
 	t.Run("refuses invalid continuation of the committed prefix", func(t *testing.T) {
 		observer, dsn := newDatabase(t, "refuse")
-		interruptFreshUp(t, observer, dsn)
+		interruptFreshUp(t, observer, dsn, stopAfter208, operationMigrationVersion)
 		at208 := checkpoint(t, observer, operationMigrationVersion, 1)
 		for _, tc := range []struct {
 			name, change string
@@ -461,9 +511,10 @@ func TestManagedUpProvisionedOperationBootstrapTail(t *testing.T) {
 		if !t.Run("wrong_epoch_in_launcher", func(t *testing.T) {
 			execSQL(t, observer, `UPDATE ONLY kaname_bootstrap.creation SET operation_epoch=gen_random_uuid() WHERE singleton`)
 			if err := initializeDB(t, observer, dsn, stopAfter208, at208.ledger, false, true); err == nil {
+				reportInterruption(t, observer, operationMigrationVersion, 2)
 				t.Fatal("the unreserved Up was not interrupted at the committed prefix")
 			}
-			requireInterruptions(t, observer, 2)
+			requireInterruptions(t, observer, operationMigrationVersion, 2)
 			var retired bool
 			err := observer.QueryRow(t.Context(), `SELECT c.phase='retired'
 				AND c.operation_instance IS NULL AND c.operation_epoch IS NULL AND c.migration_ledger=$1
@@ -490,7 +541,7 @@ func TestManagedUpProvisionedOperationBootstrapTail(t *testing.T) {
 			if err := initializeDB(t, observer, dsn, "", at208.ledger, false, true); err != nil {
 				t.Fatal(err)
 			}
-			requireInitialized(t, observer, "retired", at208)
+			requireInitialized(t, observer, "retired", at208, 2)
 			runtime := connect(t, dsn(runtimeName, ""))
 			if err := requireClosedAdmission(t.Context(), runtime, observer, "after-retired-initialization"); err != nil {
 				t.Fatal(err)

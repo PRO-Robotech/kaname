@@ -56,9 +56,15 @@ BEGIN
         END IF;
       WHEN 2 THEN
         IF TG_EVENT = 'ddl_command_end' THEN
-            IF TG_TAG = 'DROP FUNCTION'
-               AND to_regprocedure('kaname_reconcile._operation_bootstrap_origin_v1()') IS NULL THEN
-                RETURN;
+            IF TG_TAG = 'DROP FUNCTION' THEN
+                IF EXISTS (SELECT FROM ONLY public.goose_db_version WHERE version_id=20261228044335 AND is_applied) THEN
+                    IF to_regprocedure('kaname.authority_binding_finalize_empty_account_v1(text,text[],jsonb,bigint,uuid,integer,integer)') IS NULL
+                       AND to_regprocedure('kaname.authority_binding_verify_empty_account_v1(text,text[],jsonb,bigint,uuid,boolean,integer,integer)') IS NOT NULL THEN
+                        RETURN;
+                    END IF;
+                ELSIF to_regprocedure('kaname_reconcile._operation_bootstrap_origin_v1()') IS NULL THEN
+                    RETURN;
+                END IF;
             END IF;
             IF TG_TAG = 'CREATE FUNCTION' AND EXISTS (
                 SELECT FROM pg_event_trigger_ddl_commands()
@@ -118,11 +124,16 @@ DROP SEQUENCE public.delivery_rollback_down_first_events;`)
 	}{
 		{"grouped", providerReplacementVersion, []string{"down", "--target", "20261228044323"}},
 		{"plain", operationExecutionVersion, []string{"down"}},
+		{"grouped-211-to-208", bindingEmptyAccountVersion, []string{"down", "--target", "20261228044326"}},
 	} {
 		t.Run(form.name, func(t *testing.T) {
-			if form.head == operationExecutionVersion {
+			switch form.head {
+			case operationExecutionVersion:
 				cli(t, "down", "--target", "20261228044326")
-				defer cli(t, "up")
+				defer cli(t, "up", "--target", "20261228044332")
+			case bindingEmptyAccountVersion:
+				cli(t, "up")
+				defer cli(t, "down", "--target", "20261228044332")
 			}
 			var head int64
 			require.NoError(t, admin.QueryRow(ctx, "SELECT max(version_id) FROM goose_db_version WHERE is_applied").Scan(&head))

@@ -34,6 +34,7 @@ func TestManagedUpRealLauncherPostgreSQL(t *testing.T) {
 	runManagedUpLauncherTest(t, root, binary, marker, dsn, "TestManagedUpWithRealMigrator")
 	runManagedUpLauncherTest(t, root, binary, marker, dsn, "TestManagedUpProvisionedOperationBootstrap")
 	runManagedUpLauncherTest(t, root, binary, marker, dsn, "TestManagedUpProvisionedOperationBootstrapTail")
+	runManagedUpLauncherTest(t, root, binary, marker, dsn, "TestManagedUpProvisionedOperationBootstrapTailFrom210")
 }
 
 func TestManagedUpRealLauncherAfterPostmasterRestart(t *testing.T) {
@@ -121,7 +122,8 @@ func exerciseManagedUpLauncher(t *testing.T, root, binary, marker, dsn, test str
 	env := append(os.Environ(), "KANAME_MANAGED_UP_TEST_DSN="+dsn, "KANAME_MANAGED_UP_TEST_EXECUTABLE="+binary,
 		"KANAME_MANAGED_UP_TEST_MARKER="+marker)
 	args := []string{"test"}
-	if test == "TestManagedUpProvisionedOperationBootstrapTail" {
+	switch test {
+	case "TestManagedUpProvisionedOperationBootstrapTail", "TestManagedUpProvisionedOperationBootstrapTailFrom210":
 		terminationLog := filepath.Join(t.TempDir(), "termination-log")
 		overlay := managedUpLauncherPathOverlay(t, operatorDir, binary, marker, terminationLog)
 		args = append(args, "-overlay", overlay)
@@ -140,28 +142,37 @@ func exerciseManagedUpLauncher(t *testing.T, root, binary, marker, dsn, test str
 		for _, position := range positions {
 			t.Logf("launcher test assertion at %s", position[1])
 		}
+		counters := regexp.MustCompile(`(?m)^\s+operation_bootstrap_tail_postgresql_test\.go:[0-9]{1,6}: (migration interruption expected-head=[0-9]{14} observed-head=(?:-1|[0-9]{1,14}) expected-count=[0-9]+ observed-count=(?:-1|[0-9]+))$`)
+		for _, counter := range counters.FindAllSubmatch(output, 8) {
+			t.Logf("%s", counter[1])
+		}
 		t.Fatalf("exercise %s with the real migrator: %v", test, err)
 	}
 	log := string(output)
 	if strings.Contains(log, "--- SKIP:") || strings.Count(log, "\n--- PASS: "+test+" (") != 1 {
 		t.Fatalf("%s did not complete exactly once without skips", test)
 	}
-	if test == "TestManagedUpProvisionedOperationBootstrapTail" {
+	var scenarios []string
+	switch test {
+	case "TestManagedUpProvisionedOperationBootstrapTail":
 		const (
 			continued = "continues_from_both_committed_prefixes"
 			refused   = "refuses_invalid_continuation_of_the_committed_prefix"
 		)
-		for _, scenario := range []string{
+		scenarios = []string{
 			continued, continued + "/resumes_from_208", continued + "/consumes_after_209",
 			continued + "/repeats_consumed_initialization", refused,
 			refused + "/rewritten_journal", refused + "/gap_in_tail",
 			refused + "/wrong_epoch", refused + "/version_reader",
 			refused + "/prepared_actor", refused + "/wrong_epoch_in_launcher",
 			refused + "/wrong_provisioning_id",
-		} {
-			if strings.Count(log, "--- PASS: "+test+"/"+scenario+" (") != 1 {
-				t.Errorf("missing or duplicate migration continuation check %s", scenario)
-			}
+		}
+	case "TestManagedUpProvisionedOperationBootstrapTailFrom210":
+		scenarios = []string{"resumes_from_committed_210"}
+	}
+	for _, scenario := range scenarios {
+		if strings.Count(log, "--- PASS: "+test+"/"+scenario+" (") != 1 {
+			t.Errorf("missing or duplicate migration continuation check %s", scenario)
 		}
 	}
 }

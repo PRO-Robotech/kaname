@@ -11,10 +11,12 @@ import (
 	"net/url"
 	"strings"
 	"testing"
+	"testing/fstest"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/pressly/goose/v3"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
@@ -180,6 +182,11 @@ WHERE datname=$1
 	const beforeProtocol = "20261228044111"
 	const bindingHead = "20261228044256"
 	const invitationHead = "20261228044259"
+	const providerHead = "20261228044332"
+	const executionHead = "20261228044326"
+	upToProvider := func() error { return cli("up", "--target", providerHead) }
+	downToProvider := func() error { return cli("down", "--target", providerHead) }
+	downToExecution := func() error { return cli("down", "--target", executionHead) }
 	rollbackRange := func() error { return cli("down", "--target", beforeProtocol, confirmed) }
 	require.EqualValues(t, 1, exec(`INSERT INTO kaname.operations
     (id,description,done,response_type,response_data,secret_response_state,secret_response_id,
@@ -247,6 +254,7 @@ FROM pg_proc p WHERE p.oid IN (
           AND f.proname IN ('_authority_role_gen1_outputs_v1','_authority_output_guards_v1',
                             'authority_sa_key_issue_prewait_v1','authority_sa_key_issue_ready_v1',
                             'authority_sa_key_issue_execute_v1','_authority_registration_siem_take_v1',
+                            'authority_binding_verify_empty_account_v1','authority_binding_finalize_empty_account_v1',
                             'authority_parallel_registration_enter_v1','authority_parallel_registration_enter_v2',
                             '_authority_parallel_registration_epoch_flush_v1','workload_siem_account_event',
                             'workload_siem_account_receipt','workload_siem_after_retention',
@@ -1247,7 +1255,7 @@ SELECT nextval(pg_get_serial_sequence('kaname.recovery_dispatch','id'))`)
 		require.Less(t, time.Since(start), 8*time.Second)
 		require.Equal(t, paused, snapshot())
 	})
-	require.NoError(t, cli("up"))
+	require.NoError(t, upToProvider())
 	initial.generation, initial.leased = paused.generation, false
 	initial.version = providerReplacementVersion
 	require.Equal(t, initial, snapshot(), "reapplying the fence preserves the owner-controlled pause")
@@ -1262,7 +1270,6 @@ SELECT nextval(pg_get_serial_sequence('kaname.recovery_dispatch','id'))`)
 
 	if !t.Run("registration-siem-queued-v2", func(t *testing.T) {
 		const siemHead = "20261228044329"
-		const executionHead = "20261228044326"
 		const probeApplication = "kaname-delivery-rollback-ddl-probe"
 		observer, err := pgx.Connect(ctx, adminDSN)
 		require.NoError(t, err)
@@ -1399,7 +1406,7 @@ SELECT EXISTS (
 			require.Equal(t, want, snapshot())
 			require.Greater(t, ddlStarts(t), ddl)
 			require.Equal(t, sentReceipts, receipts())
-			require.NoError(t, cli("up"))
+			require.NoError(t, upToProvider())
 			require.Equal(t, initial, snapshot())
 		})
 	}) {
@@ -1407,10 +1414,24 @@ SELECT EXISTS (
 	}
 
 	t.Run("standalone-up-attaches-only-the-reviewed-original-writer", func(t *testing.T) {
+		// The writer CLI authenticates against the complete release ledger.
+		// Exercise the same 210 manifest as the targeted installation.
+		paths, err := fs.Glob(migrations.FS, "*.sql")
+		require.NoError(t, err)
+		release := make(fstest.MapFS, len(paths))
+		for _, path := range paths {
+			version, err := goose.NumericComponent(path)
+			require.NoError(t, err)
+			if version <= providerReplacementVersion {
+				data, err := fs.ReadFile(migrations.FS, path)
+				require.NoError(t, err)
+				release[path] = &fstest.MapFile{Data: data}
+			}
+		}
 		writer, foreign := strings.Repeat("a", 64), strings.Repeat("b", 64)
 		run := func(dsn, binding, action string, extra ...string) (string, error) {
 			args := append([]string{"operation-writer", action, "--binding", binding, "--dsn", dsn}, extra...)
-			out, _, err := runCommandFS(t, migrations.FS, args, nil)
+			out, _, err := runCommandFS(t, release, args, nil)
 			return strings.TrimSpace(out), err
 		}
 		assertClosed := func(bound bool) {
@@ -1427,7 +1448,7 @@ SELECT EXISTS (
 			})
 		}
 		assertClosed(false)
-		_, err := run(runtimeURL.String(), writer, "inspect")
+		_, err = run(runtimeURL.String(), writer, "inspect")
 		require.ErrorIs(t, err, errWriterUnconfirmed)
 		digest, err := run(ownerDSN, writer, "inspect")
 		require.NoError(t, err)
@@ -1503,13 +1524,29 @@ SET retirement_seen_at=clock_timestamp() WHERE kid='rollback-key'`))
 	ageRetirement()
 	t.Run("sealed-source-blocks-every-down", func(t *testing.T) {
 		require.EqualValues(t, 1, exec("UPDATE ONLY kaname.delivery_protocol SET operation_seal=gen_random_uuid() WHERE singleton"))
-		intact = reviewSnapshot()
-		for _, down := range []func() error{plainDown, rollbackRange} {
-			err := down()
-			require.ErrorContains(t, err, "resolve operation transfer")
-			requireUnchanged(err, "55000")
+		checkSealed := func(t *testing.T, head deliveryRollbackSnapshot, forms ...func() error) {
+			t.Helper()
+			before := reviewSnapshot()
+			for _, down := range forms {
+				err := down()
+				require.ErrorContains(t, err, "resolve operation transfer")
+				requireSQLState(err, "55000")
+				require.Equal(t, head, snapshot())
+				require.Equal(t, before, reviewSnapshot())
+			}
+		}
+		checkSealed(t, initial, plainDown, rollbackRange)
+		if !t.Run("binding-empty-account", func(t *testing.T) {
+			require.NoError(t, cli("up"))
+			head := initial
+			head.version = bindingEmptyAccountVersion
+			checkSealed(t, head, plainDown, downToProvider, downToExecution, rollbackRange)
+		}) {
+			return
 		}
 		require.EqualValues(t, 1, exec("UPDATE ONLY kaname.delivery_protocol SET operation_seal=NULL WHERE singleton AND operation_seal IS NOT NULL"))
+		require.NoError(t, downToProvider())
+		require.Equal(t, initial, snapshot())
 	})
 	t.Run("down-first", func(t *testing.T) {
 		require.EqualValues(t, 1, exec(`UPDATE ONLY kaname.delivery_protocol
@@ -1549,7 +1586,7 @@ SET response_review_pending=true, operation_approved_epoch=NULL WHERE singleton`
 			require.Equal(t, want, snapshot().version)
 		}
 		require.EqualValues(t, 1, exec(admission))
-		require.NoError(t, cli("up"))
+		require.NoError(t, upToProvider())
 		require.Equal(t, initial, snapshot())
 		state := func() string {
 			var row string
@@ -1580,12 +1617,30 @@ SET response_review_pending=true, operation_approved_epoch=NULL WHERE singleton`
 				}
 			})
 		}
+		if !t.Run("binding-empty-account", func(t *testing.T) {
+			require.NoError(t, cli("up"))
+			head := initial
+			head.version = bindingEmptyAccountVersion
+			before, catalog := state(), reviewSnapshot()
+			for _, down := range []func() error{plainDown, downToProvider, downToExecution, rollbackRange} {
+				err := down()
+				require.ErrorContains(t, err, "resolve pending operations")
+				requireSQLState(err, "55000")
+				require.Equal(t, head, snapshot())
+				require.Equal(t, catalog, reviewSnapshot())
+				require.Equal(t, before, state())
+			}
+		}) {
+			return
+		}
 		require.EqualValues(t, 1, exec("UPDATE ONLY kaname.operations SET done=true WHERE id='"+id+"'"))
+		require.NoError(t, downToProvider())
+		require.Equal(t, initial, snapshot())
 		for _, want := range []int64{registrationSIEMVersion, operationExecutionVersion, bindingAccountCertificateVersion} {
 			require.NoError(t, plainDown())
 			require.Equal(t, want, snapshot().version)
 		}
-		require.NoError(t, cli("up"))
+		require.NoError(t, upToProvider())
 		require.Equal(t, initial, snapshot())
 	})
 	// Both owners selected the same plan. The first commits its entire
@@ -1650,7 +1705,7 @@ FROM goose_db_version v WHERE version_id<=20261228044111`).Scan(&digest))
     AND to_regclass('kaname.invite_mail_outbox') IS NOT NULL`).Scan(&consistent))
 		require.True(t, consistent, "the original outboxes and cleaned response must survive all steps")
 	})
-	require.NoError(t, cli("up"))
+	require.NoError(t, upToProvider())
 	require.Equal(t, invitation, personalCatalog())
 	require.Equal(t, sentReceipts, receipts())
 	restored := snapshot()
@@ -1669,5 +1724,77 @@ FROM goose_db_version v WHERE version_id<=20261228044111`).Scan(&digest))
     FROM kaname.operations o CROSS JOIN kaname.delivery_protocol p
     WHERE o.id='rollback-review' AND p.singleton`).Scan(&awaitingReview))
 		require.True(t, awaitingReview)
+	})
+	t.Run("binding-empty-account-round-trips", func(t *testing.T) {
+		catalog := func() string {
+			t.Helper()
+			var digest string
+			withOwner(func(conn *pgx.Conn) {
+				require.NoError(t, conn.QueryRow(ctx, `SELECT CASE count(*)
+    WHEN 0 THEN ''
+    WHEN 2 THEN md5(jsonb_agg(jsonb_build_array(pg_get_functiondef(p.oid),p.proowner,p.proacl) ORDER BY p.proname)::text)
+    END
+    FROM pg_catalog.pg_proc p WHERE p.oid IN (
+      to_regprocedure('kaname.authority_binding_verify_empty_account_v1(text,text[],jsonb,bigint,uuid,boolean,integer,integer)'),
+      to_regprocedure('kaname.authority_binding_finalize_empty_account_v1(text,text[],jsonb,bigint,uuid,integer,integer)'))`).Scan(&digest))
+			})
+			return digest
+		}
+		ledger := func(through int64) string {
+			t.Helper()
+			var digest string
+			withOwner(func(conn *pgx.Conn) {
+				require.NoError(t, conn.QueryRow(ctx, `SELECT md5(jsonb_agg(jsonb_build_array(v.xmin::text,to_jsonb(v)) ORDER BY v.id)::text)
+FROM ONLY goose_db_version v WHERE version_id<=$1`, through).Scan(&digest))
+			})
+			return digest
+		}
+		require.Empty(t, catalog())
+		require.NoError(t, cli("up"))
+		head := restored
+		head.version = bindingEmptyAccountVersion
+		require.Equal(t, head, snapshot())
+		installed := catalog()
+		require.NotEmpty(t, installed)
+		for _, form := range []struct {
+			name    string
+			version int64
+			down    func() error
+		}{
+			{"plain-211-to-210", providerReplacementVersion, plainDown},
+			{"target-211-to-210", providerReplacementVersion, downToProvider},
+			{"grouped-211-to-208", operationExecutionVersion, downToExecution},
+			{"grouped-211-to-188", 20261228044111, rollbackRange},
+		} {
+			if !t.Run(form.name, func(t *testing.T) {
+				if form.version < deliveryProtocolVersion {
+					ageRetirement()
+				}
+				before := ledger(form.version)
+				if form.version < deliveryProtocolVersion {
+					awaitClientExit(t)
+				}
+				require.NoError(t, form.down())
+				var current int64
+				var suffixCleared bool
+				withOwner(func(conn *pgx.Conn) {
+					require.NoError(t, conn.QueryRow(ctx, `SELECT max(version_id) FILTER (WHERE is_applied),
+    NOT EXISTS (SELECT FROM ONLY goose_db_version WHERE version_id>$1)
+    FROM ONLY goose_db_version`, form.version).Scan(&current, &suffixCleared))
+				})
+				require.Equal(t, form.version, current)
+				require.True(t, suffixCleared, "Down left extra entries in the Goose ledger")
+				require.Empty(t, catalog())
+				require.Equal(t, before, ledger(form.version))
+				require.Equal(t, sentReceipts, receipts())
+				require.NoError(t, cli("up"))
+				require.EqualValues(t, bindingEmptyAccountVersion, snapshot().version)
+				require.Equal(t, installed, catalog(), "Up restored different SQL, owner, or ACL")
+				require.Equal(t, before, ledger(form.version))
+				require.Equal(t, sentReceipts, receipts())
+			}) {
+				return
+			}
+		}
 	})
 }

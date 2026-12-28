@@ -40,6 +40,7 @@ const (
 	operationExecutionVersion        = 20261228044326
 	registrationSIEMVersion          = 20261228044329
 	providerReplacementVersion       = 20261228044332
+	bindingEmptyAccountVersion       = 20261228044335
 )
 
 // The delivery fence rejects every other backend. Read the baseline and
@@ -147,6 +148,7 @@ type deliveryRollbackStep struct {
 }
 
 var deliveryRollbackSteps = []deliveryRollbackStep{
+	{bindingEmptyAccountVersion, "20261228044335_binding_empty_account.sql", []string{"operations", "delivery_protocol"}},
 	{providerReplacementVersion, "20261228044332_provider_replacement_order.sql", []string{"operations", "delivery_protocol"}},
 	{registrationSIEMVersion, "20261228044329_registration_siem.sql", []string{"operations", "delivery_protocol", "audit_outbox", "audit_outbox_sink_deliveries", "workload_siem_budget"}},
 	{operationExecutionVersion, "20261228044326_operation_execution.sql", []string{"operations", "delivery_protocol"}},
@@ -271,6 +273,15 @@ DROP FUNCTION IF EXISTS kaname.bearer_letter_deadline_v1(text,jsonb,text,timesta
 `)
 		}
 		switch step.version {
+		case bindingEmptyAccountVersion:
+			// The single migration can wait for admitted writers. In a CLI
+			// rollback we already take AUTH before Goose and debt locks; keep
+			// the CLI's shorter DDL timeout for the entire requested range.
+			remainder, ok := bytes.CutPrefix(bytes.TrimLeft(down, " \r\t\n"), []byte("SET LOCAL lock_timeout = '10s';\n"))
+			if !ok || !bytes.HasPrefix(remainder, []byte("SELECT kaname.authority_protocol_require_owner();\nSELECT pg_catalog.pg_advisory_xact_lock(1262569283,0);\n")) {
+				return nil, fmt.Errorf("%s: expected binding account authority guard", step.file)
+			}
+			down = remainder
 		case bindingVerificationVersion, bindingPublicationFullVersion, bindingAccountCreateVersion,
 			bindingInviteConfirmationVersion, bindingAccountCertificateVersion, registrationSIEMVersion:
 			// The original drain requires a fresh transaction. Move it to
@@ -470,7 +481,8 @@ func (f deliveryRollbackFS) writeDeliveryRollbackPreflight(
 	// Follow that order for the whole group, including the locks taken by preflight.
 	if drainAuthority {
 		writeRollbackAuthority(w)
-	} else if (latest >= providerReplacementVersion && oldest < providerReplacementVersion) ||
+	} else if (latest >= bindingEmptyAccountVersion && oldest < bindingEmptyAccountVersion) ||
+		(latest >= providerReplacementVersion && oldest < providerReplacementVersion) ||
 		(latest >= roleOutputReservationVersion && oldest < roleOutputReservationVersion) ||
 		(latest >= bearerLetterRetentionVersion && oldest < bearerLetterRetentionVersion) ||
 		(latest >= registrationCarrierVersion && oldest < registrationCarrierVersion) ||
