@@ -92,6 +92,21 @@ func testProjectBirthDependencyMutations(t *testing.T) {
 				case "group_metadata":
 					updateProjectBirthGroup(t, w, owner, groupID)
 				case "group_membership":
+					// The same creation has committed on both sides of this
+					// comparison. Only the reader's group membership changes.
+					if !t.Run("before_membership", func(t *testing.T) {
+						membershipCounts(t, r, string(groupID), "user:"+groupMember, 0)
+						require.True(t, ledgerHasTuple(t, r.ctx, r.runtime, target.binding, groupUserset, "v_get", own))
+						require.False(t, ledgerHasTuple(t, r.ctx, r.runtime, target.binding, groupUserset, "v_get", foreign))
+						for _, object := range []string{own, foreign} {
+							allowed, err := (delegationNativeDoor{r: r}).Check(r.ctx, "user:"+groupMember, "v_get", object)
+							require.NoError(t, err)
+							require.False(t, allowed)
+						}
+						verificationAssertUnapplied(t, r, claim)
+					}) {
+						return
+					}
 					addProjectBirthGroupMember(t, w, owner, groupID, groupMember)
 				case "creator_email_change":
 					changeProjectBirthCreatorEmail(t, r, seat, domain.UserID(creator))
@@ -103,6 +118,11 @@ func testProjectBirthDependencyMutations(t *testing.T) {
 				require.Equal(t, before, after)
 			} else if mutation == "group_membership" {
 				require.Equal(t, before, after)
+				for _, object := range []string{own, foreign} {
+					allowed, err := (delegationNativeDoor{r: r}).Check(r.ctx, "user:"+groupMember, "v_get", object)
+					require.NoError(t, err)
+					require.Equal(t, object == own, allowed)
+				}
 				checkVerificationAccess(t, r, groupMember, "v_get", own, foreign)
 				require.True(t, ledgerHasTuple(t, r.ctx, r.runtime, target.binding, groupUserset, "v_get", own))
 				require.False(t, ledgerHasTuple(t, r.ctx, r.runtime, target.binding, groupUserset, "v_get", foreign))

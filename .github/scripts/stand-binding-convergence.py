@@ -28,6 +28,7 @@ SWEEP_BINDING_FAILED = "reconcile sweep: reconcile binding failed"
 USER_REGISTERED = "iam.user.registered"
 USER_EMAIL_VERIFIED = "iam.user.email_verified"
 EARLY_STAGES = ((1, 1), (1, 3), (3, 5), (5, 1))
+CPU_ARMS = ("before", "expanded", "restored")
 POD_NAME = re.compile(r"kaname-api-[a-z0-9]+-[a-z0-9]+")
 POD_UID = re.compile(r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}")
 
@@ -263,58 +264,114 @@ def find_census(log, baseline):
     return None
 
 
-def early_history(work, api_pod, process, before):
-    historical_pods = {}
-    initial = None
-    try:
-        for old, count in EARLY_STAGES:
-            pods = json.loads((work / f"binding-early-ready-{old}-{count}.json").read_text(encoding="utf-8"))
-            if (type(pods) is not dict or len(pods) != count or len(set(pods.values())) != count
-                    or not all(POD_NAME.fullmatch(name) and isinstance(uid, str) and POD_UID.fullmatch(uid)
-                               for name, uid in pods.items())):
-                raise VerificationError("неполный состав реплик раннего замера")
-            if (old, count) == EARLY_STAGES[-1]:
-                if pods != {api_pod: process[0]}:
-                    raise VerificationError("Newman не совпал с репликой после раннего замера")
-                if historical_pods.get(api_pod, process[0]) != process[0]:
-                    raise VerificationError("идентификатор ранней реплики изменился")
-            else:
-                for name, uid in pods.items():
-                    if historical_pods.setdefault(name, uid) != uid:
-                        raise VerificationError("идентификатор ранней реплики изменился")
-                if initial is None:
-                    initial = next(iter(pods))
-        archive = work / "binding-early-history"
-        completed = (archive / "complete").read_text(encoding="utf-8").splitlines()
-        if len(completed) != len(historical_pods) or set(completed) != set(historical_pods):
-            raise VerificationError("журналы раннего замера покрывают не все реплики")
-        logs = {pod: (archive / (pod + ".log")).read_text(encoding="utf-8") for pod in historical_pods}
-    except (OSError, ValueError, TypeError):
-        raise VerificationError("не удалось прочитать частный журнал раннего замера") from None
+def early_series(work):
+    cpu = work / "binding-cpu"
+    plan = cpu / "plan.json"
+    arms = [cpu / name / "private" for name in CPU_ARMS]
+    present = {path.parent for path in cpu.glob("*/private/binding-*")}
+    if plan.is_file():
+        if present != set(arms):
+            raise VerificationError("план CPU требует три полные серии ранних замеров")
+        return [work, *arms]
+    if plan.exists() or plan.is_symlink() or present:
+        raise VerificationError("для серий ранних замеров CPU отсутствует файл плана")
+    return [work]
+
+
+def unique_pod_names(pairs):
+    pods = dict(pairs)
+    if len(pods) != len(pairs):
+        raise VerificationError("в составе реплик раннего замера повторяется имя")
+    return pods
+
+
+def early_ready(work):
+    stages = []
+    for old, count in EARLY_STAGES:
+        raw = (work / f"binding-early-ready-{old}-{count}.json").read_text(encoding="utf-8")
+        pods = json.loads(raw, object_pairs_hook=unique_pod_names)
+        if (type(pods) is not dict or len(pods) != count
+                or not all(POD_NAME.fullmatch(pod) and isinstance(uid, str) and POD_UID.fullmatch(uid)
+                           for pod, uid in pods.items())
+                or len(set(pods.values())) != count):
+            raise VerificationError("неполный состав реплик раннего замера")
+        stages.append(pods)
+    return stages
+
+
+def archived_history(work, pods):
+    archive = work / "binding-early-history"
+    completed = (archive / "complete").read_text(encoding="utf-8").splitlines()
+    if len(completed) != len(pods) or set(completed) != set(pods):
+        raise VerificationError("журналы раннего замера покрывают не все реплики")
+    logs = {pod: (archive / f"{pod}.log").read_text(encoding="utf-8") for pod in pods}
+    if {path.stem for path in archive.glob("*.log")} != set(pods):
+        raise VerificationError("состав файлов журнала не совпал с составом реплик раннего замера")
     if any(not log.strip() for log in logs.values()):
         raise VerificationError("журнал ранней реплики пуст")
     if not all(has_boot_posture(log) for log in logs.values()):
         raise VerificationError("журнал ранней реплики не содержит запись запуска")
-    check_history(logs[initial], before)
-    return list(logs.values())
+    return logs
+
+
+def check_history_prefix(previous, current):
+    # Match complete rows even when the saved last row has no trailing newline.
+    if not current.startswith(previous) or (
+            len(current) > len(previous) and not previous.endswith("\n") and current[len(previous)] != "\n"):
+        raise VerificationError("в повторном чтении журнала ранней реплики потеряны подтверждённые строки")
+
+
+def early_history(work, api_pod, process, before):
+    logs = {}
+    uids_by_pod, pods_by_uid = {}, {}
+    previous = None
+    try:
+        series = early_series(work)
+        cpu_control = len(series) > 1
+        for directory in series:
+            one, three, five, last = early_ready(directory)
+            if previous is not None and one != previous:
+                raise VerificationError("не совпали имя и UID реплики на границе ранних замеров")
+            if cpu_control and not (one.items() <= three.items() <= five.items() and last.items() <= five.items()):
+                raise VerificationError("при масштабировании в раннем замере изменился состав оставшихся реплик")
+            for stage in (one, three, five, last):
+                for pod, uid in stage.items():
+                    if uids_by_pod.setdefault(pod, uid) != uid or pods_by_uid.setdefault(uid, pod) != pod:
+                        raise VerificationError("идентификатор ранней реплики изменился")
+            archived = archived_history(directory, one | three | five)
+            if directory == work:
+                check_history(archived[next(iter(one))], before)
+            for pod, log in archived.items():
+                if pod in logs:
+                    check_history_prefix(logs[pod], log)
+                logs[pod] = log
+            previous = last
+    except (OSError, ValueError):
+        raise VerificationError("не удалось прочитать частный журнал раннего замера") from None
+    if previous != {api_pod: process[0]}:
+        raise VerificationError("Newman не совпал с репликой после раннего замера")
+    return logs
 
 
 def verify_history(context, api_pod, process, before, history_work=None):
-    archives = early_history(history_work, api_pod, process, before) if history_work is not None else []
+    archives = early_history(history_work, api_pod, process, before) if history_work is not None else {}
     history = kubectl(context, "чтение полного журнала API", "logs", api_pod, "-c", "kaname")
     if not history.strip():
         raise VerificationError("журнал действующей реплики пуст")
     if archives and not has_boot_posture(history):
         raise VerificationError("журнал действующей реплики не содержит запись запуска")
-    history = "\n".join([*archives, history])
+    archived_count = len(archives)
+    if api_pod in archives:
+        check_history_prefix(archives.pop(api_pod), history)
+    history = "\n".join([*archives.values(), history])
     registrations, confirmations = registration_overlap_counts(history)
     print(f"Число завершённых во время успешных периодических проходов регистраций — {registrations}, "
           f"подтверждений адреса — {confirmations}.", flush=True)
     check_history(history, before)
     if api_process(context, api_pod, unrestarted=history_work is not None) != process:
         raise VerificationError("процесс Kaname сменился за время сверки")
-    if archives:
-        print(f"Проверены сохранённые журналы ранних реплик — {len(archives)}.")
+    if archived_count:
+        print(f"Проверены сохранённые журналы ранних реплик — {archived_count}.")
     print("Журнал содержит стартовый проход и подтверждает отсутствие отказов p8_backfill, "
           "ошибок SQLSTATE 54000 и отказов обхода rsab_reconciler.")
 

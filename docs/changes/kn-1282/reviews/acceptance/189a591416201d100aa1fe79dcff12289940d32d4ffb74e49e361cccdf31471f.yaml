@@ -1,0 +1,206 @@
+schema_version: 1
+kind: acceptance_review
+subject:
+  repository: PRO-Robotech/kaname
+  path: docs/engineering/acceptance/active-active-binding-account-create.md
+  sha256: 189a591416201d100aa1fe79dcff12289940d32d4ffb74e49e361cccdf31471f
+  revision: 5
+  static_status: DRAFT
+  static_status_note: >-
+    Шапка DRAFT сохранена. Вердикт относится к точным байтам R5
+    и получен ретроспективно после реализации.
+  base_commit: 72afb8b08d71b68a60b0e29e5e103ec37b8a145e
+  content_commit: e968d513267d5cd7d5b59d79e1f851a7e9e20ec1
+  branch: '1282'
+  task: 'kaname#1287'
+  related_tasks: ['kaname#1262', 'kaname#1282']
+  round: 5
+  round_scope: >-
+    Независимое статическое ревью C01–C08 в отделённом кандидате после
+    реализации. Сопоставлены контракт, предыдущие замечания, фикстуры,
+    проверки результата и подключение проб в CI.
+  predecessor_record: >-
+    docs/changes/kn-1282/reviews/acceptance/e418f68d4145c90bb8b23fb8150bd8f46f46e1b73afb97d971b1e9268247ce3d.yaml
+  predecessor_commit: 3e412286490a1b4f2ced8742230d044339119305
+  fingerprint_predicate: >-
+    sha256sum документа в рабочем дереве и git show HEAD:path | sha256sum
+    дали subject.sha256. HEAD отделён и совпал с локальной вершиной 1282.
+
+verdict: RETURNED
+verdict_note: >-
+  Три замечания R4 исправлены на уровне исходников. В C04 требуется
+  изолировать изменение членства от создания аккаунта. Для положительного
+  и отрицательных контролей формата отметок C07/C08 требуется связать
+  условие с существующей исполняемой пробой.
+publication_mode: >-
+  Локальная запись ретроспективного статического ревью. Внешнее событие
+  имеет статус not_performed.
+reviewer_role: acceptance-reviewer
+reviewer: независимый субагент Codex
+reviewed_at: '2026-12-28T02:51:29+03:00'
+
+blocking:
+  - id: R5-B1
+    kind: TWIN
+    claim: >-
+      Контроль C04 group_membership меняет два факта между проверками
+      доступа одного пользователя к своему проекту.
+    predicate: >-
+      R5 строки 179–186, 203–208 и 498–499 связывают контроль с живой
+      привязкой и изменением только проверяемого условия. Правило
+      acceptance-reviewer §3.2 требует пару с одним отличием. На
+      subject.content_commit в
+      internal/repo/kaname/pg/binding_project_birth_dependencies_integration_test.go
+      строки 61–69 проверяют отказ без членства, строка 85 завершает
+      Account.Create, строка 95 добавляет членство, строки 104–108
+      проверяют допуск к тому же своему проекту. Между созданием
+      и добавлением членства отказ для groupMember отсутствует.
+      Проверка в строке 113 обращается к checkProjectBirthDecision,
+      где binding_project_birth_controls_integration_test.go строки 79–87
+      проверяют target.user.
+    consequence: >-
+      Пара подтверждает изменение доступа между исходным состоянием
+      и состоянием после обеих операций. Момент изменения решения
+      относительно добавления членства остаётся без наблюдения.
+    fix: >-
+      В существующей пробе проверить тот же отказ для groupMember
+      после успешного Account.Create и до добавления членства, сохранив
+      барьер и проверку результата сразу после добавления.
+
+  - id: R5-B2
+    kind: PRODUCER
+    claim: >-
+      Проверки отказа и успеха формата отметок C07/C08 не привязаны
+      к своей исполняемой пробе в карте производителей и условиях приёмки.
+    predicate: >-
+      R5 строки 414–420 требуют отклонять старые версии в отметках
+      и принимать положительные контроли. Строка 477 называет рабочий
+      check-phases.py. Строки 479 и 520–523 связывают предусмотренные
+      контроли с pg-mixed-test.sh, где строки 257–274 проверяют форму
+      SQL-ответа о квитанциях, а строки 291–322 проверяют окно 75 секунд.
+      Парные контроли отметок находятся в operator/test/kind/pg-invitation-test.sh
+      строки 1052–1076 и 1097–1116. Их выполняет существующий шаг
+      .github/workflows/kaname-operator-images.yml строки 49–53.
+      В R5 этот тест отсутствует. Применены acceptance-reviewer §3.2
+      «У каждого “Тогда” назван производитель», §3.4 «Traceability»
+      и §3.7 «Definition of Done».
+    consequence: >-
+      Для пар формата из текста R5 нельзя однозначно выбрать пробу
+      и сопоставить её результат с этим подусловием по журналу operator-images.
+    fix: >-
+      Указать pg-invitation-test.sh как пробу контроля отметок C07/C08
+      и сослаться в условиях приёмки на её результат в существующем
+      operator-images. Для окна 75 секунд достаточно текущей ссылки
+      на pg-mixed-test.sh.
+
+checks:
+  - id: scope_and_history
+    result: checked
+    evidence: >-
+      Сверены agent.md, active-active.md AA-04–AA-07 и AA-11–AA-12,
+      active-active-goal.md, active-active-inventory.md и PostgreSQL П3
+      и П6. Отпечатки R1–R4 совпали с локальными документами на 99ec5bd,
+      6246aae, 3feff6cd и 3e41228. Редакция ограничивается созданием
+      отдельного аккаунта, наблюдением публикаций, восстановлением и
+      совместимостью читателей в этих сценариях.
+  - id: c01_c02_c03
+    result: checked
+    evidence: >-
+      TestBindingPublicationFullMigrationRoundTrip и
+      TestBindingProjectPublicationWitnessByWriterContract связывают
+      конфликт, контракт писателя, прирост ревизий, журнал и квитанцию.
+      TestBindingProjectAccountCreateKeepsIndependentSweep строит все
+      четыре комбинации Gen1/FULL и deferred_owner/inline_owner,
+      проверяет Operation, Account.Get, права и продолжение.
+      TestBindingAccountCreateRequiresCompletedBody проверяет до и после
+      последнего аудита на двух соединениях и сверяет факт COMMIT.
+  - id: c04_r4_b1
+    result: addressed_in_sources
+    evidence: >-
+      binding_project_birth_controls_integration_test.go строки 295–357
+      берут идентификаторы из фактического входа снимка, анкоры и все
+      строки субъектов. Состав совпадает с delta_keys глобального проекта
+      в 20261226120000_binding_account_registration_delta.sql строки 41–71.
+      Перепись сравнивается до выбора создателя. Строки 354–362 требуют
+      ровно домашний аккаунт или пустое пересечение, строки 408–417
+      требуют один 40001 binding stage changed от v4 до применения.
+      Отдельное замечание R5-B1 относится к group_membership.
+  - id: c05_budget
+    result: checked
+    evidence: >-
+      binding_verification_budget_integration_test.go строки 41–71 и
+      binding_project_birth_controls_integration_test.go строки 475–567
+      связывают независимые формулы 14+P/24 и 16+P/25 с четырьмя
+      наблюдениями после отката, двумя SQLSTATE 54000 и проверкой
+      следующего поколения в обоих интервалах.
+  - id: c06_r4_b2
+    result: addressed_in_sources
+    evidence: >-
+      Все 12 имен совпадают в R5 строки 286–301,
+      binding_account_create_migration_integration_test.go строки
+      264–339 и e2e-newman.yml строки 2729–2734. Тот же Go-тест в
+      строках 384–434 выполняет все same_claim_v3 с той же арендой,
+      привязкой и поколением, сверяет v_get и подтверждение v3.
+      binding_publication_full_migration_integration_test.go строки
+      76–104 и 256–396 содержат исторические переходы Gen1/FULL, обе
+      проверки тела с 55000 и сохранение журнала. Трассировка
+      binding_account_create_migration_integration_test.go строки
+      438–513 отличает попытку v3 от повторного применения через v2.
+  - id: c07_cli_and_restore
+    result: checked
+    evidence: >-
+      binding-suffix в cmd/migrator/delivery_rollback_integration_test.go
+      проверяет прямой CLI и атомарность диапазона. Трасса DDL в
+      binding_account_create_migration_integration_test.go строки 150–235
+      даёт размеры и обе границы. pg-invitation.sh строки 625–679
+      задаёт один срок повтора и сверку после 55P03. pg-restore.sh,
+      pg-recovery-account-create.py и pg-project-reader.sh связывают
+      новый кластер, импорт, локальное создание, Account.Get и успешный v4.
+  - id: c08_r4_b3
+    result: addressed_in_sources
+    evidence: >-
+      binding_project_kind_ack_integration_test.go строки 151–235
+      изолируют wrong_generation и other_worker. В каждой транзакции
+      сначала обновляются без изменения значений ровно три строки,
+      обычный запрос подтверждает P8, затем одно поле изменяется
+      при сохранённом равенстве xmin. Проверяются invalid и P8 после
+      отката. different_transaction остаётся самостоятельным
+      контролем. Пять контролей обязательны в e2e-newman.yml строки
+      2741–2742.
+  - id: c08_mixed_and_p8
+    result: checked
+    evidence: >-
+      У f40f0254c0371a6e24393161926ea29b2c8501ac и текущего SHA совпадает
+      дерево internal/migrations 9e369f9f1917536a5eeb3e5cb966a4040b0621a9.
+      В корне 199 поставляемых SQL до 20261227065930, продуктовые
+      исходники различаются. pg-mixed.sh связывает образы, два создания
+      и версии pod. pg-project-request.sql и pg-project-ack.sql
+      различают P8 и отдельный проход по билету. pg-project-reader.sh
+      и pg-mixed-test.sh дают обе границы времени. binding-window.py
+      и active-active-report.py проверяют полный исходный набор P8.
+      Отдельное замечание R5-B2 относится к трассировке пар формата.
+  - id: constructibility
+    result: not_executed
+    evidence: >-
+      Исходники именованных фикстур прослежены. Посев, прогоны
+      PostgreSQL, сборка образов, Kind и фактический CI не выполнялись
+      в рамках статического задания. Приёмка R5 остаётся открытой.
+  - id: acceptance_requirements
+    result: returned
+    evidence: >-
+      Для статического возврата достаточно R5-B1 и R5-B2.
+      Фактические исходы C01–C08 и внешнее событие отсутствуют
+      в результатах этого ревью.
+
+route_signs:
+  proto: false
+  schema: true
+  public_rpc: true
+  ui: false
+  new_domain: false
+  security_surface: true
+
+event_body: acceptance-reviewer · RETURNED · 189a591416201d100aa1fe79dcff12289940d32d4ffb74e49e361cccdf31471f
+event:
+  status: not_performed
+  published: false

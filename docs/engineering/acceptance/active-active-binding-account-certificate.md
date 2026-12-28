@@ -5,7 +5,7 @@ SPDX-License-Identifier: AGPL-3.0-or-later
 
 # Повторное использование проверки каталога в одном снимке
 
-**DRAFT · редакция 4 от 28 декабря 2026 года.** Область
+**DRAFT · редакция 5 от 28 декабря 2026 года.** Область
 [#1285](https://github.com/PRO-Robotech/kaname/issues/1285),
 [#1262](https://github.com/PRO-Robotech/kaname/issues/1262) и
 [#1282](https://github.com/PRO-Robotech/kaname/issues/1282).
@@ -24,6 +24,9 @@ SPDX-License-Identifier: AGPL-3.0-or-later
 - 27 декабря 2026, 22:37:36 UTC · R3 · `CHANGES_REQUESTED` ·
   SHA-256 `cda5ed3ce52ae5b6113bd1985bb35241a292bbf8d0ff526bd9c3f14cfaab33eb` ·
   [независимое ревью R3][r3].
+- 27 декабря 2026, 23:29:08 UTC · R4 · `CHANGES_REQUESTED` ·
+  SHA-256 `102c8f5405eb1190bf35de2bfa7d68a35d56fb69748bfb9b9b6ef277fc306c3d` ·
+  [независимое ревью R4][r4].
 
 ## Область общего результата
 
@@ -406,7 +409,31 @@ REPEATABLE READ на этом снимке она строит проекции 
 удержания блокировок. В заключительной A восстанавливают исходную
 доступность CPU. Положительная диагностика CPU сама по себе недостаточна.
 
-Задание `keys` сохраняет `binding-performance-acceptance.json` перед Newman.
+На CI [адаптер](../../../.github/scripts/stand-operator.sh) вызывает
+[измерение](../../../.github/scripts/binding-cpu-experiment.py) между первыми
+двумя завершёнными P8 и созданием следующих пользователей. Для исходной
+серии и обеих A три узла Kind делят один и тот же набор до четырёх CPU.
+Один CPU остаётся вне этого набора для процессов стенда. На машине
+с четырьмя CPU это 3 → 4 → 3. В B узлы получают до восьми доступных CPU.
+Менять квоты, число узлов или ресурсы PostgreSQL между сериями запрещено.
+
+При плато `--plan-observed-cpu` до начала контроля выбирает для каждой
+затронутой границы наибольшую измеренную положительную разность фазы
+свыше 1 000 нс. При равенстве сначала выбирается последняя попытка,
+затем сумма попыток, затем фаза пути. При отсутствии объясняющей фазы
+хотя бы для одной затронутой границы приёмка остаётся открытой.
+Для готового плана обязательны ровно три полные серии `before`,
+`expanded`, `restored`. [Наблюдатель](../../../.github/scripts/binding-pressure-observer.py)
+сверяет один состав узлов, границы по часам и источник PSI. После
+опыта всем узлам возвращается полный исходный набор CPU. История
+подтверждается от первой до последней серии по UID pod и непрерывности
+журнала. Проверяются [управление сериями](../../../tests/newman/scripts/binding_cpu_experiment_test.py),
+[сбор PSI](../../../tests/newman/scripts/binding_pressure_observer_test.py) и
+[история](../../../tests/newman/scripts/stand_binding_convergence_test.py).
+
+Задание `keys` передаёт план и все три серии через `--cpu-control`.
+Оно сохраняет `binding-performance-acceptance.json` перед Newman и при
+наличии плана включает `binding-cpu-control.json` в тот же артефакт.
 После окна регистраций оно требует код 0, тип `binding_performance_acceptance`,
 версию схемы 1, критерий `AC-15`, точный SHA, `status=passed`,
 `acceptance_complete=true` и положительное решение по обеим границам.
@@ -531,6 +558,7 @@ Kind-профиль остаются открытыми в этой записи
 [r1]: ../../specs/reviews/active-active-binding-account-certificate/8ab0d59f0f08a8e506d119693f1276c97087aba815f47601418e974ced8cabae.yaml
 [r2]: ../../changes/kn-1282/reviews/acceptance/de5d3c891368e4d100479c80fa91475d319f61b90b02fc419472f9f5213005cf.yaml
 [r3]: ../../changes/kn-1282/reviews/acceptance/cda5ed3ce52ae5b6113bd1985bb35241a292bbf8d0ff526bd9c3f14cfaab33eb.yaml
+[r4]: ../../changes/kn-1282/reviews/acceptance/102c8f5405eb1190bf35de2bfa7d68a35d56fb69748bfb9b9b6ef277fc306c3d.yaml
 [aa]: ../architecture/active-active.md
 [aa-goal]: ../architecture/active-active-goal.md
 [aa11]: ../architecture/active-active.md#aa-11-измеримый-прогресс

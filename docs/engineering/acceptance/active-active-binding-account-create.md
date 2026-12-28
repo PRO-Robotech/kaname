@@ -5,7 +5,7 @@ SPDX-License-Identifier: AGPL-3.0-or-later
 
 # Пересчёт проектной привязки при создании чужого аккаунта
 
-Редакция 5 от 28 декабря 2026 года · DRAFT. Ревью и приёмочные прогоны этой редакции ожидаются.
+Редакция 6 от 28 декабря 2026 года · DRAFT. Ревью и приёмочные прогоны этой редакции ожидаются.
 
 Вердикт RETURNED от 27 декабря 2026 года относится к редакции 1.
 [Запись R1](../../specs/reviews/active-active-binding-account-create/c7d6267df52d9b248376de470cbb025b366ba48615c4dec35375e7b1b7837a0e.yaml)
@@ -18,6 +18,9 @@ SPDX-License-Identifier: AGPL-3.0-or-later
 
 Вердикт RETURNED от 28 декабря 2026 года относится к редакции 4.
 [Запись R4](../../changes/kn-1282/reviews/acceptance/e418f68d4145c90bb8b23fb8150bd8f46f46e1b73afb97d971b1e9268247ce3d.yaml)
+
+Вердикт RETURNED от 28 декабря 2026 года относится к редакции 5.
+[Запись R5](../../changes/kn-1282/reviews/acceptance/189a591416201d100aa1fe79dcff12289940d32d4ffb74e49e361cccdf31471f.yaml)
 
 Создание аккаунта и журнал публикаций FULL входят в область kaname#1287,
 kaname#1262 и kaname#1282. Действуют критерии AA-04–AA-07 и AA-11–AA-12,
@@ -476,7 +479,8 @@ C04, C05 и C08 сверены по рабочему дереву на базе
 | C07 | CLI выдаёт исходы миграций, трассировка Goose выдаёт длительности и размеры. В Kind каталог и данные восстановленного кластера сверяются с источником. API создаёт и читает аккаунт, SQL подтверждает локальную строку и последнюю попытку v4. | [`TestDeliveryRollbackCLIProtectsTheWholeRequestedRange/binding-suffix`](../../../cmd/migrator/delivery_rollback_integration_test.go) в `chart-own / entry`, трассировка `TestBindingAccountCreateMigrationRoundTrip` в `chart-own / keys`, [`pg-restore.sh`](../../../operator/test/kind/pg-restore.sh) и [`pg-recovery-account-create.py`](../../../operator/test/kind/pg-recovery-account-create.py) в `operator-kind / external / test`, [`pg-invitation.sh`](../../../operator/test/kind/pg-invitation.sh) в `operator-kind / cnpg / invitation-upgrade`. |
 | C08 | API, два завершённых создания и привязка pod к образу. Подача возвращает ID, поколение и ID прохода. Сверка квитанций подтверждает диапазон, фактического исполнителя, читателя и источник. Журнал даёт время подачи и подтверждения каждой группы. | [`pg-mixed.sh`](../../../operator/test/kind/pg-mixed.sh), [`pg-project-request.sql`](../../../operator/test/kind/pg-project-request.sql), [`pg-project-ack.sql`](../../../operator/test/kind/pg-project-ack.sql), [`pg-project-reader.sh`](../../../operator/test/kind/pg-project-reader.sh) и [`check-phases.py`](../../../operator/test/kind/check-phases.py) в `operator-kind / cnpg / mixed-version`. |
 | C08 | Фикстура одной проектной привязки в PostgreSQL 16, общая очередь, отдельный проход и P8. Те же запросы подачи и сверки, оба успешных исхода и все пять отказов. | [`TestBindingProjectKindAckOrigins`](../../../internal/repo/kaname/pg/binding_project_kind_ack_integration_test.go), `chart-own / keys / binding-verification-pg`. |
-| C08 | Проверка срока и формата на заданных ответах и управляемых монотонных часах. | [`pg-mixed-test.sh`](../../../operator/test/kind/pg-mixed-test.sh) в `operator-images`. |
+| C07, C08 | Вызвать `check-phases.py` с полным комплектом отметок, затем проверить отсутствие, дубликат и ошибочную версию каждой целевой отметки. | [`pg-invitation-test.sh`](../../../operator/test/kind/pg-invitation-test.sh), `check_final_account_phase` для `external/test` и `cnpg/mixed-version` в [`operator-images`](../../../.github/workflows/kaname-operator-images.yml). |
+| C08 | Сверить форму SQL-подтверждения и срок на заданных ответах и управляемых монотонных часах. | [`pg-mixed-test.sh`](../../../operator/test/kind/pg-mixed-test.sh) в `operator-images`. |
 | C08 | Отдельный полный проход по исходному набору с независимой переписью. | [`binding-window.py`](../../../operator/test/kind/binding-window.py) и [`active-active-report.py`](../../../.github/scripts/active-active-report.py) в `chart-own / keys / active_active`. |
 
 ## Контрольные пары C04 и C06
@@ -496,7 +500,11 @@ C04, C05 и C08 сверены по рабочему дереву на базе
   `40001 binding stage changed` от v4 при нуле попыток применения. Единственное
   пересечение по исходному аккаунту подтверждается в опыте с владельцем
   целевой области, пустое множество в `unchanged`. Подслучай
-  `group_membership` сравнивает решение до и после изменения.
+  `group_membership/before_membership` проверяет того же пользователя
+  сразу после успешного создания аккаунта и до добавления в группу.
+  До изменения оба проекта недоступны. Сразу после вступления доступен
+  только исходный проект. В обеих проверках пересчёт ещё остановлен
+  на одном и том же снимке.
 - В `TestBindingAccountCreateMigrationRoundTrip/old-publisher/same_claim_v3`
   после восстановления тела подтверждается та же живая заявка через v3.
   В `complete_down_v2` одна заявка проходит обе границы Down
@@ -520,6 +528,10 @@ C04, C05 и C08 сверены по рабочему дереву на базе
    `TestBindingProjectKindAckOrigins` и каждого из пяти отрицательных
    подслучаев. В `operator-images` нужен результат проверок `pg-mixed-test.sh`
    со своевременным подтверждением и обоими поздними исходами.
+   В той же сборке `pg-invitation-test.sh` обязан подтвердить формат
+   обеих отметок C07 и C08 и отклонить варианты с прежними версиями.
+   В `keys` дополнительно требуется PASS для
+   `TestBindingProjectBirthRequiresFreshSnapshot/group_membership/before_membership`.
    В `entry` нужен полный результат `binding-suffix` из журнала
    `kaname-delivery-rollback.log`.
    Для C08 нужен также отчёт отдельного P8 из `active_active` по П3

@@ -318,7 +318,13 @@ FROM invited`, account, inviter, i*perAccount, (i+1)*perAccount-1)
 		require.NoError(t, err)
 		ack, err := os.ReadFile("../../../../operator/test/kind/pg-project-ack.sql")
 		require.NoError(t, err)
-		var tickets map[string]string
+		// Carry the submission-time pass through to the exact Kind reader.
+		// Neither of these requests is attached to a pass at submission.
+		type projectTickets map[string]json.RawMessage
+		withoutPass := func(generation int64) json.RawMessage {
+			return json.RawMessage(fmt.Sprintf(`{"generation":"%d","pass_id":null}`, generation))
+		}
+		var tickets projectTickets
 		require.NoError(t, req.admin.QueryRow(req.ctx, string(request),
 			[]string{"original-owner-0@example.invalid", "absent@example.invalid"}).Scan(&tickets))
 		require.Empty(t, tickets)
@@ -329,8 +335,8 @@ FROM invited`, account, inviter, i*perAccount, (i+1)*perAccount-1)
 		claim, err := claimDeltaTarget(t, req, queue, binding, time.Minute)
 		require.NoError(t, err)
 		require.Equal(t, binding, claim.ID)
-		require.Equal(t, fmt.Sprint(claim.Generation), tickets[string(binding)])
-		read := func(requested map[string]string) string {
+		require.JSONEq(t, string(withoutPass(claim.Generation)), string(tickets[string(binding)]))
+		read := func(requested projectTickets) string {
 			var report json.RawMessage
 			require.NoError(t, req.runtime.QueryRow(req.ctx, string(ack), requested).Scan(&report))
 			return string(report)
@@ -341,12 +347,13 @@ FROM invited`, account, inviter, i*perAccount, (i+1)*perAccount-1)
 		require.JSONEq(t, `"pending"`, read(tickets))
 		verificationFinishClaim(t, req, queue, claim)
 		require.JSONEq(t, `[{"worker":"api-fixture","verifier":"v4","sweep":true}]`, read(tickets))
-		require.JSONEq(t, `"pending"`, read(map[string]string{string(binding): fmt.Sprint(claim.Generation + 1)}))
+		require.JSONEq(t, `"pending"`, read(projectTickets{string(binding): withoutPass(claim.Generation + 1)}))
 
 		// A subsequent full pass absorbs an independent request. The
 		// completion is real, but it must not prove an ordinary sweep.
 		require.NoError(t, req.admin.QueryRow(req.ctx, string(request), []string{"original-owner-0@example.invalid"}).Scan(&tickets))
-		require.Equal(t, fmt.Sprint(claim.Generation+1), tickets[string(binding)])
+		require.Len(t, tickets, 1)
+		require.JSONEq(t, string(withoutPass(claim.Generation+1)), string(tickets[string(binding)]))
 		pass, err := queue.StartBindingPass(req.ctx, "startup", time.Hour)
 		require.NoError(t, err)
 		require.NotEmpty(t, pass.ID)

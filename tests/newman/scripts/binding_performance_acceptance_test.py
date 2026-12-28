@@ -3,8 +3,10 @@
 
 """Exercise the AC-15 verdict with private synthetic observations."""
 
+from contextlib import redirect_stderr
 from copy import deepcopy
 import hashlib
+from io import StringIO
 import json
 import os
 from pathlib import Path
@@ -55,6 +57,15 @@ def extend_first_enqueue(run, delay):
     trial["resources"] = COHORT.resources(5, trial["enqueued_us"], max(row["ack_us"] for row in trial["receipts"]),
                                           pressure=True)
     trial["resources"]["cpu"] = cpu
+
+
+def set_outside_phase(run, size, trial, phase, duration):
+    batch = run[f"binding-trials-{size}.json"]["trials"][trial - 1]
+    for receipt in batch["receipts"]:
+        attempt = receipt["attempts"][-1]
+        attempt["elapsed_ns"] += duration - attempt["staged"].get(phase, 0)
+        attempt["staged"][phase] = duration
+        COHORT.record_stages(attempt)
 
 
 def next_p8(run):
@@ -277,6 +288,116 @@ class BindingPerformanceAcceptanceTest(unittest.TestCase):
         self.assertEqual(plan["original_series_sha256"], series_digest(self.origin))
         self.assertEqual(plan["boundaries"][CLAIM], {"scope": "finishing_attempt", "metric": "writer_prepare_ns",
                                                     "direction": "decrease"})
+
+    def run_observed_plan(self, expected, *, github_sha=None, recorded_at_us=None):
+        if recorded_at_us is None:
+            recorded_at_us = self.origin["binding-trials-5.json"]["trials"][-1]["background_end"]["at_us"] + 1
+        args = [str(self.origin_path), str(self.plan_path), "--plan-observed-cpu"]
+        stderr = StringIO()
+        with (patch.dict(os.environ, {"GITHUB_SHA": github_sha or self.sha}),
+              patch.object(validator["time"], "time_ns", return_value=recorded_at_us * 1000),
+              redirect_stderr(stderr)):
+            self.assertEqual(validator["main"](args), expected)
+        self.assertEqual(stderr.getvalue(), "AC-15 evidence or destination was rejected\n" if expected == 1 else "")
+        if expected == 0:
+            return json.loads(self.plan_path.read_text(encoding="utf-8"))
+        self.assertFalse(self.plan_path.exists())
+
+    def test_observed_plan_maximizes_the_difference_for_each_median(self):
+        original = deepcopy(self.origin)
+        set_outside_phase(original, 5, 1, "rr_capture_ns", 500_000)
+        set_outside_phase(original, 5, 2, "rr_capture_ns", 20_000)
+        set_outside_phase(original, 5, 2, "rr_command_spool_ns", 50_000)
+        self.save_series(self.origin_path, original, private=True)
+        plan = self.run_observed_plan(0)
+        self.assertEqual(plan["boundaries"], {
+            CLAIM: {"scope": "finishing_attempt", "metric": "rr_capture_ns", "direction": "decrease"},
+            ENQUEUE: {"scope": "finishing_path_ns", "metric": "queue_to_first_claim", "direction": "decrease"},
+        })
+        # A measured zero at three replicas makes the optional phase comparable.
+        set_outside_phase(original, 3, 2, "rr_command_spool_ns", 0)
+        self.save_series(self.origin_path, original, private=True)
+        self.plan_path.unlink()
+        plan = self.run_observed_plan(0)
+        self.assertEqual(plan["boundaries"][CLAIM]["metric"], "rr_command_spool_ns")
+        self.assertEqual(plan["original_series_sha256"], series_digest(original))
+
+    def test_observed_plan_can_select_a_phase_across_attempts(self):
+        original = deepcopy(self.origin)
+        for size, delay in ((3, 100), (5, 20_000)):
+            receipts = original[f"binding-trials-{size}.json"]["trials"][1]["receipts"]
+            retry = deepcopy(receipts[0]["attempts"][0])
+            retry["elapsed_ns"] += delay
+            retry["staged"]["rr_capture_ns"] += delay
+            COHORT.record_stages(retry)
+            finishing = max(receipts, key=lambda row: (row["ack_us"], row["id"]))
+            finishing["attempts"].insert(0, retry)
+        self.save_series(self.origin_path, original, private=False)
+        plan = self.run_observed_plan(0)
+        self.assertEqual(plan["boundaries"][CLAIM], {
+            "scope": "finishing_claim_attempts", "metric": "rr_capture_ns", "direction": "decrease",
+        })
+
+    def test_observed_plan_breaks_ties_in_fixed_scope_and_phase_order(self):
+        original = deepcopy(self.origin)
+        set_outside_phase(original, 5, 2, "rr_capture_ns", 400 + 5500)
+        self.save_series(self.origin_path, original, private=False)
+        plan = self.run_observed_plan(0)
+        self.assertEqual(plan["boundaries"][CLAIM],
+                         {"scope": "finishing_attempt", "metric": "rr_capture_ns", "direction": "decrease"})
+
+    def test_observed_plan_is_created_before_control_and_accepted_with_the_observations(self):
+        self.save_series(self.origin_path, self.origin, private=False)
+        original_end = self.origin["binding-trials-5.json"]["trials"][-1]["background_end"]["at_us"]
+        plan = self.run_observed_plan(0)
+        self.assertEqual(plan["head_sha"], self.sha)
+        self.assertEqual(plan["recorded_at_unix_us"], original_end + 1)
+        self.assertEqual(plan["original_series_sha256"], series_digest(self.origin))
+        self.assertEqual(plan["factor"], "effective_cpus")
+        self.assertEqual(plan["resource_metric"], "node_cpu_wait_us_sum")
+        self.save_experiment()
+        write_json(self.plan_path, plan)
+        self.outcome(0, cpu=True)
+
+    def test_observed_plan_selects_only_plateaus_and_includes_equal_rates(self):
+        original = private_evidence(fixture.series(0, 4, 280000, queue_changes={5: 50000}))
+        self.save_series(self.origin_path, original, private=False)
+        plan = self.run_observed_plan(0)
+        self.assertEqual(set(plan["boundaries"]), {ENQUEUE})
+
+        original = private_evidence(fixture.series(0, 4, 300000, extra_hold=5500))
+        self.save_series(self.origin_path, original, private=False)
+        self.plan_path.unlink()
+        plan = self.run_observed_plan(0)
+        self.assertEqual(set(plan["boundaries"]), {CLAIM, ENQUEUE})
+
+    def test_observed_plan_leaves_no_partial_plan_at_the_noise_threshold(self):
+        for delay, expected in ((0, 3), (1000, 3), (1001, 0)):
+            with self.subTest(delay=delay):
+                original = private_evidence(fixture.series(0, 4, 590000, extra_hold=delay,
+                                                          queue_changes={5: 10000}))
+                self.save_series(self.origin_path, original, private=False)
+                plan = self.run_observed_plan(expected)
+                if expected == 0:
+                    self.assertEqual(set(plan["boundaries"]), {CLAIM, ENQUEUE})
+
+    def test_observed_plan_creates_no_file_when_both_boundaries_grow(self):
+        original = private_evidence(fixture.series(0, 4, 200000))
+        self.save_series(self.origin_path, original, private=False)
+        self.run_observed_plan(3)
+        self.outcome(0)
+
+    def test_observed_plan_rejects_unverified_checkout_invalid_measurements_and_an_early_clock(self):
+        self.run_observed_plan(1)
+        self.save_series(self.origin_path, self.origin, private=False)
+        self.run_observed_plan(1, github_sha="0" * 40)
+        self.update_json(self.origin_path / "binding-population.json", lambda data: data.update(revision="0" * 40))
+        self.run_observed_plan(1)
+        self.save_series(self.origin_path, self.origin, private=False)
+        original_end = self.origin["binding-trials-5.json"]["trials"][-1]["background_end"]["at_us"]
+        self.run_observed_plan(1, recorded_at_us=original_end)
+        self.update_json(self.origin_path / "binding-rate-5.json", lambda data: data.update(median_per_second=0))
+        self.run_observed_plan(1)
 
     def test_control_observation_requires_raw_records_and_the_same_timed_cgroup_sources(self):
         for name, file, edit in (

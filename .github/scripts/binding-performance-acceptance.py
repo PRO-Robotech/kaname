@@ -27,6 +27,14 @@ PHASE_DIRECTION = "decrease"
 FACTOR = "effective_cpus"
 RESOURCE_METRIC = "node_cpu_wait_us_sum"
 PHASE_NOISE_NS = 1000
+PATH_PHASES = {CLAIM: ("lock_wait",), ENQUEUE: ("lock_wait", "queue_to_first_claim")}
+ATTEMPT_SCOPES = ("finishing_attempt", "finishing_claim_attempts")
+ATTEMPT_PHASE_FIELDS = {
+    metric: field
+    for field, measured in (("outside_writer_lock_ns", cohort.OUTSIDE_WRITER_PHASES),
+                            ("before_apply_ns", cohort.BEFORE_APPLY_PHASES), ("apply_phases_ns", cohort.APPLY_PHASES))
+    for metric in measured
+}
 INVALID_EVIDENCE = (OSError, ValueError, KeyError, IndexError, TypeError, AttributeError, ArithmeticError)
 
 
@@ -94,22 +102,23 @@ def median_observation(series, boundary):
     }
 
 
+class PhaseNotReached(report.EvidenceRejected):
+    """A valid receipt was missing the selected stage."""
+
+
 def phase_time(row, boundary, scope, metric):
     if scope == "finishing_path_ns":
-        allowed = {"lock_wait"} if boundary == CLAIM else {"lock_wait", "queue_to_first_claim"}
-        require(metric in allowed, "phase does not belong to the selected boundary")
+        require(metric in PATH_PHASES[boundary], "phase does not belong to the selected boundary")
         return row[scope][metric]
-    require(scope in {"finishing_claim_attempts", "finishing_attempt"}, "phase scope was not measured")
+    require(scope in ATTEMPT_SCOPES, "phase scope was not measured")
     breakdown = row[scope]
     if metric == "lock_wait_ns":
         return breakdown[metric]
-    groups = (("outside_writer_lock_ns", cohort.OUTSIDE_WRITER_PHASES),
-              ("before_apply_ns", cohort.BEFORE_APPLY_PHASES), ("apply_phases_ns", cohort.APPLY_PHASES))
-    for field, measured in groups:
-        if metric in measured:
-            require(metric in breakdown[field], "selected phase was not reached")
-            return breakdown[field][metric]
-    raise ValueError("phase does not identify a measured delay")
+    require(metric in ATTEMPT_PHASE_FIELDS, "phase does not identify a measured delay")
+    phases = breakdown[ATTEMPT_PHASE_FIELDS[metric]]
+    if metric not in phases:
+        raise PhaseNotReached("selected phase was not reached")
+    return phases[metric]
 
 
 def phase_observation(series, boundary, selection):
@@ -134,6 +143,41 @@ def cpu_plan(sha, origin, phases, recorded_at_us):
             "boundaries": hypotheses}
     check_plan(plan, sha, origin)
     return plan
+
+
+def observed_phase_candidates(boundary):
+    # In a tie prefer the terminal attempt, then the sum of attempts, then
+    # the path. Within each scope use the fixed order of the measured phases.
+    for scope in ATTEMPT_SCOPES:
+        for metric in ("lock_wait_ns", *ATTEMPT_PHASE_FIELDS):
+            yield scope, metric
+    for metric in PATH_PHASES[boundary]:
+        yield "finishing_path_ns", metric
+
+
+def observed_cpu_plan(sha, origin, recorded_at_us):
+    phases = []
+    for boundary in control.BOUNDARIES:
+        if not plateau(origin, boundary):
+            continue
+        best_delta = PHASE_NOISE_NS
+        selected = None
+        for scope, metric in observed_phase_candidates(boundary):
+            try:
+                observation = phase_observation(origin, boundary, {"scope": scope, "metric": metric})
+            except PhaseNotReached:
+                continue
+            delta = observation["five_minus_three_ns"]
+            if delta > best_delta:
+                best_delta = delta
+                selected = (boundary, scope, metric)
+        if selected is None:
+            return None
+        phases.append(selected)
+    if not phases:
+        return None
+    fixed_capacity(origin)
+    return cpu_plan(sha, origin, phases, recorded_at_us)
 
 
 def check_plan(plan, sha, origin):
@@ -355,22 +399,31 @@ def main(args):
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--cpu-control", type=Path, nargs=4, metavar=("PLAN", "BEFORE", "EXPANDED", "RESTORED"))
     mode.add_argument("--plan-cpu", action="store_true")
+    mode.add_argument("--plan-observed-cpu", action="store_true",
+                      help="select measured phases for a CPU control using only the original series")
     parser.add_argument("--phase", nargs=3, metavar=("BOUNDARY", "SCOPE", "METRIC"), action="append")
     options = parser.parse_args(args)
     if options.plan_cpu != bool(options.phase):
         parser.error("--plan-cpu requires --phase for every affected boundary")
+    planning = options.plan_cpu or options.plan_observed_cpu
     try:
         try:
             checkout = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=Path(__file__).resolve().parents[2],
                                                text=True, stderr=subprocess.DEVNULL).strip()
             report.check_checkout(os.environ["GITHUB_SHA"], checkout)
         except (OSError, ValueError, KeyError, subprocess.SubprocessError):
-            if options.plan_cpu:
+            if planning:
                 raise
             checkout = None
-        if options.plan_cpu:
+        if planning:
             origin = read_series(options.original, checkout)
-            outcome = cpu_plan(checkout, origin, options.phase, time.time_ns() // 1000)
+            recorded_at_us = time.time_ns() // 1000
+            if options.plan_observed_cpu:
+                outcome = observed_cpu_plan(checkout, origin, recorded_at_us)
+                if outcome is None:
+                    return report.PERFORMANCE_FAILED
+            else:
+                outcome = cpu_plan(checkout, origin, options.phase, recorded_at_us)
             exit_code = 0
         elif checkout is None:
             outcome, exit_code = open_result(None) | {"reason": "unverified_checkout"}, 1

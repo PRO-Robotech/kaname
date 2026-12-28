@@ -292,26 +292,64 @@ class EarlyHistoryTests(unittest.TestCase):
     def setUp(self):
         self.work = Path(self.enterContext(TemporaryDirectory()))
         self.archive = self.work / "binding-early-history"
-        self.archive.mkdir()
         self.pods = [f"kaname-api-early-{index}" for index in range(7)]
         self.uids = {name: f"12345678-1234-1234-1234-{index:012d}" for index, name in enumerate(self.pods)}
-        self.current = self.pods[-1]
+        self.set_live_pod(self.pods[-1])
+        cohorts = self.pods[:1], self.pods[1:4], self.pods[1:6], [self.current]
+        logs = {pod: BOOT for pod in self.pods[:-1]}
+        logs[self.pods[0]] += "\n" + STARTUP
+        self.write_series(self.work, cohorts, logs)
+
+    def set_live_pod(self, name, history=BOOT):
+        self.current = name
+        self.live_history = history
         self.process = json.dumps({"metadata": {"uid": self.uids[self.current]}, "status": {
             "containerStatuses": [PROCESS["status"]["containerStatuses"][0] | {"restartCount": 0}],
         }})
-        cohorts = self.pods[:1], self.pods[1:4], self.pods[1:6], [self.current]
-        for (old, count), members in zip(gate.EARLY_STAGES, cohorts, strict=True):
-            (self.work / f"binding-early-ready-{old}-{count}.json").write_text(
-                json.dumps({pod: self.uids[pod] for pod in members}), encoding="utf-8")
-        for index, name in enumerate(self.pods[:-1]):
-            history = BOOT + "\n" + STARTUP if index == 0 else BOOT
-            (self.archive / f"{name}.log").write_text(history, encoding="utf-8")
-        (self.archive / "complete").write_text("\n".join(self.pods[:-1]), encoding="utf-8")
 
-    def run_history(self, live=None, *, first_process=None):
-        steps = [first_process or self.process, snapshot_value(active=77), BOOT + "\n" + (live or census()), self.process]
+    def write_series(self, work, cohorts, logs):
+        archive = work / "binding-early-history"
+        archive.mkdir(parents=True, exist_ok=True)
+        for (old, count), members in zip(gate.EARLY_STAGES, cohorts, strict=True):
+            (work / f"binding-early-ready-{old}-{count}.json").write_text(
+                json.dumps({pod: self.uids[pod] for pod in members}), encoding="utf-8")
+        for pod, history in logs.items():
+            (archive / f"{pod}.log").write_text(history, encoding="utf-8")
+        (archive / "complete").write_text("\n".join(logs), encoding="utf-8")
+
+    def cpu_series(self):
+        cpu = self.work / "binding-cpu"
+        cpu.mkdir()
+        (cpu / "plan.json").write_text("{}", encoding="utf-8")
+        roots = [self.work, *(cpu / name / "private" for name in ("before", "expanded", "restored"))]
+        # The second original pod survives into both reference and expanded
+        # runs, while a pod from the expanded series survives restoration.
+        self.shared_pod = self.pods[1]
+        self.registration = audit_event(gate.USER_REGISTERED, "cpu-fixture-registration",
+                                        "2026-12-24T03:00:01Z", "2026-12-24T03:00:02Z")
+        for path in self.archive.glob("*.log"):
+            path.unlink()
+        histories = {self.pods[0]: BOOT + "\n" + STARTUP, self.shared_pod: BOOT + "\n" + self.registration}
+        first = self.pods[0]
+        for index, root in enumerate(roots):
+            added = self.pods[1:5] if not index else [f"kaname-api-series-{index}{n}" for n in range(4)]
+            for pod in added:
+                if pod not in self.uids:
+                    self.uids[pod] = f"12345678-1234-1234-1234-{len(self.uids):012d}"
+            last = added[0] if index in (0, 2) else first
+            five = [first, *added]
+            for pod in five:
+                histories[pod] = histories.get(pod, BOOT) + f"\nmeasurement {index} for {pod}"
+            self.write_series(root, ([first], five[:3], five, [last]), {pod: histories[pod] for pod in five})
+            first = last
+        self.set_live_pod(last, histories[last])
+        return roots
+
+    def run_history(self, live=None, *, first_process=None, api_pod=None):
+        history = self.live_history + "\n" + (census() if live is None else live)
+        steps = [first_process or self.process, snapshot_value(active=77), history, self.process]
         with patch.object(gate, "kubectl", side_effect=steps) as runner, contextlib.redirect_stdout(StringIO()) as out:
-            gate.verify("kind-kaname-own-keys", self.current, "kaname-pg-1", True, self.work)
+            gate.verify("kind-kaname-own-keys", api_pod or self.current, "kaname-pg-1", True, self.work)
         return [call.args[2] for call in runner.call_args_list], out.getvalue()
 
     def test_uses_the_initial_startup_even_when_the_live_pod_did_not_run_one(self):
@@ -368,6 +406,123 @@ class EarlyHistoryTests(unittest.TestCase):
         first["metadata"]["uid"] = self.uids[self.pods[1]]
         with self.assertRaisesRegex(gate.VerificationError, "не совпал с репликой"):
             self.run_history(first_process=json.dumps(first))
+
+    def test_cpu_series_keep_full_history_once_per_pod(self):
+        self.cpu_series()
+        with patch.object(gate, "registration_overlap_counts", wraps=gate.registration_overlap_counts) as overlap:
+            calls, output = self.run_history()
+        self.assertEqual(calls, ["get", "exec", "logs", "get"])
+        self.assertIn("ранних реплик — 17", output)
+        self.assertIn("регистраций — 1, подтверждений адреса — 0", output)
+        self.assertNotIn(self.shared_pod, output)
+        rows = overlap.call_args.args[0].splitlines()
+        self.assertEqual(rows.count(self.registration), 1)
+        self.assertEqual(rows.count(f"measurement 2 for {self.current}"), 1)
+        self.assertEqual(rows.count(f"measurement 3 for {self.current}"), 1)
+        self.assertEqual(rows.count(STARTUP), 1)
+
+    def test_cpu_series_reject_unplanned_partial_files(self):
+        partial = self.work / "binding-cpu/before/private/binding-population.json"
+        partial.parent.mkdir(parents=True)
+        partial.touch()
+        with self.assertRaisesRegex(gate.VerificationError, "отсутствует файл плана"):
+            self.run_history()
+
+    def test_cpu_plan_requires_all_three_series_and_no_unplanned_series(self):
+        roots = self.cpu_series()
+        plan = self.work / "binding-cpu/plan.json"
+        plan.unlink()
+        with self.assertRaisesRegex(gate.VerificationError, "отсутствует файл плана"):
+            self.run_history()
+        plan.write_text("{}", encoding="utf-8")
+        for root in roots[1:]:
+            with self.subTest(arm=root.parent.name):
+                parked = root.with_name("parked")
+                root.rename(parked)
+                try:
+                    with self.assertRaisesRegex(gate.VerificationError, "три полные серии"):
+                        self.run_history()
+                finally:
+                    parked.rename(root)
+
+    def test_cpu_series_requires_complete_archives_with_boot_per_pod(self):
+        roots = self.cpu_series()
+        for root in roots[1:]:
+            with self.subTest(arm=root.parent.name):
+                archive = root / "binding-early-history"
+                complete = archive / "complete"
+                contents = complete.read_text(encoding="utf-8")
+                pod = contents.splitlines()[-1]
+                complete.write_text("\n".join(contents.splitlines()[:-1]), encoding="utf-8")
+                with self.assertRaisesRegex(gate.VerificationError, "не все реплики"):
+                    self.run_history()
+                complete.write_text(contents, encoding="utf-8")
+                log = archive / f"{pod}.log"
+                contents = log.read_text(encoding="utf-8")
+                log.unlink()
+                with self.assertRaisesRegex(gate.VerificationError, "не удалось прочитать"):
+                    self.run_history()
+                log.write_text(census(), encoding="utf-8")
+                with self.assertRaisesRegex(gate.VerificationError, "не содержит запись запуска"):
+                    self.run_history()
+                log.write_text(contents, encoding="utf-8")
+
+    def test_cpu_series_require_same_name_and_uid_at_each_boundary(self):
+        roots = self.cpu_series()
+        other_uid = self.uids[self.pods[-1]]
+        for root in roots[1:]:
+            ready = root / "binding-early-ready-1-1.json"
+            contents = ready.read_text(encoding="utf-8")
+            ((pod, uid),) = json.loads(contents).items()
+            for wrong in ({pod: other_uid}, {self.pods[-1]: uid}):
+                with self.subTest(arm=root.parent.name, ready=wrong):
+                    ready.write_text(json.dumps(wrong), encoding="utf-8")
+                    with self.assertRaisesRegex(gate.VerificationError, "на границе ранних замеров"):
+                        self.run_history()
+            ready.write_text(contents, encoding="utf-8")
+
+    def test_cpu_series_require_the_final_replica_to_be_one_of_the_five(self):
+        for root in self.cpu_series():
+            with self.subTest(series=root.name, arm=root.parent.name):
+                ready = root / "binding-early-ready-5-1.json"
+                contents = ready.read_text(encoding="utf-8")
+                unexpected = self.pods[-1]
+                ready.write_text(json.dumps({unexpected: self.uids[unexpected]}), encoding="utf-8")
+                with self.assertRaisesRegex(gate.VerificationError, "состав оставшихся реплик"):
+                    self.run_history()
+                ready.write_text(contents, encoding="utf-8")
+
+    def test_cpu_series_use_the_restored_replica_to_check_newman(self):
+        self.cpu_series()
+        for pod, uid in ((self.shared_pod, self.uids[self.current]), (self.current, self.uids[self.shared_pod])):
+            with self.subTest(pod=pod):
+                process = json.loads(self.process)
+                process["metadata"]["uid"] = uid
+                with self.assertRaisesRegex(gate.VerificationError, "Newman не совпал"):
+                    self.run_history(first_process=json.dumps(process), api_pod=pod)
+
+    def test_cpu_series_reject_lost_archived_and_live_rows(self):
+        _, before, _, _ = self.cpu_series()
+        log = before / "binding-early-history" / f"{self.shared_pod}.log"
+        contents = log.read_text(encoding="utf-8")
+        for invalid in (contents.replace(self.registration + "\n", ""), contents.replace("\nmeasurement 1", " measurement 1")):
+            with self.subTest(archive=invalid):
+                log.write_text(invalid, encoding="utf-8")
+                with self.assertRaisesRegex(gate.VerificationError, "потеряны подтверждённые строки"):
+                    self.run_history()
+        log.write_text(contents, encoding="utf-8")
+        self.live_history = self.live_history.rsplit("\n", 1)[0]
+        with self.assertRaisesRegex(gate.VerificationError, "потеряны подтверждённые строки"):
+            self.run_history()
+
+    def test_cpu_series_check_failures_on_removed_pods(self):
+        _, before, _, _ = self.cpu_series()
+        retired = before / "binding-early-history/kaname-api-series-10.log"
+        failure = json.dumps({"component": "p8_backfill", "msg": gate.PASS_FAILED, "err": SERIALIZATION_FAILURE})
+        with retired.open("a", encoding="utf-8") as stream:
+            stream.write("\n" + failure)
+        with self.assertRaisesRegex(gate.VerificationError, "p8_backfill.+40001"):
+            self.run_history()
 
 
 class ProcessLifecycleTests(unittest.TestCase):

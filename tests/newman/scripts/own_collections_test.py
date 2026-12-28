@@ -1054,6 +1054,7 @@ BINDING_VERIFICATION_CASES = {
     "TestBindingProjectBirthRequiresFreshSnapshot": (
         "missing_history journal_share ordinary_update creator_dependency home_account_dependency "
         "takeover_before_rebase expired_at_commit binding_metadata group_metadata group_membership creator_email_change "
+        "group_membership/before_membership "
         "missing_history/unchanged journal_share/unchanged ordinary_update/unchanged creator_dependency/unchanged "
         "home_account_dependency/unchanged binding_metadata/unchanged group_metadata/unchanged creator_email_change/unchanged "
         "takeover_before_rebase/live_lease expired_at_commit/live_lease"),

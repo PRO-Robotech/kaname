@@ -254,7 +254,13 @@ measure_binding_throughput() {
 		ports[$tag]=$(forward_current_port "$tag") && [[ -n "${ports[$tag]}" ]] ||
 			unmet "не определён действующий локальный порт $tag"
 	done
-	product binding-throughput || exit 76
+	if [[ ${GITHUB_ACTIONS:-} = true ]]; then
+		# The measured control uses the same population as the original
+		# and must finish before seeding any more users or restoring ports.
+		python3 -B "$SCRIPT_DIR/binding-cpu-experiment.py" || exit 76
+	else
+		product binding-throughput || exit 76
+	fi
 	# Scaling can replace every API Pod behind the endpoints already written to Newman.
 	select_api_pod
 	read_process_config
