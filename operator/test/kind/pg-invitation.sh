@@ -112,6 +112,70 @@ pg_invitation_role_output_catalog() {
   pg_invitation_routine_catalog "p.proname IN ('_authority_role_gen1_outputs_v1','_authority_output_guards_v1')" "$@"
 }
 
+pg_invitation_binding_catalog() {
+  local version=$1 runner=$2 fingerprint producer objects
+  [[ $version =~ ^[1-9][0-9]{13}$ ]] || return 1
+  # These are the producer bodies attested by the publication Down migration.
+  producer=ffbfdc1b65bb191ffc12242ca98aa35a69765e5b497eb905c32e39be6760426d
+  if (( version >= pg_invitation_binding_full )); then
+    producer=51be21134ae3495c5f5ceb4697fc5eb82f58b8bac8e5678c4d5ce498444274c5
+  fi
+  objects=1
+  if (( version >= pg_invitation_binding_account )); then
+    objects=9
+  fi
+  # Catalog metadata is stable across writes to the account journal. Return
+  # one digest and omit relation sizes, vacuum counters and all journal rows.
+  fingerprint=$("$runner" "BEGIN READ ONLY;
+    SET LOCAL search_path=pg_catalog,pg_temp;
+    WITH evidence(name,shape,valid) AS (
+      SELECT e.name,to_jsonb(p),p.proowner='kaname_migrator'::regrole
+        AND encode(sha256(convert_to(p.prosrc,'UTF8')),'hex')=e.body
+      FROM (VALUES
+        ('producer','kaname._authority_binding_record_publication_delta_v1(text,text[],jsonb,jsonb)','$producer'),
+        ('recorder','kaname._authority_binding_record_account_create_v1()','361b43bf39d689a60f7a1ed460637eaac363d26243ac81bec613455253bd7d6d'),
+        ('verifier','kaname.authority_binding_stage_rebase_publication_v3(text,text[],jsonb,bigint,uuid,integer,integer)',
+                    'c451a12ad4b65ba9a9470a8c922ae65a802fb3ee03a1f9822c61118e65dd7ab9')
+      ) e(name,signature,body) JOIN pg_proc p ON p.oid=to_regprocedure(e.signature)
+      UNION ALL
+      SELECT e.name,jsonb_build_array(c.oid,c.relkind,c.relowner,c.relacl,c.relpersistence,c.reloptions,
+        to_jsonb(i),pg_get_indexdef(i.indexrelid),
+        (SELECT jsonb_agg(jsonb_build_array(a.attname,a.atttypid,a.atttypmod,a.attnotnull,a.attisdropped)
+                          ORDER BY a.attnum) FROM pg_attribute a WHERE a.attrelid=c.oid AND a.attnum>0),
+        (SELECT jsonb_agg(jsonb_build_array(k.conname,pg_get_constraintdef(k.oid),k.convalidated) ORDER BY k.conname)
+          FROM pg_constraint k WHERE k.conrelid=c.oid)),
+        c.relowner='kaname_migrator'::regrole AND
+        CASE WHEN e.parent IS NULL THEN c.relkind='r'
+          ELSE c.relkind='i' AND i.indrelid=to_regclass(e.parent) AND i.indisvalid AND i.indisready AND i.indislive
+            AND i.indisprimary=(e.keys=ARRAY['slot']) AND i.indisunique=i.indisprimary
+            AND i.indpred IS NULL AND i.indexprs IS NULL AND
+            e.keys=ARRAY(SELECT a.attname::text FROM unnest(i.indkey) WITH ORDINALITY AS k(attnum,n)
+              JOIN pg_attribute a ON a.attrelid=i.indrelid AND a.attnum=k.attnum ORDER BY k.n)
+        END
+      FROM (VALUES
+        ('kaname_reconcile.binding_account_create_delta',NULL,NULL::text[]),
+        ('kaname_reconcile.binding_account_create_delta_pkey','kaname_reconcile.binding_account_create_delta',ARRAY['slot']),
+        ('kaname_reconcile.binding_account_create_delta_xid','kaname_reconcile.binding_account_create_delta',ARRAY['generation','event_xid']),
+        ('kaname.binding_account_create_pointer_subject','kaname.resource_registration_pointer',ARRAY['subject']),
+        ('kaname.binding_account_create_mirror_parent','kaname.resource_mirror',ARRAY['parent_account_id'])
+      ) e(name,parent,keys) JOIN pg_class c ON c.oid=to_regclass(e.name)
+      LEFT JOIN pg_index i ON i.indexrelid=c.oid
+      UNION ALL
+      SELECT 'trigger',to_jsonb(t),
+        t.tgrelid=to_regclass('kaname.authority_binding_epoch')
+        AND t.tgfoid=to_regprocedure('kaname._authority_binding_record_account_create_v1()')
+        AND t.tgtype=5 AND t.tgenabled='A' AND t.tgdeferrable AND t.tginitdeferred AND NOT t.tgisinternal
+      FROM pg_trigger t JOIN pg_class c ON c.oid=t.tgrelid
+      WHERE c.relnamespace='kaname'::regnamespace AND t.tgname='binding_account_create_delta'
+    )
+    SELECT encode(sha256(convert_to(jsonb_object_agg(name,shape)::text,'UTF8')),'hex')
+    FROM evidence HAVING count(*)=$objects AND count(DISTINCT name)=$objects
+      AND bool_and(valid IS TRUE) AND count(*) FILTER (WHERE name='producer')=1;
+    ROLLBACK;" 2>/dev/null) || return
+  [[ $fingerprint =~ ^[0-9a-f]{64}$ ]] || return 1
+  printf '%s\n' "$fingerprint"
+}
+
 pg_invitation_confirmation_catalog() {
   local version=$1 runner=$2 ready=false catalog
   # The owner-only readiness check validates the producer helpers, table and
@@ -560,10 +624,22 @@ pg_invitation_down_busy() {
   local statement='failed to execute SQL query "DO '
   local statement_end='\\n([^"\\]|\\.)*": ERROR: '
   local failure="[$]delivery_authority[$]${statement_end}rollback authority protocol is busy"
-  # The order guard also sees registrations queued before they take the root.
-  # That refusal cannot substitute for the forced root-barrier witness.
-  if [[ ${3:-} == released && $migration == "${pg_invitation_registration}_registration_order" ]]; then
-    failure+="|[$]registration_order_down[$]${statement_end}registration authority is busy"
+  # Only the root-barrier refusal can satisfy the forced witness.
+  if [[ ${3:-} == released ]]; then
+    case "$migration" in
+      "${pg_invitation_registration}_registration_order")
+        # The order guard also sees registrations queued before they take the root.
+        failure+="|[$]registration_order_down[$]${statement_end}registration authority is busy" ;;
+      "${pg_invitation_binding_full}_binding_publication_full"|"${pg_invitation_binding_account}_binding_account_create_delta"|\
+      "${pg_invitation_binding_confirmation}_binding_invite_confirmation_delta"|"${pg_invitation_binding_certificate}_binding_account_certificate")
+        # These cuts acquire the full drain before any Down DDL.
+        local block tag block_body='\\n([^"\\]|\\.)*\\n' block_end=';(\\n)?": ERROR: rollback authority dependencies are busy'
+        for block in delivery_authority delivery_dependencies; do
+          tag="[$]${block}[$]"
+          failure+="|${tag}${block_body}${tag}${block_end}"
+        done
+        ;;
+    esac
   fi
   grep -Eq "$prefix$statement($failure) \(SQLSTATE 55P03\)$" "$1"
 }
@@ -580,15 +656,22 @@ pg_invitation_preserved() {
 }
 
 pg_invitation_report_down_failure() {
-  local phase=$1 status=$2 code category
-  case "$phase" in
-    "$pg_invitation_before"|"$pg_invitation_after"|"$pg_invitation_registration"|"$pg_invitation_carrier"|"$pg_invitation_retention"|"$pg_invitation_role_output"|\
-    "$pg_invitation_binding_full"|"$pg_invitation_binding_account"|"$pg_invitation_binding_confirmation"|\
-    "$pg_invitation_binding_certificate"|"$pg_invitation_operation") ;;
+  local from=$1 to=$2 stage=$3 status=$4 version code category
+  for version in "$from" "$to"; do
+    case "$version" in
+      "$pg_invitation_before"|"$pg_invitation_after"|"$pg_invitation_registration"|"$pg_invitation_carrier"|"$pg_invitation_retention"|"$pg_invitation_role_output"|\
+      "$pg_invitation_binding_full"|"$pg_invitation_binding_account"|"$pg_invitation_binding_confirmation"|\
+      "$pg_invitation_binding_certificate"|"$pg_invitation_operation") ;;
+      *) return 1 ;;
+    esac
+  done
+  case "$stage" in
+    forced|released) ;;
     *) return 1 ;;
   esac
   case "$status" in
     0) category=unexpected_success ;;
+    binding_state_unverified|retry_state_unverified) category=$status ;;
     124|137) category=timeout_or_killed ;;
     125|126|127) category=launcher ;;
     *)
@@ -598,6 +681,8 @@ pg_invitation_report_down_failure() {
           category=sqlstate_55P03
           if grep -Eq ': ERROR: (rollback authority protocol|registration carrier writer|registration authority) is busy \(SQLSTATE 55P03\)$' "$invitation_dir/down.log"; then
             category=sqlstate_55P03_authority
+          elif grep -Eq ': ERROR: rollback authority dependencies are busy \(SQLSTATE 55P03\)$' "$invitation_dir/down.log"; then
+            category=sqlstate_55P03_authority_dependencies
           elif grep -Eq ': could not obtain lock on relation .+ \(SQLSTATE 55P03\)$' "$invitation_dir/down.log"; then
             category=sqlstate_55P03_relation
           elif grep -Eq ': canceling statement due to lock timeout \(SQLSTATE 55P03\)$' "$invitation_dir/down.log"; then
@@ -619,24 +704,31 @@ pg_invitation_report_down_failure() {
       esac
       ;;
   esac
-  printf 'Invitation Down phase=%s failure=%s\n' "${phase: -6}" "$category" >&2
+  printf 'Invitation Down from=%s to=%s stage=%s failure=%s\n' "${from: -6}" "${to: -6}" "$stage" "$category" >&2
 }
 
 pg_invitation_down_step() {
   local migration=$1 target=$2 history=$3 registration=$4 carrier=$5
   local busy_target=${6:-$2} retention_state=${7:-absent} role_outputs=${8:-} binding_confirmation=${9:-}
-  local certificate=${10:-} status version=${migration%%_*}
+  local certificate=${10:-} status version=${migration%%_*} binding_catalog='' forced_deadline observed
   pg_invitation_lock_start busy 0 "$pg_invitation_authority" || return
   pg_wait 20 "the occupied invitation authority barrier for $migration" \
     pg_invitation_lock_state busy 0 "$pg_invitation_authority" true || return
+  if (( version >= pg_invitation_binding_full )); then
+    forced_deadline=$((${EPOCHREALTIME//[.,]/} + 20000000))
+    if ! binding_catalog=$(invitation_sql_deadline=$forced_deadline pg_invitation_binding_catalog "$version" pg_invitation_admin); then
+      pg_invitation_report_down_failure "$version" "$busy_target" forced binding_state_unverified
+      return 1
+    fi
+  fi
   if pg_invitation_migrate down "$busy_target" 20s; then
-    pg_invitation_report_down_failure "${migration%%_*}" 0
+    pg_invitation_report_down_failure "$version" "$busy_target" forced 0
     return 1
   else
     status=$?
   fi
-  if ! pg_invitation_down_busy "$invitation_dir/down.log" "$migration"; then
-    pg_invitation_report_down_failure "${migration%%_*}" "$status"
+  if [[ $status != 1 ]] || ! pg_invitation_down_busy "$invitation_dir/down.log" "$migration" forced; then
+    pg_invitation_report_down_failure "$version" "$busy_target" forced "$status"
     return 1
   fi
   pg_invitation_lock_state busy 0 "$pg_invitation_authority" true || return
@@ -647,6 +739,12 @@ pg_invitation_down_step() {
   if [[ -n $certificate ]]; then
     test "$(pg_invitation_certificate_catalog "$version" pg_invitation_admin)" = "$certificate" || return
   fi
+  if [[ -n $binding_catalog ]] &&
+    { ! observed=$(invitation_sql_deadline=$forced_deadline pg_invitation_binding_catalog "$version" pg_invitation_admin) ||
+      [[ $observed != "$binding_catalog" ]]; }; then
+    pg_invitation_report_down_failure "$version" "$busy_target" forced binding_state_unverified
+    return 1
+  fi
   pg_invitation_release busy || return
 
   # INIT holds the initializer while existing processes can still enter
@@ -654,6 +752,11 @@ pg_invitation_down_step() {
   local deadline=$((${EPOCHREALTIME//[.,]/} + 20000000)) budget
   while budget=$(pg_invitation_remaining_timeout "$deadline"); do
     if pg_invitation_migrate down "$target" "$budget"; then
+      if [[ -n $binding_catalog ]] &&
+        ! invitation_sql_deadline=$deadline pg_invitation_binding_catalog "$target" pg_invitation_admin >/dev/null; then
+        pg_invitation_report_down_failure "$version" "$target" released binding_state_unverified
+        return 1
+      fi
       pg_invitation_initializer "$product_image" "$pg_lock_key" false &&
         pg_invitation_lock_state init "$pg_lock_key" "$pg_lock_namespace" true
       return
@@ -669,12 +772,15 @@ pg_invitation_down_step() {
         ! test "$(invitation_sql_deadline=$deadline pg_invitation_confirmation_catalog "$version" pg_invitation_admin)" = "$binding_confirmation"; } ||
       { [[ -n $certificate ]] &&
         ! test "$(invitation_sql_deadline=$deadline pg_invitation_certificate_catalog "$version" pg_invitation_admin)" = "$certificate"; } ||
+      { [[ -n $binding_catalog ]] &&
+        { ! observed=$(invitation_sql_deadline=$deadline pg_invitation_binding_catalog "$version" pg_invitation_admin) ||
+          [[ $observed != "$binding_catalog" ]]; }; } ||
       ! invitation_sql_deadline=$deadline pg_invitation_lock_state init "$pg_lock_key" "$pg_lock_namespace" true; then
-      printf 'Invitation Down phase=%s failure=retry_state_unverified\n' "${target: -6}" >&2
+      pg_invitation_report_down_failure "$version" "$target" released retry_state_unverified
       return 1
     fi
   done
-  pg_invitation_report_down_failure "$target" "$status"
+  pg_invitation_report_down_failure "$version" "$target" released "$status"
   return "$status"
 }
 

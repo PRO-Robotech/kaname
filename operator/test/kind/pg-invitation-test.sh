@@ -110,6 +110,8 @@ retention_migration="${pg_invitation_retention}_bearer_letter_retention"
 retention_error="Error: ERROR $retention_migration.sql: failed to run SQL migration:"
 role_output_migration="${pg_invitation_role_output}_role_output_reservation"
 role_output_error="Error: ERROR $role_output_migration.sql: failed to run SQL migration:"
+binding_account_migration="${pg_invitation_binding_account}_binding_account_create_delta"
+binding_account_error="Error: ERROR $binding_account_migration.sql: failed to run SQL migration:"
 binding_confirmation_migration="${pg_invitation_binding_confirmation}_binding_invite_confirmation_delta"
 binding_confirmation_error="Error: ERROR $binding_confirmation_migration.sql: failed to run SQL migration:"
 certificate_migration="${pg_invitation_binding_certificate}_binding_account_certificate"
@@ -134,6 +136,25 @@ expect_failure pg_invitation_down_busy /dev/stdin "$operation_migration" <<< "$r
 expect_failure pg_invitation_down_busy /dev/stdin "$binding_confirmation_migration" <<< "$operation_error $busy_query $busy_cause"
 expect_failure pg_invitation_down_busy /dev/stdin "$binding_confirmation_migration" <<< "$binding_confirmation_error $busy_query ERROR: wrong predecessor (SQLSTATE 55000)"
 
+dependency_cause='ERROR: rollback authority dependencies are busy (SQLSTATE 55P03)'
+dependency_authority_query=${busy_query/rollback authority protocol is busy/rollback authority dependencies are busy}
+dependency_query=${dependency_authority_query//delivery_authority/delivery_dependencies}
+dependency_statement=${dependency_query%\":}
+dependency_refusal="$binding_account_error $dependency_query $dependency_cause"
+pg_invitation_down_busy /dev/stdin "$binding_account_migration" released <<< "$dependency_refusal"
+pg_invitation_down_busy /dev/stdin "$binding_account_migration" released <<< "$binding_account_error $dependency_statement"'\n": '"$dependency_cause"
+pg_invitation_down_busy /dev/stdin "$binding_account_migration" released <<< "$binding_account_error $dependency_authority_query $dependency_cause"
+expect_failure pg_invitation_down_busy /dev/stdin "$binding_account_migration" forced <<< "$dependency_refusal"
+expect_failure pg_invitation_down_busy /dev/stdin "$binding_account_migration" forced <<< "$binding_account_error $dependency_authority_query $dependency_cause"
+expect_failure pg_invitation_down_busy /dev/stdin "$binding_account_migration" released <<< "$binding_confirmation_error $dependency_query $dependency_cause"
+expect_failure pg_invitation_down_busy /dev/stdin "$role_output_migration" released <<< "$role_output_error $dependency_query $dependency_cause"
+expect_failure pg_invitation_down_busy /dev/stdin "$binding_account_migration" released <<< "${dependency_refusal%55P03)*}40P01)"
+expect_failure pg_invitation_down_busy /dev/stdin "$binding_account_migration" released <<< "$dependency_refusal private detail"
+expect_failure pg_invitation_down_busy /dev/stdin "$binding_account_migration" released <<< "${dependency_refusal/delivery_dependencies/other}"
+expect_failure pg_invitation_down_busy /dev/stdin "$binding_account_migration" released <<< "$binding_account_error $dependency_statement"'\nDROP TABLE fixture;\n": '"$dependency_cause"
+expect_failure pg_invitation_down_busy /dev/stdin "$binding_account_migration" released <<< "$binding_account_error $dependency_query ERROR: could not obtain lock on relation (SQLSTATE 55P03)"
+expect_failure pg_invitation_down_busy /dev/stdin "$binding_account_migration" released <<< "$binding_account_error $certificate_query $dependency_cause"
+
 (
   invitation_dir=$(mktemp -d)
   trap 'rm -rf -- "$invitation_dir"' EXIT
@@ -145,8 +166,14 @@ expect_failure pg_invitation_down_busy /dev/stdin "$binding_confirmation_migrati
   unset EPOCHREALTIME
   retry_preserved=true
   retry_init_held=true
+  retry_certificate_matches=true
+  retry_confirmation_matches=true
   retry_status=0
   retry_error=''
+  forced_status=1
+  forced_binding_result=unchanged
+  retry_binding_result=unchanged
+  target_binding_result=unchanged
   pg_invitation_lock_start() { [[ $* == "busy 0 $pg_invitation_authority" ]]; }
   pg_wait() {
     [[ $1 == 20 && $3 == pg_invitation_lock_state ]] && "${@:3}"
@@ -187,7 +214,7 @@ expect_failure pg_invitation_down_busy /dev/stdin "$binding_confirmation_migrati
       1)
         [[ $* == "down $busy_target 20s" && $busy_released == false ]] || return 99
         printf '%s\n' "${forced_error:-$busy_error $busy_query $busy_cause}" > "$invitation_dir/down.log"
-        return 1 ;;
+        return "$forced_status" ;;
       2)
         [[ $* == "down $down_target 20.000000s" && $busy_released == true ]] || return 99
         EPOCHREALTIME=1700000003.000000
@@ -202,8 +229,52 @@ expect_failure pg_invitation_down_busy /dev/stdin "$binding_confirmation_migrati
     esac
   }
 
+  # shellcheck disable=SC2329 # Called through the binding catalog's SQL runner.
+  pg_invitation_admin() {
+    local schema_version=${down_migration%%_*} result=unchanged expected_objects=9
+    local trigger_state=A pointer_column=subject
+    [[ ${invitation_sql_deadline:-} == 1700000020000000 && $# == 1 && $1 == 'BEGIN READ ONLY;'* &&
+      $1 == *'FROM evidence HAVING count(*)='* &&
+      $1 == *'binding_account_create_delta_xid'* &&
+      $1 == *'binding_account_create_pointer_subject'* &&
+      $1 == *'binding_account_create_mirror_parent'* &&
+      $1 == *"t.tgenabled='A'"* &&
+      $1 == *'authority_binding_stage_rebase_publication_v3('* &&
+      $1 == *"encode(sha256(convert_to(jsonb_object_agg(name,shape)::text,'UTF8')),'hex')"* &&
+      $1 != *'FROM kaname_reconcile.binding_account_create_delta'* ]] || return 1
+    if [[ $busy_released == true ]]; then
+      if (( call_count == 2 && down_status != 0 )); then
+        result=$retry_binding_result
+      else
+        schema_version=$down_target
+        result=$target_binding_result
+      fi
+    elif (( call_count == 1 )); then
+      result=$forced_binding_result
+    fi
+    if (( schema_version < pg_invitation_binding_account )); then
+      expected_objects=1
+    fi
+    [[ $1 == *"HAVING count(*)=$expected_objects AND count(DISTINCT name)=$expected_objects"* ]] || return 1
+    if (( schema_version >= pg_invitation_binding_full )); then
+      [[ $1 == *"'51be21134ae3495c5f5ceb4697fc5eb82f58b8bac8e5678c4d5ce498444274c5'"* ]] || return 1
+    else
+      [[ $1 == *"'ffbfdc1b65bb191ffc12242ca98aa35a69765e5b497eb905c32e39be6760426d'"* ]] || return 1
+    fi
+    case "$result" in
+      trigger_disabled) trigger_state=D ;;
+      pointer_replaced) pointer_column=account_id ;;
+      error) printf 'private query failure\n' >&2; return 1 ;;
+      missing) return 0 ;;
+    esac
+    printf '%s\n' "$schema_version $trigger_state $pointer_column" | sha256sum | cut -d' ' -f1
+  }
+
   pg_invitation_certificate_catalog() {
     [[ $* == "$pg_invitation_binding_certificate pg_invitation_admin" ]] || return 1
+    if [[ $busy_released == true ]]; then
+      [[ ${invitation_sql_deadline:-} == 1700000020000000 && $retry_certificate_matches == true ]] || return 1
+    fi
     printf '%s\n' "$test_certificate_catalog"
   }
 
@@ -229,12 +300,42 @@ expect_failure pg_invitation_down_busy /dev/stdin "$binding_confirmation_migrati
   pg_invitation_confirmation_catalog() {
     [[ $2 == pg_invitation_admin && ($1 == "$pg_invitation_binding_confirmation" ||
       $1 == "$pg_invitation_binding_certificate") ]] || return 1
+    if [[ $busy_released == true ]]; then
+      [[ ${invitation_sql_deadline:-} == 1700000020000000 && $retry_confirmation_matches == true ]] || return 1
+    fi
     printf '%s\n' "$test_confirmation_catalog"
   }
   expected_retention=current expected_role_output=role-snapshot busy_target=$pg_invitation_before
   down_status=0 down_error=''
   down_migration=$operation_migration busy_error=$operation_error down_target=$pg_invitation_role_output
   check_down 0 ''
+  forced_status=0
+  check_down 1 'Invitation Down from=070000 to=060000 stage=forced failure=unexpected_success' 1 0
+  forced_status=124
+  check_down 1 'Invitation Down from=070000 to=060000 stage=forced failure=timeout_or_killed' 1 0
+  forced_status=1
+  down_migration=$binding_account_migration busy_error=$binding_account_error down_target=$pg_invitation_binding_full
+  busy_target=$down_target
+  down_status=1 down_error=$dependency_refusal
+  check_down 0 '' 3 2
+  for binding_result in trigger_disabled error; do
+    forced_binding_result=$binding_result
+    check_down 1 'Invitation Down from=065800 to=065630 stage=forced failure=binding_state_unverified' 1 1
+  done
+  forced_binding_result=unchanged
+  for binding_result in pointer_replaced error; do
+    retry_binding_result=$binding_result
+    check_down 1 'Invitation Down from=065800 to=065630 stage=released failure=retry_state_unverified' 2 2
+  done
+  retry_binding_result=unchanged
+  target_binding_result=missing
+  check_down 1 'Invitation Down from=065800 to=065630 stage=released failure=binding_state_unverified' 3 2
+  target_binding_result=unchanged
+  down_error="${dependency_refusal%55P03)*}40P01)"
+  check_down 1 'Invitation Down from=065800 to=065630 stage=released failure=sqlstate_40P01'
+  forced_error=$dependency_refusal
+  check_down 1 'Invitation Down from=065800 to=065630 stage=forced failure=sqlstate_55P03_authority_dependencies' 1 0
+  forced_error='' down_status=0 down_error=''
   down_migration=$binding_confirmation_migration busy_error=$binding_confirmation_error down_target=$pg_invitation_binding_account
   busy_target=$down_target
   expected_binding_confirmation=binding-confirmation-snapshot
@@ -242,6 +343,8 @@ expect_failure pg_invitation_down_busy /dev/stdin "$binding_confirmation_migrati
   check_down 0 ''
   down_status=1 down_error="$binding_confirmation_error $busy_query $busy_cause"
   check_down 0 '' 3 2
+  down_error="$binding_confirmation_error $busy_query ERROR: deadlock detected (SQLSTATE 40P01)"
+  check_down 1 'Invitation Down from=065900 to=065800 stage=released failure=sqlstate_40P01'
   down_status=0 down_error=''
   test_confirmation_catalog=changed-catalog
   check_down 1 '' 1 1
@@ -251,9 +354,23 @@ expect_failure pg_invitation_down_busy /dev/stdin "$binding_confirmation_migrati
   expected_certificate='certificate-catalog'
   test_certificate_catalog=$expected_certificate
   check_down 0 ''
+  down_status=1 down_error="$certificate_error $dependency_query $dependency_cause"
+  check_down 0 '' 3 2
+  retry_confirmation_matches=false
+  check_down 1 'Invitation Down from=065930 to=065900 stage=released failure=retry_state_unverified' 2 2
+  retry_confirmation_matches=true retry_certificate_matches=false
+  check_down 1 'Invitation Down from=065930 to=065900 stage=released failure=retry_state_unverified' 2 2
+  retry_certificate_matches=true down_status=0 down_error=''
   test_certificate_catalog=changed-catalog
   check_down 1 '' 1 1
   expected_certificate='' expected_binding_confirmation='' forced_error=''
+  down_migration="${pg_invitation_binding_full}_binding_publication_full"
+  busy_error="Error: ERROR $down_migration.sql: failed to run SQL migration:"
+  down_target=$pg_invitation_role_output busy_target=$pg_invitation_role_output
+  check_down 0 ''
+  target_binding_result=error
+  check_down 1 'Invitation Down from=065630 to=065600 stage=released failure=binding_state_unverified'
+  target_binding_result=unchanged
   down_migration=$role_output_migration busy_error=$role_output_error down_target=$pg_invitation_retention
   busy_target=$down_target
   check_down 0 ''
@@ -266,42 +383,45 @@ expect_failure pg_invitation_down_busy /dev/stdin "$binding_confirmation_migrati
   check_down 0 ''
   expected_retention=absent
   check_down 0 ''
+  released='Invitation Down from=065000 to=064500 stage=released'
   down_status=1 down_error='Error: private test identifier (SQLSTATE 55P03)'
-  check_down 1 'Invitation Down phase=064500 failure=sqlstate_55P03'
+  check_down 1 "$released failure=sqlstate_55P03"
   down_error="$carrier_error $busy_query $busy_cause"
   check_down 0 '' 3 2
   retry_preserved=false
-  check_down 1 'Invitation Down phase=064500 failure=retry_state_unverified' 2 2
+  check_down 1 "$released failure=retry_state_unverified" 2 2
   retry_preserved=true retry_init_held=false
-  check_down 1 'Invitation Down phase=064500 failure=retry_state_unverified' 2 2
+  check_down 1 "$released failure=retry_state_unverified" 2 2
   retry_init_held=true
   retry_status=1 retry_error=$down_error
-  check_down 1 'Invitation Down phase=064500 failure=sqlstate_55P03_authority' 3 3
+  check_down 1 "$released failure=sqlstate_55P03_authority" 3 3
   retry_status=0 retry_error=''
   down_error="$registration_error $busy_query $busy_cause"
-  check_down 1 'Invitation Down phase=064500 failure=sqlstate_55P03_authority'
+  check_down 1 "$released failure=sqlstate_55P03_authority"
   down_error='Error: ERROR: could not obtain lock on relation "private test relation" (SQLSTATE 55P03)'
-  check_down 1 'Invitation Down phase=064500 failure=sqlstate_55P03_relation'
+  check_down 1 "$released failure=sqlstate_55P03_relation"
   down_error='Error: ERROR: canceling statement due to lock timeout (SQLSTATE 55P03)'
-  check_down 1 'Invitation Down phase=064500 failure=sqlstate_55P03_lock_timeout'
+  check_down 1 "$released failure=sqlstate_55P03_lock_timeout"
   down_error='Error: private test identifier (SQLSTATE 55000)'
-  check_down 1 'Invitation Down phase=064500 failure=sqlstate_55000'
+  check_down 1 "$released failure=sqlstate_55000"
   down_error='error: unable to upgrade connection: private pod identifier'
-  check_down 1 'Invitation Down phase=064500 failure=kubectl_transport'
+  check_down 1 "$released failure=kubectl_transport"
   down_error='command terminated with exit code 1'
-  check_down 1 'Invitation Down phase=064500 failure=remote_process'
+  check_down 1 "$released failure=remote_process"
   down_error='Error: private test identifier (SQLSTATE ABCDE)'
-  check_down 1 'Invitation Down phase=064500 failure=cli_or_transport'
+  check_down 1 "$released failure=cli_or_transport"
   down_status=124 down_error='private test timeout'
-  check_down 124 'Invitation Down phase=064500 failure=timeout_or_killed'
+  check_down 124 "$released failure=timeout_or_killed"
   down_error="$carrier_error $busy_query $busy_cause"
-  check_down 124 'Invitation Down phase=064500 failure=timeout_or_killed'
+  check_down 124 "$released failure=timeout_or_killed"
   down_migration=$registration_migration busy_error=$registration_error down_target=$pg_invitation_after
   busy_target=$pg_invitation_before down_status=1 down_error=$registration_refusal
   check_down 0 '' 3 2
   forced_error=$registration_refusal
-  check_down 1 'Invitation Down phase=064500 failure=sqlstate_55P03_authority' 1 0
-  expect_failure pg_invitation_report_down_failure private-identifier 1
+  check_down 1 'Invitation Down from=064500 to=060000 stage=forced failure=sqlstate_55P03_authority' 1 0
+  expect_failure pg_invitation_report_down_failure private-identifier "$pg_invitation_after" released 1
+  expect_failure pg_invitation_report_down_failure "$pg_invitation_registration" private-identifier released 1
+  expect_failure pg_invitation_report_down_failure "$pg_invitation_registration" "$pg_invitation_after" private-identifier 1
 )
 
 (

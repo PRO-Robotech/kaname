@@ -2208,12 +2208,24 @@ jobs:
                                binding-suffix/publication-authority
                                binding-suffix/publication-authority/one-step
                                binding-suffix/publication-authority/grouped
+                               binding-suffix/owner-and-fresh-transaction-required
                                binding-suffix/account-authority
                                binding-suffix/account-authority/one-step
                                binding-suffix/account-authority/grouped
+                               binding-suffix/account-runtime-readers
+                               binding-suffix/account-runtime-readers/epoch-then-bindings
+                               binding-suffix/account-runtime-readers/bindings-then-emitted
                                binding-suffix/invite-confirmation-authority
                                binding-suffix/invite-confirmation-authority/one-step
                                binding-suffix/invite-confirmation-authority/grouped
+                               binding-suffix/invite-confirmation-runtime-readers
+                               binding-suffix/invite-confirmation-runtime-readers/epoch-then-bindings
+                               binding-suffix/invite-confirmation-runtime-readers/bindings-then-emitted
+                               binding-suffix/guard-pair-required
+                               binding-suffix/grouped-journal-readers
+                               binding-suffix/grouped-journal-readers/binding_invite_confirmation_delta
+                               binding-suffix/grouped-journal-readers/binding_account_create_delta
+                               binding-suffix/grouped-journal-readers/binding_verification_delta
                                binding-suffix/invite-confirmation-unapplied-predecessor
                                binding-suffix/invite-confirmation-group-rollback-is-atomic
                                binding-suffix/account-certificate

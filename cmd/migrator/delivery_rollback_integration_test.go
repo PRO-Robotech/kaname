@@ -4,6 +4,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"fmt"
 	"io/fs"
@@ -243,6 +244,7 @@ FROM pg_proc p WHERE p.oid IN (
                             '_authority_binding_record_publication_delta_v1',
                             'authority_binding_stage_rebase_publication_v3',
                             'authority_binding_stage_rebase_publication_v4',
+                            '_authority_binding_record_account_create_v1',
                             '_authority_binding_invite_confirmation_reader_ready_v1',
                             '_authority_binding_invite_confirmation_sources_v1',
                             '_authority_binding_invite_confirmation_capture_v1',
@@ -263,6 +265,13 @@ FROM pg_proc p WHERE p.oid IN (
     (SELECT jsonb_agg(pg_get_indexdef(i.indexrelid) ORDER BY i.indexrelid)
        FROM pg_index i WHERE i.indrelid=to_regclass('kaname_reconcile.binding_invite_confirmation_delta')),
     (SELECT to_regclass('kaname_reconcile.binding_account_create_delta')::oid),
+    (SELECT jsonb_agg(jsonb_build_array(pg_get_triggerdef(t.oid),t.tgenabled) ORDER BY t.oid)
+       FROM pg_trigger t WHERE t.tgrelid='kaname.authority_binding_epoch'::regclass
+          AND t.tgname='binding_account_create_delta'),
+    (SELECT jsonb_agg(pg_get_indexdef(i.indexrelid) ORDER BY i.indexrelid) FROM pg_index i
+       WHERE i.indexrelid IN (to_regclass('kaname.binding_account_create_mirror_parent'),
+                             to_regclass('kaname.binding_account_create_pointer_subject'),
+                             to_regclass('kaname_reconcile.binding_account_create_delta_xid'))),
     (SELECT pg_get_functiondef('kaname.guard_signing_retirement_v1()'::regprocedure)),
     (SELECT pg_get_functiondef('kaname._authority_user_unblock_effect_reserve_v1(uuid,text,text)'::regprocedure)),
     (SELECT pg_get_functiondef('kaname._authority_user_unblock_enrollment_storage_v1()'::regprocedure)),
@@ -550,19 +559,152 @@ COMMIT;`)
 		require.Equal(t, initial, snapshot())
 	})
 	t.Run("binding-suffix", func(t *testing.T) {
+		exec("GRANT USAGE ON SCHEMA kaname TO " + runtimeRole +
+			"; GRANT SELECT ON kaname.access_bindings, kaname.access_binding_emitted_tuples TO " + runtimeRole)
+		bindingState := func(t *testing.T) string {
+			t.Helper()
+			var digest string
+			withOwner(func(conn *pgx.Conn) {
+				require.NoError(t, conn.QueryRow(ctx, `SELECT encode(sha256(convert_to(jsonb_build_array(
+    (SELECT jsonb_agg(jsonb_build_array(e.xmin::text,to_jsonb(e)) ORDER BY e.scope) FROM kaname.authority_binding_epoch e),
+    (SELECT jsonb_agg(jsonb_build_array(b.xmin::text,to_jsonb(b)) ORDER BY b.id) FROM kaname.access_bindings b),
+    (SELECT jsonb_agg(jsonb_build_array(e.xmin::text,to_jsonb(e)) ORDER BY to_jsonb(e)::text)
+       FROM kaname.access_binding_emitted_tuples e)
+)::text,'UTF8')),'hex')`).Scan(&digest))
+			})
+			return digest
+		}
+		checkRuntimeReaders := func(t *testing.T, head, predecessor string, predecessorVersion int64) {
+			t.Helper()
+			const epoch = "SELECT kaname.authority_binding_epoch_read(NULL::text[])::text"
+			const bindings = "SELECT count(*)::text FROM kaname.access_bindings"
+			const emitted = "SELECT count(*)::text FROM kaname.access_binding_emitted_tuples"
+			for _, reader := range []struct {
+				name, relation, first, next string
+			}{
+				{"epoch-then-bindings", "kaname.authority_binding_epoch", epoch, bindings},
+				{"bindings-then-emitted", "kaname.access_bindings", bindings, emitted},
+			} {
+				t.Run(reader.name, func(t *testing.T) {
+					before, bindingsBefore, debt := reviewSnapshot(), bindingState(t), deliveryDebt(t)
+					conn, err := pgx.Connect(ctx, runtimeURL.String())
+					require.NoError(t, err)
+					defer conn.Close(context.Background())
+					tx, err := conn.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
+					require.NoError(t, err)
+					defer tx.Rollback(context.Background())
+					var first string
+					require.NoError(t, tx.QueryRow(ctx, reader.first).Scan(&first))
+					var holdsRelation, holdsAuthority bool
+					require.NoError(t, tx.QueryRow(ctx, `SELECT
+    EXISTS (SELECT FROM pg_locks WHERE pid=pg_backend_pid() AND granted
+        AND mode='AccessShareLock' AND relation=$1::regclass),
+    EXISTS (SELECT FROM pg_locks WHERE pid=pg_backend_pid() AND granted AND locktype='advisory')`,
+						reader.relation).Scan(&holdsRelation, &holdsAuthority))
+					require.True(t, holdsRelation, "the first read must hold its relation")
+					require.False(t, holdsAuthority, "the reader does not enter the authority write protocol")
+
+					// Down must return while the read transaction still holds its first relation.
+					start := time.Now()
+					err = cli("down", "--target", predecessor)
+					require.Less(t, time.Since(start), 2*time.Second)
+					var busy *pgconn.PgError
+					require.ErrorAs(t, err, &busy)
+					require.Equal(t, "55P03", busy.Code)
+					require.Equal(t, "rollback authority dependencies are busy", busy.Message)
+
+					require.Equal(t, initial, snapshot())
+					require.Equal(t, before, reviewSnapshot())
+					require.Equal(t, bindingsBefore, bindingState(t))
+					var continued, repeated string
+					require.NoError(t, tx.QueryRow(ctx, reader.next).Scan(&continued))
+					require.NotEmpty(t, continued)
+					require.NoError(t, tx.QueryRow(ctx, reader.first).Scan(&repeated))
+					require.Equal(t, first, repeated)
+					require.NoError(t, tx.Commit(ctx))
+					require.NoError(t, conn.Close(ctx))
+
+					require.NoError(t, cli("down", "--target", predecessor))
+					predecessorSnapshot := initial
+					predecessorSnapshot.version = predecessorVersion
+					require.Equal(t, predecessorSnapshot, snapshot())
+					require.Equal(t, bindingsBefore, bindingState(t))
+					require.Equal(t, sentReceipts, receipts())
+					require.Equal(t, debt, deliveryDebt(t))
+					require.NoError(t, cli("up", "--target", head))
+					require.Equal(t, initial, snapshot())
+					require.Equal(t, bindingsBefore, bindingState(t))
+					require.Equal(t, sentReceipts, receipts())
+					require.Equal(t, debt, deliveryDebt(t))
+				})
+			}
+		}
 		require.NoError(t, cli("up", "--target", bindingFullHead))
 		initial.version = bindingPublicationFullVersion
 		intact = reviewSnapshot()
 		t.Run("publication-authority", checkAuthority)
+		t.Run("owner-and-fresh-transaction-required", func(t *testing.T) {
+			var guard bytes.Buffer
+			writeRollbackAuthority(&guard)
+			reader, err := pgx.Connect(ctx, runtimeURL.String())
+			require.NoError(t, err)
+			defer reader.Close(context.Background())
+			_, err = reader.Exec(ctx, guard.String())
+			requireUnchanged(err, "42501")
+			withOwner(func(conn *pgx.Conn) {
+				tx, err := conn.Begin(ctx)
+				require.NoError(t, err)
+				defer tx.Rollback(context.Background())
+				_, err = tx.Exec(ctx, "SELECT pg_current_xact_id()")
+				require.NoError(t, err)
+				_, err = tx.Exec(ctx, guard.String())
+				requireUnchanged(err, "25001")
+			})
+		})
 
 		require.NoError(t, cli("up", "--target", bindingAccountHead))
 		initial.version = bindingAccountCreateVersion
 		intact = reviewSnapshot()
 		t.Run("account-authority", checkAuthority)
+		t.Run("account-runtime-readers", func(t *testing.T) {
+			checkRuntimeReaders(t, bindingAccountHead, bindingFullHead, bindingPublicationFullVersion)
+		})
 		require.NoError(t, cli("up", "--target", bindingInviteConfirmationHead))
 		initial.version = bindingInviteConfirmationVersion
 		intact = reviewSnapshot()
 		t.Run("invite-confirmation-authority", checkAuthority)
+		t.Run("invite-confirmation-runtime-readers", func(t *testing.T) {
+			checkRuntimeReaders(t, bindingInviteConfirmationHead, bindingAccountHead, bindingAccountCreateVersion)
+		})
+		intact = reviewSnapshot()
+		t.Run("guard-pair-required", func(t *testing.T) {
+			exec(`CREATE TRIGGER rollback_extra_guard BEFORE INSERT OR UPDATE OR DELETE OR TRUNCATE ON kaname.accounts
+FOR EACH STATEMENT EXECUTE FUNCTION kaname.authority_protocol_statement_guard()`)
+			defer exec("DROP TRIGGER rollback_extra_guard ON kaname.accounts")
+			err := plainDown()
+			requireUnchanged(err, "55000")
+			require.ErrorContains(t, err, "authority guards are incomplete or disabled")
+		})
+		t.Run("grouped-journal-readers", func(t *testing.T) {
+			// The earlier step's journal must already be available when the
+			// first step starts. The history preflight must still run first.
+			for _, journal := range []string{"binding_invite_confirmation_delta", "binding_account_create_delta", "binding_verification_delta"} {
+				t.Run(journal, func(t *testing.T) {
+					withOwner(func(conn *pgx.Conn) {
+						tx, err := conn.BeginTx(ctx, pgx.TxOptions{AccessMode: pgx.ReadOnly})
+						require.NoError(t, err)
+						defer tx.Rollback(context.Background())
+						_, err = tx.Exec(ctx, "SELECT 1 FROM kaname_reconcile."+journal+" LIMIT 1")
+						require.NoError(t, err)
+						err = rollbackRange()
+						requireUnchanged(err, "55P03")
+						var busy *pgconn.PgError
+						require.ErrorAs(t, err, &busy)
+						require.Equal(t, "rollback authority dependencies are busy", busy.Message)
+					})
+				})
+			}
+		})
 		t.Run("invite-confirmation-unapplied-predecessor", func(t *testing.T) {
 			exec("INSERT INTO goose_db_version(version_id,is_applied) VALUES (20261227065800,false)")
 			defer exec("DELETE FROM goose_db_version WHERE version_id=20261227065800 AND NOT is_applied")

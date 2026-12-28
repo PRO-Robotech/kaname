@@ -145,8 +145,8 @@ type deliveryRollbackStep struct {
 
 var deliveryRollbackSteps = []deliveryRollbackStep{
 	{bindingAccountCertificateVersion, "20261227065930_binding_account_certificate.sql", nil},
-	{bindingInviteConfirmationVersion, "20261227065900_binding_invite_confirmation_delta.sql", nil},
-	{bindingAccountCreateVersion, "20261227065800_binding_account_create_delta.sql", nil},
+	{bindingInviteConfirmationVersion, "20261227065900_binding_invite_confirmation_delta.sql", []string{"binding_invite_confirmation_delta"}},
+	{bindingAccountCreateVersion, "20261227065800_binding_account_create_delta.sql", []string{"binding_account_create_delta"}},
 	{bindingPublicationFullVersion, "20261227065630_binding_publication_full.sql", nil},
 	{roleOutputReservationVersion, "20261227065600_role_output_reservation.sql", nil},
 	{bearerLetterRetentionVersion, "20261227065500_bearer_letter_retention.sql", []string{"invite_mail_outbox"}},
@@ -155,7 +155,7 @@ var deliveryRollbackSteps = []deliveryRollbackStep{
 	{invitationDeliveryVersion, "20261227063000_invitation_delivery.sql", nil},
 	// The verification journal must survive if a later delivery preflight
 	// refuses the same request. Both cuts drain authority before the ledger.
-	{bindingVerificationVersion, "20261227060000_binding_verification_delta.sql", nil},
+	{bindingVerificationVersion, "20261227060000_binding_verification_delta.sql", []string{"binding_verification_delta"}},
 	// A targeted rollback past the reservation change must not revert its
 	// two catalog pins before the delivery and key preflights have passed.
 	{userUnblockReservationVersion, "20261227050000_user_unblock_effect_reservation.sql", nil},
@@ -344,6 +344,97 @@ func transactionalDeliveryMigration(body []byte) bool {
 	return true
 }
 
+// Binding snapshots can read dependency tables before entering the authority
+// protocol, and in a different order from the lifecycle drain. Never wait
+// with a partially acquired set. Mirror the owner, freshness and guard checks
+// of the 20261113190000 drain. The original Down still requires every lock.
+func writeRollbackAuthority(w *bytes.Buffer) {
+	w.WriteString(migrations.SectionMarkerStem + "StatementBegin\n")
+	w.WriteString(`DO $delivery_authority$
+DECLARE
+    previous_path text := pg_catalog.current_setting('search_path');
+    expected text[];
+    dependency text;
+    actual text[];
+    complete boolean;
+BEGIN
+    PERFORM pg_catalog.set_config('search_path','pg_catalog,pg_temp',true);
+    PERFORM kaname.authority_protocol_require_owner();
+    expected := kaname.authority_protocol_tables();
+    IF pg_catalog.current_setting('transaction_isolation') <> 'read committed'
+       OR pg_catalog.pg_current_xact_id_if_assigned() IS NOT NULL
+       OR EXISTS (SELECT FROM pg_catalog.pg_locks WHERE pid=pg_catalog.pg_backend_pid()
+                  AND (locktype='advisory' OR (locktype='relation' AND mode<>'AccessShareLock'))) THEN
+        RAISE EXCEPTION 'authority drain requires fresh transaction' USING ERRCODE='25001';
+    END IF;
+    IF NOT pg_catalog.pg_try_advisory_xact_lock(1262569283, 0) THEN
+        RAISE EXCEPTION 'rollback authority protocol is busy' USING ERRCODE='55P03';
+    END IF;
+    BEGIN
+        FOREACH dependency IN ARRAY expected LOOP
+            EXECUTE pg_catalog.format('LOCK TABLE kaname.%I IN ACCESS EXCLUSIVE MODE NOWAIT', dependency);
+        END LOOP;
+    EXCEPTION WHEN lock_not_available THEN
+        RAISE EXCEPTION 'rollback authority dependencies are busy' USING ERRCODE='55P03';
+    END;
+
+    SELECT pg_catalog.array_agg(name ORDER BY name COLLATE pg_catalog."C"),
+           pg_catalog.bool_and(statements=1 AND rows_guarded=1)
+      INTO actual, complete
+      FROM (
+        SELECT c.relname::text AS name,
+            count(*) FILTER (WHERE t.tgfoid='kaname.authority_protocol_statement_guard()'::regprocedure
+                AND t.tgtype=62 AND t.tgenabled IN ('O','A') AND NOT t.tgisinternal) AS statements,
+            count(*) FILTER (WHERE t.tgfoid='kaname.authority_protocol_row_guard()'::regprocedure
+                AND t.tgtype=31 AND t.tgenabled IN ('O','A') AND NOT t.tgisinternal) AS rows_guarded
+        FROM pg_catalog.pg_trigger t JOIN pg_catalog.pg_class c ON c.oid=t.tgrelid
+        JOIN pg_catalog.pg_namespace n ON n.oid=c.relnamespace
+        WHERE n.nspname='kaname'
+          AND t.tgfoid IN ('kaname.authority_protocol_statement_guard()'::regprocedure,
+                           'kaname.authority_protocol_row_guard()'::regprocedure)
+        GROUP BY c.relname
+      ) AS guards;
+    IF actual IS DISTINCT FROM expected THEN
+        RAISE EXCEPTION 'authority guard footprint changed' USING ERRCODE='55000';
+    END IF;
+    IF complete IS NOT TRUE THEN
+        RAISE EXCEPTION 'authority guards are incomplete or disabled' USING ERRCODE='55000';
+    END IF;
+    PERFORM pg_catalog.set_config('search_path',previous_path,true);
+END
+$delivery_authority$;
+`)
+	w.WriteString(migrations.SectionMarkerStem + "StatementEnd\n")
+}
+
+// Lock only the journals being removed. The two trigger drops also need
+// the epoch table, which is outside the shared authority guard set. Resolve
+// the names only once the locked ledger has confirmed the expected suffix.
+func writeRollbackDependencies(w *bytes.Buffer, affected []string) {
+	var locks []string
+	if slices.Contains(affected, "binding_invite_confirmation_delta") || slices.Contains(affected, "binding_account_create_delta") {
+		locks = append(locks, "kaname.authority_binding_epoch")
+	}
+	for _, journal := range []string{"binding_invite_confirmation_delta", "binding_account_create_delta", "binding_verification_delta"} {
+		if slices.Contains(affected, journal) {
+			locks = append(locks, "kaname_reconcile."+journal)
+		}
+	}
+	if len(locks) == 0 {
+		return
+	}
+	w.WriteString(migrations.SectionMarkerStem + "StatementBegin\n")
+	fmt.Fprintf(w, `DO $delivery_dependencies$
+BEGIN
+    LOCK TABLE %s IN ACCESS EXCLUSIVE MODE NOWAIT;
+EXCEPTION WHEN lock_not_available THEN
+    RAISE EXCEPTION 'rollback authority dependencies are busy' USING ERRCODE='55P03';
+END
+$delivery_dependencies$;
+`, strings.Join(locks, ", "))
+	w.WriteString(migrations.SectionMarkerStem + "StatementEnd\n")
+}
+
 func (f deliveryRollbackFS) writeDeliveryRollbackPreflight(w *bytes.Buffer, oldest, predecessor int64, versions, affected []string, removeFence, drainAuthority bool, latest int64) {
 	// An exclusive ledger lock permits status reads and rejects competing writes.
 	// Verify the actual history under the lock, including the head that must
@@ -355,24 +446,7 @@ func (f deliveryRollbackFS) writeDeliveryRollbackPreflight(w *bytes.Buffer, olde
 	// Invitation, binding and unblock writers enter authority before relation locks.
 	// Follow that order for the whole group, including the locks taken by preflight.
 	if drainAuthority {
-		// Reject an already occupied barrier promptly without taking a lock
-		// before drain(). Only drain() establishes ownership, including if a
-		// writer raced this observation. Restore the shorter DDL timeout.
-		w.WriteString(migrations.SectionMarkerStem + "StatementBegin\n")
-		w.WriteString(`DO $delivery_authority$
-BEGIN
-    IF EXISTS (SELECT FROM pg_catalog.pg_locks
-        WHERE locktype='advisory' AND granted AND classid=1262569283 AND objid=0 AND objsubid=2
-          AND database=(SELECT oid FROM pg_catalog.pg_database WHERE datname=current_database())
-          AND pid IS DISTINCT FROM pg_catalog.pg_backend_pid()) THEN
-        RAISE EXCEPTION 'rollback authority protocol is busy' USING ERRCODE='55P03';
-    END IF;
-    PERFORM kaname.authority_protocol_drain();
-END
-$delivery_authority$;
-`)
-		w.WriteString(migrations.SectionMarkerStem + "StatementEnd\n")
-		w.WriteString("SET LOCAL lock_timeout = '1s';\n")
+		writeRollbackAuthority(w)
 	} else if (latest >= roleOutputReservationVersion && oldest < roleOutputReservationVersion) ||
 		(latest >= bearerLetterRetentionVersion && oldest < bearerLetterRetentionVersion) ||
 		(latest >= registrationCarrierVersion && oldest < registrationCarrierVersion) ||
@@ -407,6 +481,7 @@ END
 $delivery_history$;
 `, predecessor, strings.Join(versions, ","), predecessor)
 	w.WriteString(migrations.SectionMarkerStem + "StatementEnd\n")
+	writeRollbackDependencies(w, affected)
 	var locks []string
 	for _, table := range deliveryRollbackTables {
 		if slices.Contains(affected, table.name) {
