@@ -307,40 +307,62 @@ assert_api_pods() {
 }
 
 assert_no_installation_jobs() {
-  local uid=$1
-  kn get jobs -o json | jq -e --arg uid "$uid" '
-    all(.items[];
+  local uid=$1 jobs rc
+  jobs=$(kn get jobs -o json) || { rc=$?; echo 'provenance: jobs-read' >&2; return "$rc"; }
+  jq -e --arg uid "$uid" '
+    (.items | type == "array") and all(.items[];
       .metadata.name != "kaname-db-check" and
       .metadata.labels["install.kaname.cloud/instance"] != $uid and
-      all(.metadata.ownerReferences[]?; .uid != $uid))' >/dev/null
+      all(.metadata.ownerReferences[]?; .uid != $uid))' <<< "$jobs" >/dev/null ||
+    { rc=$?; echo 'provenance: installation-job' >&2; return "$rc"; }
 }
 
 assert_provenance() {
-  local installation uid reported_image deployment pods
-  installation=$(kn get kanameinstallation/kaname -o json)
-  uid=$(jq -er '.metadata.uid' <<< "$installation")
-  jq -e '
-    . as $installation | .metadata.generation as $generation | .status.observedGeneration == $generation and
-    all(.status.inventory[]; .kind != "Job") and
-    all(("DatabaseReady", "MigrationsReady", "Ready"); . as $condition |
-      $installation.status.conditions | any(.[]; .type == $condition and .status == "True" and .observedGeneration == $generation))' <<< "$installation" >/dev/null
-  reported_image=$(jq -er '.status.image // error("KanameInstallation did not report the deployed image ID")' <<< "$installation")
-  deployment=$(kn get deploy/kaname-api -o json)
-  assert_api_deployment "$product_image" "$api_replicas" "$deployment"
-  pods=$(api_pods_for_current_revision "$uid" "$deployment")
-  assert_api_pods "$product_image" "$api_replicas" "$pods" "$reported_image"
-  assert_no_installation_jobs "$uid"
+  local installation uid reported_image deployment pods rc
+  installation=$(kn get kanameinstallation/kaname -o json) ||
+    { rc=$?; echo 'provenance: installation-read' >&2; return "$rc"; }
+  # Diagnose the exact read used for acceptance. A later GET can already
+  # describe a different reconciliation. Never print the installation.
+  uid=$(jq -er '.metadata.uid | strings | select(length > 0)' <<< "$installation") ||
+    { rc=$?; echo 'provenance: installation-uid' >&2; return "$rc"; }
+  reported_image=$(jq -er '
+    .metadata.generation as $generation |
+    if ($generation | type) != "number" or $generation < 1 or .status.observedGeneration != $generation then
+      error("provenance: installation-generation")
+    elif (.status.inventory | type) != "array" or any(.status.inventory[]; .kind == "Job") then
+      error("provenance: inventory-job")
+    else . end |
+    reduce ("DatabaseReady", "MigrationsReady", "Ready") as $condition (.;
+      [.status.conditions[]? | select(.type == $condition)] as $matches |
+      if ($matches | length) != 1 or $matches[0].status != "True" or $matches[0].observedGeneration != $generation
+      then error("provenance: \($condition) at generation \($generation)")
+      else . end) |
+    if (.status.image | type) == "string" and (.status.image | length) > 0 then .status.image
+    else error("provenance: installation-image") end' <<< "$installation") || return
+  deployment=$(kn get deploy/kaname-api -o json) ||
+    { rc=$?; echo 'provenance: deployment-read' >&2; return "$rc"; }
+  assert_api_deployment "$product_image" "$api_replicas" "$deployment" ||
+    { rc=$?; echo 'provenance: deployment' >&2; return "$rc"; }
+  pods=$(api_pods_for_current_revision "$uid" "$deployment") ||
+    { rc=$?; echo 'provenance: pods-read' >&2; return "$rc"; }
+  assert_api_pods "$product_image" "$api_replicas" "$pods" "$reported_image" ||
+    { rc=$?; echo 'provenance: pods' >&2; return "$rc"; }
+  assert_no_installation_jobs "$uid" || return
   if [[ $profile = cnpg* ]]; then
     local replicas=1
     if [[ $profile = cnpg-ha ]]; then replicas=3; fi
     kn get cluster.postgresql.cnpg.io/kaname-pg -o json | jq -e --argjson replicas "$replicas" '
-      .spec.instances == $replicas and .status.readyInstances == $replicas and .status.currentPrimary != ""' >/dev/null
+      .spec.instances == $replicas and .status.readyInstances == $replicas and
+      (.status.currentPrimary | type == "string" and length > 0)' >/dev/null ||
+        { rc=$?; echo 'provenance: cnpg-cluster' >&2; return "$rc"; }
     kn get pod -l cnpg.io/cluster=kaname-pg -o json | jq -e --argjson replicas "$replicas" '
-      ([.items[] | select(any(.status.conditions[]?; .type == "Ready" and .status == "True")) | .spec.nodeName] | unique | length) == $replicas' >/dev/null
+      ([.items[] | select(any(.status.conditions[]?; .type == "Ready" and .status == "True")) | .spec.nodeName] | unique | length) == $replicas' >/dev/null ||
+        { rc=$?; echo 'provenance: cnpg-nodes' >&2; return "$rc"; }
   else
     local cnpg_crd
-    cnpg_crd=$(k get crd/clusters.postgresql.cnpg.io --ignore-not-found -o name)
-    test -z "$cnpg_crd"
+    cnpg_crd=$(k get crd/clusters.postgresql.cnpg.io --ignore-not-found -o name) ||
+      { rc=$?; echo 'provenance: cnpg-crd-read' >&2; return "$rc"; }
+    if [[ -n $cnpg_crd ]]; then echo 'provenance: cnpg-crd' >&2; return 1; fi
   fi
   if [[ $profile = external-csi ]]; then
     local fallback
@@ -353,12 +375,14 @@ assert_provenance() {
       all(.items[]; .spec | mounted("authn"; {secretsStoreCSI:{name:"kaname-app-authn"}}) and
         mounted("database"; $credentials.runtime.source) and mounted("migration-database"; $credentials.migrator.source) and
         mounted("role-writer"; $credentials.roleWriter.source) and
-        ([.volumes[] | select(.csi.driver == "csi.cert-manager.io")] | length) == 9)' <<< "$pods" >/dev/null
-    fallback=$(kn get secrets kaname-runtime kaname-migrator kaname-role-writer --ignore-not-found -o name)
-    test -z "$fallback"
+        ([.volumes[] | select(.csi.driver == "csi.cert-manager.io")] | length) == 9)' <<< "$pods" >/dev/null ||
+      { rc=$?; echo 'provenance: csi-mounts' >&2; return "$rc"; }
+    fallback=$(kn get secrets kaname-runtime kaname-migrator kaname-role-writer --ignore-not-found -o name) ||
+      { rc=$?; echo 'provenance: csi-fallback-read' >&2; return "$rc"; }
+    if [[ -n $fallback ]]; then echo 'provenance: csi-fallback' >&2; return 1; fi
   fi
   jq -c '{generation:.metadata.generation,readyReplicas:.status.readyReplicas,image:.status.image,
-    phases:[.status.conditions[] | {type,reason,status,lastTransitionTime}]}' <<< "$installation"
+    phases:[.status.conditions[] | {type,reason,status,lastTransitionTime}]}' <<< "$installation" || return
   stamp 'Verified database init container order, completion, and image provenance in all current Pods, with no installation Jobs'
 }
 
