@@ -134,15 +134,20 @@ class Evidence:
 
 
 def operation(writer, reader, step, method, path, bearer, body=None):
+    measure = method == "POST" and path == BINDINGS
+    started_ns = time.monotonic_ns() if measure else None
     status, result = request(writer, step, method, path, bearer, body=body)
+    accepted_ns = time.monotonic_ns() if measure else None
     op_id = result.get("id")
     code = result.get("code")
     outcome = f"HTTP {status}" + (f"/RPC {code}" if type(code) is int else "")
     require(status == 200 and isinstance(op_id, str) and re.fullmatch(r"iop[a-z0-9]+", op_id),
             f"AA-07 {step} did not initiate an operation on {writer.alias} ({outcome})")
     deadline = time.monotonic() + 25
+    polls = 0
     while time.monotonic() < deadline:
         receipt = ok(reader, step + " operation", "/operations/" + op_id, bearer)
+        polls += 1
         require(receipt.get("id") == op_id and type(receipt.get("done")) is bool,
                 f"AA-07 {step} did not return a valid operation receipt on {reader.alias}")
         if receipt["done"]:
@@ -151,6 +156,8 @@ def operation(writer, reader, step, method, path, bearer, body=None):
             suffix = f" (RPC {code})" if type(code) is int else ""
             require(error is None and isinstance(receipt.get("response"), dict),
                     f"AA-07 {step} did not complete successfully on {reader.alias}{suffix}")
+            if measure:
+                rights.report_binding_create_timing("session-access-create-binding", started_ns, accepted_ns, polls)
             print(f"AA-07 {step} confirmed across {writer.alias} and {reader.alias}", file=sys.stderr, flush=True)
             return op_id, receipt["response"]
         time.sleep(0.2)

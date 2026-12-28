@@ -114,12 +114,25 @@ def remaining(deadline, description):
     return min(seconds, 10)
 
 
+def report_binding_create_timing(scenario, started_ns, accepted_ns, polls):
+    """Report client elapsed time through receipt verification, including polling."""
+    receipt_ns = time.monotonic_ns()
+    print(f"{scenario} accept_ms={(accepted_ns - started_ns) / 1_000_000:.3f} "
+          f"receipt_ms={(receipt_ns - started_ns) / 1_000_000:.3f} polls={polls}",
+          file=sys.stderr, flush=True)
+
+
 def operation(front, method, path, bearer, body, deadline):
     route = diagnostic_route(path)
     accept_http = poll_http = rpc_status = None
     serialization_conflict = False
+    measure = method == "POST" and path == BINDINGS
+    polls = 0
     try:
-        accept_http, doc = front.json(method, path, bearer, body=body, timeout=remaining(deadline, route))
+        timeout = remaining(deadline, route)
+        started_ns = time.monotonic_ns() if measure else None
+        accept_http, doc = front.json(method, path, bearer, body=body, timeout=timeout)
+        accepted_ns = time.monotonic_ns() if measure else None
         op_id = doc.get("id")
         if accept_http != 200 or not isinstance(op_id, str) or not re.fullmatch(r"iop[a-z0-9]+", op_id):
             if accept_http != 200:
@@ -128,6 +141,7 @@ def operation(front, method, path, bearer, body, deadline):
         poll_path = f"/operations/{op_id}"
         while True:
             poll_http, doc = front.json("GET", poll_path, bearer, timeout=remaining(deadline, route))
+            polls += 1
             if poll_http != 200:
                 rpc_status = doc.get("code")
                 raise CheckFailed(f"GET {diagnostic_route(poll_path)} returned HTTP {poll_http}")
@@ -148,6 +162,8 @@ def operation(front, method, path, bearer, body, deadline):
                     raise CheckFailed(f"{method} {route} operation failed{detail}")
                 if not isinstance(doc.get("response"), dict):
                     raise CheckFailed(f"{method} {route} operation completed without a result")
+                if measure:
+                    report_binding_create_timing("binding-rights-create-binding", started_ns, accepted_ns, polls)
                 return op_id, doc["response"]
             time.sleep(POLL_SECONDS)
     except CheckFailed as error:

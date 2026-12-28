@@ -690,6 +690,72 @@ class AccessTest(unittest.TestCase):
             access.operation(writer, reader, "test", "POST", "/public-action", "unused")
         self.assertNotIn("private fixture detail", str(failure.exception))
 
+    def test_cross_replica_binding_create_timing_includes_the_existing_poll_loop(self):
+        op_id = "iopfixture"
+        result = {"id": "acbfixture"}
+        writer = SimpleNamespace(alias="B2", front=Mock())
+        reader = SimpleNamespace(alias="C", front=Mock())
+        now = 1_000_000_000
+
+        def respond(spent, response):
+            nonlocal now
+            now += spent
+            return 200, response
+
+        def sleep(seconds):
+            nonlocal now
+            now += int(seconds * 1_000_000_000)
+
+        writer.front.json.side_effect = lambda *_a, **_kw: respond(2_500_000, {"id": op_id})
+        receipts = iter(({"id": op_id, "done": False}, {"id": op_id, "done": True, "response": result}))
+        reader.front.json.side_effect = lambda *_a, **_kw: respond(4_000_000, next(receipts))
+        err, out = StringIO(), StringIO()
+        with (patch.object(access.time, "monotonic_ns", side_effect=lambda: now),
+              patch.object(access.time, "sleep", side_effect=sleep), redirect_stderr(err), redirect_stdout(out)):
+            self.assertEqual(access.operation(writer, reader, "create accessBindings", "POST", access.BINDINGS,
+                                              "fixture-bearer", {}), (op_id, result))
+        writer.front.json.assert_called_once_with("POST", access.BINDINGS, "fixture-bearer", body={})
+        self.assertEqual([call.args[:2] for call in reader.front.json.call_args_list],
+                         [("GET", "/operations/" + op_id)] * 2)
+        self.assertEqual(err.getvalue().splitlines(), [
+            "session-access-create-binding accept_ms=2.500 receipt_ms=210.500 polls=2",
+            "AA-07 create accessBindings confirmed across B2 and C",
+        ])
+        self.assertEqual(out.getvalue(), "")
+
+    def test_cross_replica_binding_create_timing_requires_a_successful_matching_receipt(self):
+        op_id = "iopfixture"
+        accepted = (200, {"id": op_id})
+        done = {"id": op_id, "done": True, "response": {"id": "acbfixture"}}
+        cases = {
+            "failed POST": [(503, {"id": op_id}), (200, done)],
+            "failed poll": [accepted, (503, done)],
+            "wrong receipt": [accepted, (200, {**done, "id": "iopother"})],
+            "nonboolean done": [accepted, (200, {**done, "done": 1})],
+            "failed operation": [accepted, (200, {**done, "error": {"code": 14, "message": "fixture detail"}})],
+            "missing result": [accepted, (200, {**done, "response": None})],
+        }
+        for name, ((status, start), (poll_status, receipt)) in cases.items():
+            err = StringIO()
+            with self.subTest(name=name), redirect_stderr(err), self.assertRaises(journey.Failed):
+                access.operation(self.pod(status, start), self.pod(poll_status, receipt),
+                                 "fixture", "POST", access.BINDINGS, "fixture-bearer", {})
+            self.assertEqual(err.getvalue(), "")
+
+    def test_other_cross_replica_operations_do_not_emit_binding_create_timing(self):
+        op_id = "iopfixture"
+        writer = self.pod(200, {"id": op_id})
+        reader = self.pod(200, {"id": op_id, "done": True, "response": {}})
+        for method, path in (("POST", "/iam/v1/roles"), ("DELETE", access.BINDINGS + "/acbfixture"),
+                             ("POST", access.BINDINGS + "?fixture=true")):
+            err = StringIO()
+            with (self.subTest(method=method, path=path), redirect_stderr(err),
+                  patch.object(access.time, "monotonic_ns") as clock):
+                self.assertEqual(access.operation(writer, reader, "fixture", method, path, "fixture-bearer"),
+                                 (op_id, {}))
+                clock.assert_not_called()
+                self.assertEqual(err.getvalue(), "AA-07 fixture confirmed across B2 and B2\n")
+
     def test_provenance_requires_each_binding_and_its_exact_derivation(self):
         expected = {"direct": ("DIRECT", ""), "indirect": ("GROUP", "group-fixture")}
         direct = {**self.common, "bindingId": "direct", "derivation": "DIRECT"}

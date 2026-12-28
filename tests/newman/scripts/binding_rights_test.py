@@ -159,6 +159,69 @@ class BindingRightsTest(unittest.TestCase):
         with patch.object(rights, "token_for", stand.token_for), patch.object(rights, "POLL_SECONDS", 0.001):
             return rights.run(stand, None, None, {}, timeout, **kwargs)
 
+    def test_binding_create_timing_includes_the_existing_poll_loop(self):
+        front, op_id = Mock(), "iopfixture"
+        result = {"id": BINDING_ID}
+        responses = iter(((1_250_000, (200, {"id": op_id})),
+                          (2_000_000, (200, {"id": op_id, "done": False})),
+                          (3_000_000, (200, {"id": op_id, "done": True, "response": result}))))
+        now = 1_000_000_000
+
+        def respond(*args, **kwargs):
+            nonlocal now
+            spent, response = next(responses)
+            now += spent
+            return response
+
+        def sleep(seconds):
+            nonlocal now
+            now += int(seconds * 1_000_000_000)
+
+        front.json.side_effect = respond
+        err, out = io.StringIO(), io.StringIO()
+        with (patch.object(rights.time, "monotonic_ns", side_effect=lambda: now),
+              patch.object(rights.time, "sleep", side_effect=sleep),
+              redirect_stderr(err), redirect_stdout(out)):
+            self.assertEqual(rights.operation(front, "POST", rights.BINDINGS, "fixture-bearer", {},
+                                              rights.time.monotonic() + 1), (op_id, result))
+        self.assertEqual([call.args[:2] for call in front.json.call_args_list],
+                         [("POST", rights.BINDINGS), ("GET", "/operations/" + op_id),
+                          ("GET", "/operations/" + op_id)])
+        self.assertEqual(err.getvalue(), "binding-rights-create-binding accept_ms=1.250 receipt_ms=206.250 polls=2\n")
+        self.assertEqual(out.getvalue(), "")
+
+    def test_binding_create_timing_requires_a_successful_matching_receipt(self):
+        op_id = "iopfixture"
+        accepted = (200, {"id": op_id})
+        done = {"id": op_id, "done": True, "response": {"id": BINDING_ID}}
+        cases = {
+            "failed POST": [(503, {"id": op_id})],
+            "failed poll": [accepted, (503, done)],
+            "wrong receipt": [accepted, (200, {**done, "id": "iopother"})],
+            "nonboolean done": [accepted, (200, {**done, "done": 1})],
+            "failed operation": [accepted, (200, {**done, "error": {"code": 14, "message": "fixture detail"}})],
+            "missing result": [accepted, (200, {**done, "response": None})],
+        }
+        for name, replies in cases.items():
+            front, err = Mock(), io.StringIO()
+            front.json.side_effect = replies
+            with self.subTest(name=name), redirect_stderr(err), self.assertRaises(rights.OperationFailed):
+                rights.operation(front, "POST", rights.BINDINGS, "fixture-bearer", {}, rights.time.monotonic() + 1)
+            self.assertEqual(err.getvalue(), "")
+
+    def test_other_operations_do_not_emit_binding_create_timing(self):
+        op_id = "iopfixture"
+        for method, path in (("POST", rights.ROLES), ("DELETE", rights.BINDINGS + "/" + BINDING_ID),
+                             ("POST", rights.BINDINGS + "?fixture=true")):
+            front, err = Mock(), io.StringIO()
+            front.json.side_effect = [(200, {"id": op_id}), (200, {"id": op_id, "done": True, "response": {}})]
+            with (self.subTest(method=method, path=path), redirect_stderr(err),
+                  patch.object(rights.time, "monotonic_ns") as clock):
+                self.assertEqual(rights.operation(front, method, path, "fixture-bearer", {},
+                                                  rights.time.monotonic() + 1), (op_id, {}))
+                clock.assert_not_called()
+                self.assertEqual(err.getvalue(), "")
+
     def test_reports_two_distinct_observed_transitions(self):
         stand = Stand()
         result = self.run_probe(stand)
