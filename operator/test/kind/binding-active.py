@@ -16,6 +16,7 @@ from statistics import median
 import subprocess
 import sys
 import time
+import traceback
 
 INSTALLATION = "kanameinstallation.install.kaname.cloud/kaname"
 DEPLOYMENT = "deployment.apps/kaname-api"
@@ -55,6 +56,21 @@ def tooling(name):
 
 class Failed(Exception):
     pass
+
+
+def trial_check_location(error, cohort, trial):
+    # The workflow pins the source revision. Report the validator and
+    # assertion line on that revision, never exception text, data or paths.
+    location = "benchmark"
+    for frame, line in traceback.walk_tb(error.__traceback__):
+        name = frame.f_code.co_name
+        if name in ("require", "exact") or not name.isidentifier():
+            continue
+        if frame.f_globals is cohort.__dict__:
+            location = f"cohort.{name}:{line}"
+        elif frame.f_globals is trial.__dict__:
+            location = f"trial.{name}:{line}"
+    return location
 
 
 def expect(condition, message):
@@ -407,6 +423,7 @@ class Installation:
         write(admission_path, [])
         rejected = []
         history = {}
+        iteration = None
         try:
             with trial.TrialDiagnostics(self, pods) as observer:
                 for iteration in range(4):
@@ -495,8 +512,11 @@ class Installation:
                     expect(checker.aligned_fixture(batch["initial_fixture"], ids) == evidence["fixture"]
                            == checker.aligned_fixture(batch["fixture"], ids),
                            "The measured owner binding fixture changed")
-        except trial.TrialDiagnosticsError as exc:
-            raise Failed("Incomplete trial resource observations") from exc
+        except (trial.TrialDiagnosticsError, ValueError, TypeError, KeyError, IndexError) as exc:
+            detail = ("Incomplete trial resource observations" if isinstance(exc, trial.TrialDiagnosticsError)
+                      else "Invalid trial evidence")
+            location = trial_check_location(exc, checker, trial)
+            raise Failed(f"{detail} (replicas={replicas}, iteration={iteration}, check={location})") from None
         write(trial_path, evidence)
         expect(self.ready(replicas) == pods and workers == set(pods),
                "Not all ready replicas completed measured work")

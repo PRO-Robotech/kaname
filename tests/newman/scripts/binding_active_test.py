@@ -378,6 +378,43 @@ class BindingAdmissionTest(unittest.TestCase):
                    if call.args[0].name == "binding-trial-admissions-3.json"]
         self.assertEqual(records, [[]])
 
+    def test_invalid_repeat_reports_the_check_and_stops_without_replacement(self):
+        site, observer, steps, _, _ = self.synthetic_benchmark()
+        steps[1][3]["outside_work_end"] = "synthetic-private-value"
+        site.query.side_effect = [deepcopy(item) for step in steps for item in step]
+        with self.assertRaises(active.Failed) as failure:
+            site.benchmark(3)
+        self.assertRegex(str(failure.exception),
+                         r"^Invalid trial evidence \(replicas=3, iteration=1, check=cohort\.comparable_background:\d+\)$")
+        self.assertEqual(observer.finish.call_count, 1)
+        self.assertEqual(site.query.call_count, 8)
+
+    def test_unknown_observer_value_error_does_not_disclose_its_message(self):
+        site, observer, steps, _, _ = self.synthetic_benchmark()
+        site.query.side_effect = [deepcopy(item) for step in steps for item in step]
+        observer.finish.side_effect = ValueError("synthetic-private-value")
+        with self.assertRaises(active.Failed) as failure:
+            site.benchmark(3)
+        self.assertEqual(str(failure.exception),
+                         "Invalid trial evidence (replicas=3, iteration=1, check=benchmark)")
+        self.assertEqual(observer.finish.call_count, 1)
+
+    def test_background_failures_have_distinct_public_check_locations(self):
+        checker, trial = active.tooling("cohort"), active.tooling("trial")
+        _, _, _, _, batches = self.synthetic_benchmark()
+        locations = set()
+        for key in ("other_acks", "other_attempts", "other_resource_work"):
+            batch = batches[1] | {key: 1}
+            with self.subTest(key=key):
+                try:
+                    checker.comparable_background(batch, batch["enqueued_us"],
+                                                  max(row["ack_us"] for row in batch["receipts"]))
+                except ValueError as exc:
+                    locations.add(active.trial_check_location(exc, checker, trial))
+                else:
+                    self.fail("background interference was accepted")
+        self.assertEqual(len(locations), 3)
+
     def test_sweep_window_closes_during_snapshot_then_one_group_is_submitted(self):
         site, observer, steps, refused, batches = self.synthetic_benchmark()
         events = []

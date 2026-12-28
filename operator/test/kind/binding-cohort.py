@@ -596,22 +596,30 @@ def comparable_background(batch, submitted, last):
         exact(boundary, BACKGROUND_FIELDS)
         require(all(natural(boundary[key], 1) for key in ("at_us", "sweep_us", "p8_started_us", "p8_finished_us"))
                 and boundary["p8_started_us"] < boundary["p8_finished_us"] <= boundary["at_us"]
-                and boundary["sweep_us"] <= boundary["at_us"]
-                and identifier(PASS, boundary["p8_pass"]) and boundary["p8_converged"] is True
-                and all(natural(boundary[key]) and boundary[key] == 0 for key in BACKGROUND_QUEUES),
+                and boundary["sweep_us"] <= boundary["at_us"], "inconsistent background scheduler timestamps")
+        require(identifier(PASS, boundary["p8_pass"]) and boundary["p8_converged"] is True,
+                "missing successful background P8 at the trial boundary")
+        require(all(natural(boundary[key]) and boundary[key] == 0 for key in BACKGROUND_QUEUES),
                 "unsettled background work at a trial boundary")
     require(start["at_us"] == submitted and last <= end["at_us"]
             and submitted + RELEASE_MARGIN_US <= min(start["sweep_us"] + SWEEP_PERIOD_US,
                                                     start["p8_started_us"] + P8_PERIOD_US),
             "trial was released outside its background admission window")
-    require(all(start[key] == end[key] for key in SCHEDULE)
-            and identifier(FINGERPRINT, start["selector_work_fingerprint"])
-            and start["selector_work_fingerprint"] == end["selector_work_fingerprint"]
-            and identifier(FINGERPRINT, batch["outside_work_start"])
-            and batch["outside_work_start"] == batch["outside_work_end"]
-            and all(natural(batch[key]) and batch[key] == 0
-                    for key in ("other_acks", "other_attempts", "other_resource_work")),
-            "background work changed during the trial")
+    require(start["sweep_us"] == end["sweep_us"], "background selector sweep overlapped the trial")
+    require(all(start[key] == end[key] for key in SCHEDULE if key != "sweep_us"),
+            "background P8 overlapped the trial")
+    require(identifier(FINGERPRINT, start["selector_work_fingerprint"])
+            and start["selector_work_fingerprint"] == end["selector_work_fingerprint"],
+            "background selector work changed during the trial")
+    require(identifier(FINGERPRINT, batch["outside_work_start"])
+            and batch["outside_work_start"] == batch["outside_work_end"],
+            "background binding work changed outside the cohort")
+    require(natural(batch["other_acks"]) and batch["other_acks"] == 0,
+            "background ACKs outside the cohort")
+    require(natural(batch["other_attempts"]) and batch["other_attempts"] == 0,
+            "background attempts outside the cohort")
+    require(natural(batch["other_resource_work"]) and batch["other_resource_work"] == 0,
+            "background resource work during the trial")
 
 
 def attempt_breakdown(attempts):
