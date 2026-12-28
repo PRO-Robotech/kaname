@@ -4,12 +4,13 @@
 
 """Check AA-07 and AA-08 topology, API outcomes and evidence."""
 
-from contextlib import ExitStack, contextmanager, redirect_stderr
+from contextlib import ExitStack, contextmanager, redirect_stderr, redirect_stdout
 from importlib.util import module_from_spec, spec_from_file_location
 from io import StringIO
 import json
 from itertools import cycle
 from pathlib import Path
+import re
 import sys
 from threading import Event
 from types import SimpleNamespace
@@ -57,6 +58,117 @@ class ReplacementTest(unittest.TestCase):
                       {"a": "source", "b": "peer1", "c": "peer2"}):
             with self.subTest(after=after), self.assertRaises(journey.Failed):
                 active.select_replacement(initial, after, original)
+
+
+class OperationDiagnosticTest(unittest.TestCase):
+    operation_id = "iopfixtureonly"
+    account_id = "acc" + "a" * 17
+    bearer = "synthetic-private-bearer"
+    phase = "client_assertion"
+    replica = "B2"
+    terminal_text = "conflicting concurrent change, the operation was not applied; submit a new request"
+    accepted = (200, {"id": operation_id, "done": False})
+
+    def pod(self, *replies):
+        receipt = active.Receipt("a" * 40)
+        receipt.begin(self.phase)
+        pod = active.Pod("kaname-api-fixture-only", "00000000-0000-0000-0000-000000000000",
+                         self.replica, None, None, receipt)
+        pod.front = Mock(spec=active.rights.PublicFront)
+        pod.front.json.side_effect = replies
+        return pod
+
+    def test_classification_uses_the_same_terminal_text_as_go(self):
+        source = (entry.parents[3] / "internal/errors/errors.go").read_text()
+        match = re.search(r'SerializationConflictTerminalText\s*=\s*("[^"]*"(?:\s*\+\s*"[^"]*")*)', source)
+        self.assertIsNotNone(match)
+        self.assertEqual("".join(re.findall(r'"([^"]*)"', match.group(1))),
+                         active.rights.SERIALIZATION_CONFLICT_TERMINAL_TEXT)
+
+    def failed_journey(self, pod):
+        stderr, stdout = StringIO(), StringIO()
+        with (patch.object(sys, "argv", ["session-active.py", "--environment", "synthetic"]),
+              patch.object(active.signal, "signal"), patch.object(active.os, "umask"),
+              patch.object(active.active, "Installation"),
+              patch.object(active, "run", lambda *_: journey.check_client_assertion(
+                  pod, None, None, self.bearer, self.account_id)),
+              redirect_stderr(stderr), redirect_stdout(stdout)):
+            self.assertEqual(active.main(), 1)
+        self.assertEqual(stdout.getvalue(), "")
+        self.assertEqual(pod.receipt.observations[self.phase], {})
+        prefix = "AA-03/AA-07/AA-08 failed: operation failed "
+        self.assertTrue(stderr.getvalue().startswith(prefix))
+        return json.loads(stderr.getvalue().removeprefix(prefix))
+
+    def test_create_failure_distinguishes_exact_terminal_conflict_without_retry_or_private_output(self):
+        for error, extra, rpc_status, match in (
+            ({"code": 10, "message": self.terminal_text, "details": []}, {}, 10, True),
+            ({"code": 10, "message": "synthetic@example.test"}, {}, 10, False),
+            ({"code": 10, "message": self.terminal_text + " private"}, {}, 10, False),
+            ({"code": 10, "message": "conflicting concurrent change, retry the request"}, {}, 10, False),
+            ("synthetic-private-error", {}, None, False),
+            ({"code": 10, "message": self.terminal_text, "details": ["private"]}, {}, 10, False),
+            ({"code": 10, "message": self.terminal_text}, {"response": {"id": self.account_id}}, 10, False),
+            ({"code": 9, "message": self.terminal_text}, {}, 9, False),
+            ({"code": "10", "message": self.terminal_text}, {}, None, False),
+            ({"code": True, "message": self.terminal_text}, {}, None, False),
+            ({"code": 987654321, "message": self.terminal_text}, {}, None, False),
+        ):
+            with self.subTest(error=error, extra=extra):
+                terminal = {"id": self.operation_id, "done": True, "error": error, **extra}
+                pod = self.pod(self.accepted, (200, terminal))
+                self.assertEqual(self.failed_journey(pod), {
+                    "phase": self.phase, "replica": self.replica, "accept_http": 200, "poll_http": 200,
+                    "rpc_status": rpc_status, "serialization_conflict": match,
+                })
+                post, poll = pod.front.json.call_args_list
+                self.assertEqual(post.args, ("POST", "/iam/v1/serviceAccounts", self.bearer))
+                self.assertEqual(post.kwargs["body"]["accountId"], self.account_id)
+                self.assertEqual(poll.args, ("GET", "/operations/" + self.operation_id, self.bearer))
+                self.assertTrue(all(0 < request.kwargs["timeout"] <= 10 for request in (post, poll)))
+
+    def test_uses_only_allowlisted_labels_and_statuses_on_acceptance_or_poll_failure(self):
+        private = {"id": self.operation_id, "message": "https://fixture.invalid/private", "code": 14}
+        for replies, expected in (
+            (((503, private),), (503, None, 14)),
+            ((self.accepted, (404, {**private, "code": 5})), (200, 404, 5)),
+            ((("private-HTTP", {**private, "code": "private-RPC"}),), (None, None, None)),
+        ):
+            with self.subTest(expected=expected):
+                pod = self.pod(*replies)
+                pod.receipt.phase = "synthetic-private-phase"
+                pod.alias = "synthetic-private-replica"
+                with self.assertRaises(active.rights.CheckFailed) as failure:
+                    pod.operation("private-step", "POST", "/private-route", self.bearer, {})
+                prefix = "operation failed "
+                self.assertTrue(str(failure.exception).startswith(prefix))
+                self.assertEqual(json.loads(str(failure.exception).removeprefix(prefix)), {
+                    "phase": None, "replica": None, "accept_http": expected[0], "poll_http": expected[1],
+                    "rpc_status": expected[2], "serialization_conflict": False,
+                })
+                self.assertEqual(pod.front.json.call_count, len(replies))
+
+    def test_operation_preserves_the_total_deadline_and_poll_interval(self):
+        pod = self.pod(self.accepted, self.accepted)
+        with (patch.object(active.time, "monotonic", side_effect=[0, 0, 29.5, 30]),
+              patch.object(active.time, "sleep") as sleep):
+            self.assertEqual(self.failed_journey(pod), {
+                "phase": self.phase, "replica": self.replica, "accept_http": 200, "poll_http": 200,
+                "rpc_status": None, "serialization_conflict": False,
+            })
+        self.assertEqual([(request.args[0], request.kwargs["timeout"])
+                          for request in pod.front.json.call_args_list], [("POST", 10), ("GET", 0.5)])
+        sleep.assert_called_once_with(0.2)
+
+    def test_operation_success_keeps_the_record_and_response(self):
+        response = {"id": "sva" + "s" * 17}
+        pod = self.pod(self.accepted, (200, {"id": self.operation_id, "done": True, "response": response}))
+        stderr = StringIO()
+        with redirect_stderr(stderr):
+            result = pod.operation("create service account", "POST", "/iam/v1/serviceAccounts", self.bearer, {})
+        self.assertIs(result, response)
+        self.assertEqual(pod.receipt.observations[self.phase], {("B2", 200): 1})
+        self.assertEqual(stderr.getvalue(), "AA-08 create service account on B2 returned HTTP 200\n")
 
 
 class ReceiptTest(unittest.TestCase):

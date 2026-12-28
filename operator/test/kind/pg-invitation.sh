@@ -1737,7 +1737,7 @@ pg_verify_invitation_upgrade() (
   pg_invitation_applied "$invitation_versions"
   invitation_history=$(pg_invitation_history)
   test "$(jq -c --argjson version "$pg_invitation_before" 'map(select(.version_id <= $version))' <<< "$invitation_history")" = "$previous_history"
-  pg_wait 35 'both original replicas refusing 063000 and leaving ready endpoints' pg_invitation_probe_old 503
+  pg_wait 35 "both original replicas refusing $pg_invitation_after and leaving ready endpoints" pg_invitation_probe_old 503
   current_catalog=$(pg_invitation_catalog pg_invitation_admin)
   pg_invitation_catalog_matches "$pg_invitation_after" <<< "$current_catalog"
   test "$(jq -cS 'map_values(del(.body))' <<< "$current_catalog")" = "$(jq -cS 'map_values(del(.body))' <<< "$previous_catalog")"
@@ -1907,7 +1907,7 @@ pg_verify_invitation_upgrade() (
     "$carrier_history" "$current_registration" "$current_carrier" "$pg_invitation_registration" "$retention_after_down"
   pg_invitation_applied "$registration_versions"
   pg_invitation_preserved "$registration_history" "$current_catalog" "$current_registration" "$previous_carrier" "$retention_after_down"
-  pg_wait 25 'the same compatible process serving after Down to 064500' \
+  pg_wait 25 "the same compatible process serving after Down to $pg_invitation_registration" \
     pg_invitation_probe "$new_pod" "$new_process" "$new_port" 200
   pg_invitation_lock_state init "$pg_lock_key" "$pg_lock_namespace" true
 
@@ -1915,7 +1915,7 @@ pg_verify_invitation_upgrade() (
     "$registration_history" "$current_registration" "$previous_carrier" "$pg_invitation_before" "$retention_after_down"
   pg_invitation_applied "$invitation_versions"
   pg_invitation_preserved "$invitation_history" "$current_catalog" "$previous_registration" "$previous_carrier" "$retention_after_down"
-  pg_wait 25 'the same compatible process serving after Down to 063000' \
+  pg_wait 25 "the same compatible process serving after Down to $pg_invitation_after" \
     pg_invitation_probe "$new_pod" "$new_process" "$new_port" 200
 
   pg_invitation_down_step "${pg_invitation_after}_invitation_delivery" "$pg_invitation_before" \

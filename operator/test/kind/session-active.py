@@ -222,7 +222,24 @@ class Pod:
         return listeners[0]
 
     def operation(self, step, method, path, bearer, body):
-        _, result = rights.operation(self.front, method, path, bearer, body, time.monotonic() + 30)
+        try:
+            _, result = rights.operation(self.front, method, path, bearer, body, time.monotonic() + 30)
+        except rights.OperationFailed as error:
+            if self.receipt is None:
+                raise
+            phase = self.receipt.phase
+            phase = phase if type(phase) is str and phase in PHASES else None
+            alias = self.alias
+            replica = alias if phase is not None and type(alias) is str and alias in PHASES[phase][1] else None
+            diagnostic = {
+                "phase": phase,
+                "replica": replica,
+                "accept_http": error.accept_http,
+                "poll_http": error.poll_http,
+                "rpc_status": error.rpc_status,
+                "serialization_conflict": error.serialization_conflict,
+            }
+            raise rights.CheckFailed("operation failed " + json.dumps(diagnostic, sort_keys=True)) from None
         self.record(step, 200)
         return result
 

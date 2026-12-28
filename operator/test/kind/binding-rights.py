@@ -33,10 +33,23 @@ ROLES = "/iam/v1/roles"
 BINDINGS = "/iam/v1/accessBindings"
 READER_LABEL = "ci-binding-reader"
 DENIED = {(403, 7), (404, 5)}
+# Keep in sync with SerializationConflictTerminalText in internal/errors/errors.go.
+SERIALIZATION_CONFLICT_TERMINAL_TEXT = (
+    "conflicting concurrent change, the operation was not applied; submit a new request"
+)
 
 
 class CheckFailed(Exception):
     pass
+
+
+class OperationFailed(CheckFailed):
+    def __init__(self, message, accept_http, poll_http, rpc_status, serialization_conflict):
+        super().__init__(message)
+        self.accept_http = accept_http if type(accept_http) is int and 100 <= accept_http <= 599 else None
+        self.poll_http = poll_http if type(poll_http) is int and 100 <= poll_http <= 599 else None
+        self.rpc_status = rpc_status if type(rpc_status) is int and 0 <= rpc_status <= 16 else None
+        self.serialization_conflict = serialization_conflict
 
 
 def diagnostic_route(path):
@@ -103,25 +116,42 @@ def remaining(deadline, description):
 
 def operation(front, method, path, bearer, body, deadline):
     route = diagnostic_route(path)
-    code, doc = front.json(method, path, bearer, body=body, timeout=remaining(deadline, route))
-    op_id = doc.get("id")
-    if code != 200 or not isinstance(op_id, str) or not re.fullmatch(r"iop[a-z0-9]+", op_id):
-        raise CheckFailed(f"{method} {route} did not return an operation (HTTP {code})")
-    poll_path = f"/operations/{op_id}"
-    while True:
-        doc = get(front, poll_path, bearer, remaining(deadline, route))
-        if doc.get("id") != op_id or type(doc.get("done")) is not bool:
-            raise CheckFailed(f"{method} {route} returned an invalid operation receipt")
-        if doc["done"]:
-            error = doc.get("error")
-            if error is not None:
-                code = error.get("code") if isinstance(error, dict) else None
-                detail = f" with code {code}" if type(code) is int else ""
-                raise CheckFailed(f"{method} {route} operation failed{detail}")
-            if not isinstance(doc.get("response"), dict):
-                raise CheckFailed(f"{method} {route} operation completed without a result")
-            return op_id, doc["response"]
-        time.sleep(POLL_SECONDS)
+    accept_http = poll_http = rpc_status = None
+    serialization_conflict = False
+    try:
+        accept_http, doc = front.json(method, path, bearer, body=body, timeout=remaining(deadline, route))
+        op_id = doc.get("id")
+        if accept_http != 200 or not isinstance(op_id, str) or not re.fullmatch(r"iop[a-z0-9]+", op_id):
+            if accept_http != 200:
+                rpc_status = doc.get("code")
+            raise CheckFailed(f"{method} {route} did not return an operation (HTTP {accept_http})")
+        poll_path = f"/operations/{op_id}"
+        while True:
+            poll_http, doc = front.json("GET", poll_path, bearer, timeout=remaining(deadline, route))
+            if poll_http != 200:
+                rpc_status = doc.get("code")
+                raise CheckFailed(f"GET {diagnostic_route(poll_path)} returned HTTP {poll_http}")
+            if doc.get("id") != op_id or type(doc.get("done")) is not bool:
+                raise CheckFailed(f"{method} {route} returned an invalid operation receipt")
+            if doc["done"]:
+                error = doc.get("error")
+                if error is not None:
+                    if isinstance(error, dict):
+                        rpc_status = error.get("code")
+                        serialization_conflict = (
+                            type(rpc_status) is int and rpc_status == 10
+                            and error.get("message") == SERIALIZATION_CONFLICT_TERMINAL_TEXT
+                            and error.get("details", []) == []
+                            and doc.get("response") is None and doc.get("metadata") is None
+                        )
+                    detail = f" with code {rpc_status}" if type(rpc_status) is int else ""
+                    raise CheckFailed(f"{method} {route} operation failed{detail}")
+                if not isinstance(doc.get("response"), dict):
+                    raise CheckFailed(f"{method} {route} operation completed without a result")
+                return op_id, doc["response"]
+            time.sleep(POLL_SECONDS)
+    except CheckFailed as error:
+        raise OperationFailed(str(error), accept_http, poll_http, rpc_status, serialization_conflict) from None
 
 
 def unique_row(front, collection, bearer, query, expected, deadline):
