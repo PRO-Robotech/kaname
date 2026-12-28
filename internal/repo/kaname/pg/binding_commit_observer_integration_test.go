@@ -49,6 +49,9 @@ func TestBindingRegistrationCommitObserver(t *testing.T) {
 	require.NoError(t, err)
 	dsn = pgtest.WithSearchPath(dsn, "kaname,public")
 	require.NoError(t, pgtest.Goose(migrations.FS)(ctx, dsn))
+	t.Run("selector-role", func(t *testing.T) {
+		testBindingObserverRoleOrder(t, ctx, dsn, schema, run)
+	})
 	admin, err := pgxpool.New(ctx, dsn)
 	require.NoError(t, err)
 	pgtest.ClosePoolAtEnd(t, admin)
@@ -95,14 +98,7 @@ func TestBindingRegistrationCommitObserver(t *testing.T) {
 	registrar, _, _ := admissionRegistrar(t, r, observed)
 
 	statements := renderBindingCommitObserver(t, ctx, schema, "kaname", run)
-	execBindingCommitObserverSQL(t, ctx, admin, "create P8 marker", `
-		BEGIN;
-		CREATE SCHEMA `+schema+`;
-		COMMENT ON SCHEMA `+schema+` IS 'Kaname Kind AA-11 binding window observer';
-		REVOKE ALL ON SCHEMA `+schema+` FROM PUBLIC;
-		CREATE TABLE `+schema+`.plans (fixture_marker boolean);
-		COMMIT;
-	`)
+	prepareBindingCommitSchema(t, ctx, admin, schema)
 	t.Cleanup(func() {
 		cleanup, stop := context.WithTimeout(context.WithoutCancel(ctx), 8*time.Second)
 		defer stop()
@@ -331,4 +327,16 @@ func requireBindingRegistrationAudit(t *testing.T, ctx context.Context, admin *p
 		WHERE a.event_type='iam.user.registered' AND a.event_payload->>'user_id'=$1
 	`, out.View.User.ID, out.View.User.AccountID, out.View.Session.ID, out.Invited).Scan(&exact))
 	require.True(t, exact, "registration emits one normal audit event with its exact session and transaction")
+}
+
+func prepareBindingCommitSchema(t *testing.T, ctx context.Context, admin *pgxpool.Pool, schema string) {
+	t.Helper()
+	execBindingCommitObserverSQL(t, ctx, admin, "create P8 marker", `
+		BEGIN;
+		CREATE SCHEMA `+schema+`;
+		COMMENT ON SCHEMA `+schema+` IS 'Kaname Kind AA-11 binding window observer';
+		REVOKE ALL ON SCHEMA `+schema+` FROM PUBLIC;
+		CREATE TABLE `+schema+`.plans (fixture_marker boolean);
+		COMMIT;
+	`)
 }

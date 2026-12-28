@@ -898,8 +898,12 @@ def test_active_active_keeps_one_build_and_six_kind_scenarios(own_job):
     assert load["id"] == "active_active" and load["timeout-minutes"] == 60
     assert 'public_quotas(checkout, read("binding-quota.json"))' in (ROOT / ".github/scripts/active-active-report.py").read_text()
     distribution = (ROOT / "operator/test/kind/binding-distribution.sh").read_text()
-    assert distribution.index("binding_active start-census || exit 1") < distribution.index(
-        "binding_scale 3 || exit 1") < distribution.index("binding_clients_start || exit 1")
+    assert (distribution.index("binding_active start-census || exit 1")
+            < distribution.index("binding_scale 3 || exit 1")
+            < distribution.index('binding_start_rights "$environment" || exit 1')
+            < distribution.index("binding_quota_wait before-replacement || exit 1")
+            < distribution.index("binding_active start-commit-observer || exit 1")
+            < distribution.index("binding_clients_start || exit 1"))
     quota_finished = distribution.index("binding_quota_wait restored && binding_quota_finish || exit 1")
     assert distribution.index("binding_clients_start || exit 1") < quota_finished
     for verification in ("binding_active verify || exit 1", "binding_active verify --collect-performance-diagnostics || exit 1"):
@@ -908,12 +912,17 @@ def test_active_active_keeps_one_build_and_six_kind_scenarios(own_job):
     active = (ROOT / "operator/test/kind/binding-active.py").read_text()
     assert active.index('tooling("window-check").check(site)') < active.index('tooling("window").install(site)')
     assert 'stop_census(site)' in active and 'tooling("window").collect(' in active
-    assert active.index('tooling("window").install(site)') < active.index('tooling("commit-observer").install(site)')
+    assert (active.index('tooling("window").install(site)')
+            < active.index('request.action == "start-commit-observer"')
+            < active.index('tooling("commit-observer").install(site)'))
     assert 'for observer in (tooling("commit-observer"), tooling("window")):' in active
     assert 'observer.cleanup(site)' in active
     assert 'with clock.monitor(site, request.start) as proof:' in active
-    assert distribution.index('wait "$binding_observer" || exit 1') < distribution.index(
-        'binding_active registration-commits || exit 1') < distribution.index('binding_clients_merge || exit 1')
+    assert (distribution.index('wait "$binding_observer" || exit 1')
+            < distribution.index('binding_active registration-commits || exit 1')
+            < distribution.index('binding_clients_merge || exit 1')
+            < distribution.index('binding_active stop-commit-observer || exit 1')
+            < distribution.index('binding_quota_wait after-replacement || exit 1'))
     clients = (ROOT / "operator/test/kind/binding-clients.sh").read_text()
     assert '--clock "$work/binding-commit-clock.json" --receipts "$work/binding-registration-commits.json"' in clients
     publisher = (ROOT / ".github/scripts/active-active-report.py").read_text()
@@ -1448,6 +1457,8 @@ def test_binding_verification_step_requires_real_pass_lines(own_job, tmp_path, v
     ("missing", "TestBindingStageSessionCleanup/cancel-during-reset"),
     ("missing", "TestBindingPassDiagnosticsMatchPublishedAcknowledgement"),
     ("missing", "TestBindingRegistrationCommitObserver/session-subtransaction"),
+    ("missing", "TestBindingRegistrationCommitObserver/selector-role"),
+    ("wrong-log", "TestBindingRegistrationCommitObserver/selector-role"),
     ("missing", "TestReconcileAttemptsMigrationRoundTrip"),
     ("missing", "TestBindingWorkersActiveActive"),
 ])
@@ -1462,7 +1473,7 @@ def test_active_active_pg_waits_for_both_databases(own_job, tmp_path, verdict, t
         "TestRoleGen1EnrolledWriterPublicCreateUpdate": "verified-creation-history",
         "TestBindingStageSpoolVerifierColumnGrants": "split_roles command_batches_and_rollback same_owner broad_default_grants",
         "TestBindingStageSessionCleanup": "reuse reset-error reset-timeout cancel-during-reset commit-error early-return",
-        "TestBindingRegistrationCommitObserver": "rollback delivery other-transaction session-subtransaction audit-subtransaction duplicate async",
+        "TestBindingRegistrationCommitObserver": "rollback delivery other-transaction session-subtransaction audit-subtransaction duplicate async selector-role",
         "TestBindingStageOneSlotAndSaturatedPoolCompleteOrCancelWithoutLeaks":
             "one-slot two-saturated-slots cancel-saturated-slots",
         "TestBindingStageIndependentAccountsDoNotUpgradeGlobalEpoch": "cluster_split_signed cluster_split_compatibility",

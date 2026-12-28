@@ -723,17 +723,21 @@ def _window_measurements(load, rights, recovery, samples, benchmarks, stages, dr
     }
 
 
+def stop_observer(site, observer):
+    # DROP TRIGGER takes an exclusive lock. Retry idempotent cleanup after the clients have left.
+    for attempt in range(3):
+        try:
+            observer.cleanup(site)
+            return
+        except Failed as exc:
+            if "SQLSTATE 55P03" not in str(exc) or attempt == 2:
+                raise
+
+
 def stop_census(site):
-    # DROP TRIGGER takes an exclusive lock. Retry each idempotent operation
-    # separately after the clients have left and before dropping the schema.
+    # Remove any registration observer objects before dropping the shared P8 schema.
     for observer in (tooling("commit-observer"), tooling("window")):
-        for attempt in range(3):
-            try:
-                observer.cleanup(site)
-                break
-            except Failed as exc:
-                if "SQLSTATE 55P03" not in str(exc) or attempt == 2:
-                    raise
+        stop_observer(site, observer)
 
 
 def main():
@@ -754,7 +758,8 @@ def main():
     verify = commands.add_parser("verify")
     verify.add_argument("--collect-performance-diagnostics", action="store_true",
                         help="collect private window evidence before the public AA-11 growth verdict")
-    for command in ("interrupt", "restore", "start-census", "stop-census", "registration-commits"):
+    for command in ("interrupt", "restore", "start-census", "stop-census", "start-commit-observer",
+                    "stop-commit-observer", "registration-commits"):
         commands.add_parser(command)
     request = args.parse_args()
     site = Installation()
@@ -793,9 +798,12 @@ def main():
     elif request.action == "start-census":
         tooling("window-check").check(site)
         tooling("window").install(site)
-        tooling("commit-observer").install(site)
     elif request.action == "stop-census":
         stop_census(site)
+    elif request.action == "start-commit-observer":
+        tooling("commit-observer").install(site)
+    elif request.action == "stop-commit-observer":
+        stop_observer(site, tooling("commit-observer"))
     elif request.action == "observe":
         clock = tooling("commit-clock")
         try:

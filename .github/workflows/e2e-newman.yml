@@ -2561,7 +2561,7 @@ jobs:
           for mode in reuse reset-error reset-timeout cancel-during-reset commit-error early-return; do
             grep -Fq -- "--- PASS: TestBindingStageSessionCleanup/$mode (" "$log"
           done
-          for mode in rollback delivery other-transaction session-subtransaction audit-subtransaction duplicate async; do
+          for mode in rollback delivery other-transaction session-subtransaction audit-subtransaction duplicate async selector-role; do
             grep -Fq -- "--- PASS: TestBindingRegistrationCommitObserver/$mode (" "$log"
           done
           for mode in one-slot two-saturated-slots cancel-saturated-slots; do

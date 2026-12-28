@@ -329,6 +329,8 @@ binding_distribution() (
   binding_clients_prepare || exit 1
   binding_start_rights "$environment" || exit 1
   binding_quota_wait before-replacement || exit 1
+  # Role.Create checks the audit outbox INSERT triggers during rights setup.
+  binding_active start-commit-observer || exit 1
   binding_clients_start || exit 1
   printf '%s\n' "$binding_start" > "$work/binding-start.tmp" || exit 1
   mv -- "$work/binding-start.tmp" "$work/binding-start" || exit 1
@@ -349,6 +351,7 @@ binding_distribution() (
   binding_observer=
   binding_active registration-commits || exit 1
   binding_clients_merge || exit 1
+  binding_active stop-commit-observer || exit 1
   ((client_status == 0)) || exit "$client_status"
   binding_quota_wait after-replacement || exit 1
   binding_pods=("${replacement_pods[@]}")
