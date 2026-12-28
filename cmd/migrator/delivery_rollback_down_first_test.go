@@ -57,7 +57,13 @@ BEGIN
       WHEN 2 THEN
         IF TG_EVENT = 'ddl_command_end' THEN
             IF TG_TAG = 'DROP FUNCTION' THEN
-                IF EXISTS (SELECT FROM ONLY public.goose_db_version WHERE version_id=20261228044335 AND is_applied) THEN
+                IF EXISTS (SELECT FROM ONLY public.goose_db_version WHERE version_id=20261228044338 AND is_applied) THEN
+                    IF to_regprocedure('kaname.authority_binding_stage_rebase_publication_v5(text,text[],jsonb,bigint,uuid,integer,integer)') IS NULL
+                       AND to_regprocedure('kaname._authority_binding_confirm_projection_v1(text,jsonb,integer,integer)') IS NOT NULL
+                       AND to_regprocedure('kaname.authority_binding_stage_capture_scoped_delta_v2(jsonb,text[],jsonb,integer,integer)') IS NOT NULL THEN
+                        RETURN;
+                    END IF;
+                ELSIF EXISTS (SELECT FROM ONLY public.goose_db_version WHERE version_id=20261228044335 AND is_applied) THEN
                     IF to_regprocedure('kaname.authority_binding_finalize_empty_account_v1(text,text[],jsonb,bigint,uuid,integer,integer)') IS NULL
                        AND to_regprocedure('kaname.authority_binding_verify_empty_account_v1(text,text[],jsonb,bigint,uuid,boolean,integer,integer)') IS NOT NULL THEN
                         RETURN;
@@ -125,6 +131,8 @@ DROP SEQUENCE public.delivery_rollback_down_first_events;`)
 		{"grouped", providerReplacementVersion, []string{"down", "--target", "20261228044323"}},
 		{"plain", operationExecutionVersion, []string{"down"}},
 		{"grouped-211-to-208", bindingEmptyAccountVersion, []string{"down", "--target", "20261228044326"}},
+		{"plain-212-to-211", bindingProjectProjectionVersion, []string{"down"}},
+		{"grouped-212-to-208", bindingProjectProjectionVersion, []string{"down", "--target", "20261228044326"}},
 	} {
 		t.Run(form.name, func(t *testing.T) {
 			switch form.head {
@@ -132,7 +140,10 @@ DROP SEQUENCE public.delivery_rollback_down_first_events;`)
 				cli(t, "down", "--target", "20261228044326")
 				defer cli(t, "up", "--target", "20261228044332")
 			case bindingEmptyAccountVersion:
-				cli(t, "up")
+				cli(t, "up", "--target", "20261228044335")
+				defer cli(t, "down", "--target", "20261228044332")
+			case bindingProjectProjectionVersion:
+				cli(t, "up", "--target", "20261228044338")
 				defer cli(t, "down", "--target", "20261228044332")
 			}
 			var head int64

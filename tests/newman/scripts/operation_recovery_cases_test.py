@@ -79,9 +79,12 @@ class OperationRecoveryCasesTest(unittest.TestCase):
         self.assertCountEqual(CHECK["ENTRY"]["cmd/migrator"]["TestManagedUpRejectsHistoricalOperationExecutionLedger"],
                               ("foreign-199-ledger", "foreign-200-origin"))
 
-    def test_launcher_covers_the_committed_prefix_before_the_empty_account_verifier(self):
-        self.assertIn("TestManagedUpProvisionedOperationBootstrapTailFrom210",
-                      CHECK["ENTRY"]["cmd/migrator"]["TestManagedUpRealLauncherPostgreSQL"])
+    def test_launcher_covers_the_committed_prefixes_before_both_binding_verifiers(self):
+        self.assertCountEqual(CHECK["ENTRY"]["cmd/migrator"]["TestManagedUpRealLauncherPostgreSQL"], (
+            "TestManagedUpWithRealMigrator", "TestManagedUpProvisionedOperationBootstrap",
+            "TestManagedUpProvisionedOperationBootstrapTail", "TestManagedUpProvisionedOperationBootstrapTailFrom210",
+            "TestManagedUpProvisionedOperationBootstrapTailFrom211",
+        ))
 
     def test_interleaved_complete_packages_pass(self):
         self.assertEqual(VERIFY(complete_run(), TESTS), 4)

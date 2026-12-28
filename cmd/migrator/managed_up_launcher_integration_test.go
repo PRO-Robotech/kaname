@@ -35,6 +35,7 @@ func TestManagedUpRealLauncherPostgreSQL(t *testing.T) {
 	runManagedUpLauncherTest(t, root, binary, marker, dsn, "TestManagedUpProvisionedOperationBootstrap")
 	runManagedUpLauncherTest(t, root, binary, marker, dsn, "TestManagedUpProvisionedOperationBootstrapTail")
 	runManagedUpLauncherTest(t, root, binary, marker, dsn, "TestManagedUpProvisionedOperationBootstrapTailFrom210")
+	runManagedUpLauncherTest(t, root, binary, marker, dsn, "TestManagedUpProvisionedOperationBootstrapTailFrom211")
 }
 
 func TestManagedUpRealLauncherAfterPostmasterRestart(t *testing.T) {
@@ -123,7 +124,8 @@ func exerciseManagedUpLauncher(t *testing.T, root, binary, marker, dsn, test str
 		"KANAME_MANAGED_UP_TEST_MARKER="+marker)
 	args := []string{"test"}
 	switch test {
-	case "TestManagedUpProvisionedOperationBootstrapTail", "TestManagedUpProvisionedOperationBootstrapTailFrom210":
+	case "TestManagedUpProvisionedOperationBootstrapTail", "TestManagedUpProvisionedOperationBootstrapTailFrom210",
+		"TestManagedUpProvisionedOperationBootstrapTailFrom211":
 		terminationLog := filepath.Join(t.TempDir(), "termination-log")
 		overlay := managedUpLauncherPathOverlay(t, operatorDir, binary, marker, terminationLog)
 		args = append(args, "-overlay", overlay)
@@ -169,6 +171,8 @@ func exerciseManagedUpLauncher(t *testing.T, root, binary, marker, dsn, test str
 		}
 	case "TestManagedUpProvisionedOperationBootstrapTailFrom210":
 		scenarios = []string{"resumes_from_committed_210"}
+	case "TestManagedUpProvisionedOperationBootstrapTailFrom211":
+		scenarios = []string{"resumes_from_committed_211"}
 	}
 	for _, scenario := range scenarios {
 		if strings.Count(log, "--- PASS: "+test+"/"+scenario+" (") != 1 {

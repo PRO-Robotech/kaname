@@ -184,6 +184,11 @@ WHERE datname=$1
 	const invitationHead = "20261228044259"
 	const providerHead = "20261228044332"
 	const executionHead = "20261228044326"
+	const emptyAccountHead = "20261228044335"
+	const projectProjectionHead = "20261228044338"
+	upToEmptyAccount := func() error { return cli("up", "--target", emptyAccountHead) }
+	upToProjectProjection := func() error { return cli("up", "--target", projectProjectionHead) }
+	downToEmptyAccount := func() error { return cli("down", "--target", emptyAccountHead) }
 	upToProvider := func() error { return cli("up", "--target", providerHead) }
 	downToProvider := func() error { return cli("down", "--target", providerHead) }
 	downToExecution := func() error { return cli("down", "--target", executionHead) }
@@ -255,6 +260,8 @@ FROM pg_proc p WHERE p.oid IN (
                             'authority_sa_key_issue_prewait_v1','authority_sa_key_issue_ready_v1',
                             'authority_sa_key_issue_execute_v1','_authority_registration_siem_take_v1',
                             'authority_binding_verify_empty_account_v1','authority_binding_finalize_empty_account_v1',
+                            'authority_binding_stage_capture_scoped_delta_v1','authority_binding_stage_capture_scoped_delta_v2',
+                            '_authority_binding_confirm_projection_v1','authority_binding_stage_rebase_publication_v5',
                             'authority_parallel_registration_enter_v1','authority_parallel_registration_enter_v2',
                             '_authority_parallel_registration_epoch_flush_v1','workload_siem_account_event',
                             'workload_siem_account_receipt','workload_siem_after_retention',
@@ -1537,10 +1544,18 @@ SET retirement_seen_at=clock_timestamp() WHERE kid='rollback-key'`))
 		}
 		checkSealed(t, initial, plainDown, rollbackRange)
 		if !t.Run("binding-empty-account", func(t *testing.T) {
-			require.NoError(t, cli("up"))
+			require.NoError(t, upToEmptyAccount())
 			head := initial
 			head.version = bindingEmptyAccountVersion
 			checkSealed(t, head, plainDown, downToProvider, downToExecution, rollbackRange)
+		}) {
+			return
+		}
+		if !t.Run("binding-project-projection", func(t *testing.T) {
+			require.NoError(t, upToProjectProjection())
+			head := initial
+			head.version = bindingProjectProjectionVersion
+			checkSealed(t, head, plainDown, downToEmptyAccount, downToProvider, downToExecution, rollbackRange)
 		}) {
 			return
 		}
@@ -1617,21 +1632,33 @@ SET response_review_pending=true, operation_approved_epoch=NULL WHERE singleton`
 				}
 			})
 		}
-		if !t.Run("binding-empty-account", func(t *testing.T) {
-			require.NoError(t, cli("up"))
-			head := initial
-			head.version = bindingEmptyAccountVersion
-			before, catalog := state(), reviewSnapshot()
-			for _, down := range []func() error{plainDown, downToProvider, downToExecution, rollbackRange} {
-				err := down()
-				require.ErrorContains(t, err, "resolve pending operations")
-				requireSQLState(err, "55000")
-				require.Equal(t, head, snapshot())
-				require.Equal(t, catalog, reviewSnapshot())
-				require.Equal(t, before, state())
+		for _, scenario := range []struct {
+			name    string
+			version int64
+			up      func() error
+			forms   []func() error
+		}{
+			{"binding-empty-account", bindingEmptyAccountVersion, upToEmptyAccount,
+				[]func() error{plainDown, downToProvider, downToExecution, rollbackRange}},
+			{"binding-project-projection", bindingProjectProjectionVersion, upToProjectProjection,
+				[]func() error{plainDown, downToEmptyAccount, downToProvider, downToExecution, rollbackRange}},
+		} {
+			if !t.Run(scenario.name, func(t *testing.T) {
+				require.NoError(t, scenario.up())
+				head := initial
+				head.version = scenario.version
+				before, catalog := state(), reviewSnapshot()
+				for _, down := range scenario.forms {
+					err := down()
+					require.ErrorContains(t, err, "resolve pending operations")
+					requireSQLState(err, "55000")
+					require.Equal(t, head, snapshot())
+					require.Equal(t, catalog, reviewSnapshot())
+					require.Equal(t, before, state())
+				}
+			}) {
+				return
 			}
-		}) {
-			return
 		}
 		require.EqualValues(t, 1, exec("UPDATE ONLY kaname.operations SET done=true WHERE id='"+id+"'"))
 		require.NoError(t, downToProvider())
@@ -1725,52 +1752,53 @@ FROM goose_db_version v WHERE version_id<=20261228044111`).Scan(&digest))
     WHERE o.id='rollback-review' AND p.singleton`).Scan(&awaitingReview))
 		require.True(t, awaitingReview)
 	})
-	t.Run("binding-empty-account-round-trips", func(t *testing.T) {
-		catalog := func() string {
-			t.Helper()
-			var digest string
-			withOwner(func(conn *pgx.Conn) {
-				require.NoError(t, conn.QueryRow(ctx, `SELECT CASE count(*)
-    WHEN 0 THEN ''
-    WHEN 2 THEN md5(jsonb_agg(jsonb_build_array(pg_get_functiondef(p.oid),p.proowner,p.proacl) ORDER BY p.proname)::text)
-    END
-    FROM pg_catalog.pg_proc p WHERE p.oid IN (
-      to_regprocedure('kaname.authority_binding_verify_empty_account_v1(text,text[],jsonb,bigint,uuid,boolean,integer,integer)'),
-      to_regprocedure('kaname.authority_binding_finalize_empty_account_v1(text,text[],jsonb,bigint,uuid,integer,integer)'))`).Scan(&digest))
-			})
-			return digest
-		}
-		ledger := func(through int64) string {
-			t.Helper()
-			var digest string
-			withOwner(func(conn *pgx.Conn) {
-				require.NoError(t, conn.QueryRow(ctx, `SELECT md5(jsonb_agg(jsonb_build_array(v.xmin::text,to_jsonb(v)) ORDER BY v.id)::text)
+	ledger := func(t *testing.T, through int64) string {
+		t.Helper()
+		var digest string
+		withOwner(func(conn *pgx.Conn) {
+			require.NoError(t, conn.QueryRow(ctx, `SELECT md5(jsonb_agg(jsonb_build_array(v.xmin::text,to_jsonb(v)) ORDER BY v.id)::text)
 FROM ONLY goose_db_version v WHERE version_id<=$1`, through).Scan(&digest))
-			})
-			return digest
-		}
-		require.Empty(t, catalog())
-		require.NoError(t, cli("up"))
-		head := restored
-		head.version = bindingEmptyAccountVersion
-		require.Equal(t, head, snapshot())
-		installed := catalog()
+		})
+		return digest
+	}
+	emptyAccountFunctions := []string{
+		"kaname.authority_binding_verify_empty_account_v1(text,text[],jsonb,bigint,uuid,boolean,integer,integer)",
+		"kaname.authority_binding_finalize_empty_account_v1(text,text[],jsonb,bigint,uuid,integer,integer)",
+	}
+	const projectionVerifier = "kaname._authority_binding_confirm_projection_v1(text,jsonb,integer,integer)"
+	projectProjectionFunctions := []string{
+		"kaname.authority_binding_stage_capture_scoped_delta_v2(jsonb,text[],jsonb,integer,integer)",
+		projectionVerifier,
+		"kaname.authority_binding_stage_rebase_publication_v5(text,text[],jsonb,bigint,uuid,integer,integer)",
+	}
+	functionCatalog := func(t *testing.T, signatures []string) string {
+		t.Helper()
+		var digest string
+		withOwner(func(conn *pgx.Conn) {
+			require.NoError(t, conn.QueryRow(ctx, `SELECT CASE count(*)
+    WHEN 0 THEN ''
+    WHEN $2 THEN md5(jsonb_agg(jsonb_build_array(pg_get_functiondef(p.oid),p.proowner,p.proacl) ORDER BY arg.position)::text)
+    END
+    FROM unnest($1::text[]) WITH ORDINALITY AS arg(signature,position)
+    JOIN pg_proc p ON p.oid=to_regprocedure(arg.signature)`, signatures, len(signatures)).Scan(&digest))
+		})
+		return digest
+	}
+	type bindingRoundTrip struct {
+		name    string
+		version int64
+		down    func() error
+	}
+	roundTrips := func(t *testing.T, head int64, up func() error, signatures []string, forms []bindingRoundTrip, targetCheck func(*testing.T, int64)) {
+		t.Helper()
+		installed := functionCatalog(t, signatures)
 		require.NotEmpty(t, installed)
-		for _, form := range []struct {
-			name    string
-			version int64
-			down    func() error
-		}{
-			{"plain-211-to-210", providerReplacementVersion, plainDown},
-			{"target-211-to-210", providerReplacementVersion, downToProvider},
-			{"grouped-211-to-208", operationExecutionVersion, downToExecution},
-			{"grouped-211-to-188", 20261228044111, rollbackRange},
-		} {
+		for _, form := range forms {
 			if !t.Run(form.name, func(t *testing.T) {
 				if form.version < deliveryProtocolVersion {
 					ageRetirement()
 				}
-				before := ledger(form.version)
+				before := ledger(t, form.version)
 				if form.version < deliveryProtocolVersion {
 					awaitClientExit(t)
 				}
@@ -1784,17 +1812,105 @@ FROM ONLY goose_db_version v WHERE version_id<=$1`, through).Scan(&digest))
 				})
 				require.Equal(t, form.version, current)
 				require.True(t, suffixCleared, "Down left extra entries in the Goose ledger")
-				require.Empty(t, catalog())
-				require.Equal(t, before, ledger(form.version))
+				require.Empty(t, functionCatalog(t, signatures))
+				require.Equal(t, before, ledger(t, form.version))
 				require.Equal(t, sentReceipts, receipts())
-				require.NoError(t, cli("up"))
-				require.EqualValues(t, bindingEmptyAccountVersion, snapshot().version)
-				require.Equal(t, installed, catalog(), "Up restored different SQL, owner, or ACL")
-				require.Equal(t, before, ledger(form.version))
+				if targetCheck != nil {
+					targetCheck(t, form.version)
+				}
+				require.NoError(t, up())
+				require.Equal(t, head, snapshot().version)
+				require.Equal(t, installed, functionCatalog(t, signatures), "Up restored different SQL, owner, or ACL")
+				require.Equal(t, before, ledger(t, form.version))
 				require.Equal(t, sentReceipts, receipts())
 			}) {
 				return
 			}
 		}
+	}
+	if !t.Run("binding-empty-account-round-trips", func(t *testing.T) {
+		require.Empty(t, functionCatalog(t, emptyAccountFunctions))
+		require.NoError(t, upToEmptyAccount())
+		head := restored
+		head.version = bindingEmptyAccountVersion
+		require.Equal(t, head, snapshot())
+		roundTrips(t, head.version, upToEmptyAccount, emptyAccountFunctions, []bindingRoundTrip{
+			{"plain-211-to-210", providerReplacementVersion, plainDown},
+			{"target-211-to-210", providerReplacementVersion, downToProvider},
+			{"grouped-211-to-208", operationExecutionVersion, downToExecution},
+			{"grouped-211-to-188", 20261228044111, rollbackRange},
+		}, nil)
+	}) {
+		return
+	}
+	t.Run("binding-project-projection-round-trips", func(t *testing.T) {
+		predecessorFunctions := append([]string{
+			"kaname.authority_binding_stage_capture_scoped_delta_v1(jsonb,text[],jsonb,integer,integer)",
+			"kaname.authority_binding_stage_rebase_publication_v4(text,text[],jsonb,bigint,uuid,integer,integer)",
+		}, emptyAccountFunctions...)
+		predecessorCatalog := func(t *testing.T) string {
+			t.Helper()
+			var digest string
+			withOwner(func(conn *pgx.Conn) {
+				require.NoError(t, conn.QueryRow(ctx, `SELECT md5(jsonb_agg(to_jsonb(p) ORDER BY arg.position)::text)
+FROM unnest($1::text[]) WITH ORDINALITY AS arg(signature,position)
+JOIN pg_proc p ON p.oid=to_regprocedure(arg.signature)
+HAVING count(*)=$2`, predecessorFunctions, len(predecessorFunctions)).Scan(&digest))
+			})
+			return digest
+		}
+		head := snapshot()
+		require.EqualValues(t, bindingEmptyAccountVersion, head.version)
+		require.Empty(t, functionCatalog(t, projectProjectionFunctions))
+		oldCatalog := predecessorCatalog(t)
+		require.NoError(t, upToProjectProjection())
+		head.version = bindingProjectProjectionVersion
+		require.Equal(t, head, snapshot())
+		require.Equal(t, oldCatalog, predecessorCatalog(t), "Up preserves existing binding function identities and definitions")
+		withOwner(func(conn *pgx.Conn) {
+			var private bool
+			require.NoError(t, conn.QueryRow(ctx, `SELECT NOT EXISTS(
+    SELECT FROM aclexplode(coalesce(p.proacl,acldefault('f',p.proowner))) a
+    WHERE a.grantee<>p.proowner AND a.privilege_type='EXECUTE')
+FROM pg_proc p WHERE p.oid=to_regprocedure($1)`, projectionVerifier).Scan(&private))
+			require.True(t, private, "only the owner can call the internal projection verifier")
+		})
+		initial, intact = head, reviewSnapshot()
+		t.Run("authority", checkAuthority)
+		if !t.Run("independent-binding-readers", func(t *testing.T) {
+			installed := functionCatalog(t, projectProjectionFunctions)
+			before := ledger(t, bindingEmptyAccountVersion)
+			withOwner(func(conn *pgx.Conn) {
+				reader, err := conn.Begin(ctx)
+				require.NoError(t, err)
+				defer reader.Rollback(context.Background())
+				_, err = reader.Exec(ctx, `LOCK TABLE ONLY kaname.access_binding_target_members, ONLY kaname.authority_binding_epoch,
+					ONLY kaname_reconcile.binding_invite_confirmation_delta IN ACCESS SHARE MODE`)
+				require.NoError(t, err)
+				require.NoError(t, plainDown())
+				require.EqualValues(t, bindingEmptyAccountVersion, snapshot().version)
+				require.Empty(t, functionCatalog(t, projectProjectionFunctions))
+				require.Equal(t, oldCatalog, predecessorCatalog(t))
+				require.NoError(t, upToProjectProjection())
+				require.Equal(t, head, snapshot())
+				require.Equal(t, installed, functionCatalog(t, projectProjectionFunctions))
+				require.Equal(t, oldCatalog, predecessorCatalog(t))
+			})
+			require.Equal(t, before, ledger(t, bindingEmptyAccountVersion))
+			require.Equal(t, sentReceipts, receipts())
+		}) {
+			return
+		}
+		roundTrips(t, head.version, upToProjectProjection, projectProjectionFunctions, []bindingRoundTrip{
+			{"plain-212-to-211", bindingEmptyAccountVersion, plainDown},
+			{"target-212-to-211", bindingEmptyAccountVersion, downToEmptyAccount},
+			{"grouped-212-to-210", providerReplacementVersion, downToProvider},
+			{"grouped-212-to-208", operationExecutionVersion, downToExecution},
+			{"grouped-212-to-188", 20261228044111, rollbackRange},
+		}, func(t *testing.T, version int64) {
+			if version == bindingEmptyAccountVersion {
+				require.Equal(t, oldCatalog, predecessorCatalog(t), "Down preserves existing binding function identities and definitions")
+			}
+		})
 	})
 }

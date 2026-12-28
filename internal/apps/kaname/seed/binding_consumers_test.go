@@ -4,11 +4,7 @@
 package seed
 
 import (
-	"bytes"
 	"context"
-	"encoding/json"
-	"errors"
-	"log/slog"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -109,52 +105,6 @@ func (p *bindingConsumerProbe) SweepBinding(ctx context.Context, id domain.Acces
 
 func (p *bindingConsumerProbe) ConvergeBinding(ctx context.Context, id domain.AccessBindingID) error {
 	return p.SweepBinding(ctx, id)
-}
-
-type bindingConflictProbe struct {
-	error
-	stage BindingConflictStage
-}
-
-func (e bindingConflictProbe) BindingConflictStage() BindingConflictStage { return e.stage }
-
-func TestReconcileWorkerBindingClaimFailureDiagnostic(t *testing.T) {
-	for _, tc := range []struct {
-		name, pass, kind, wantStage string
-		stage                       BindingConflictStage
-	}{
-		{"sweep", "", "sweep", "epoch_lock", BindingConflictStageEpochLock},
-		{"p8", "private-pass", "p8", "rebase_publication_v4", BindingConflictStageRebasePublicationV4},
-		{"unknown_stage", "", "sweep", "", BindingConflictStage(255)},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			queue := &bindingConsumerProbe{acked: make(chan bindingConsumerAck, 1)}
-			var output bytes.Buffer
-			worker := &ReconcileWorker{work: queue, logger: slog.New(slog.NewJSONHandler(&output, nil))}
-			claim := BindingClaim{ID: "test-binding", Token: "private-token", Generation: 1, Pass: tc.pass}
-			err := bindingConflictProbe{
-				error: errors.New("binding stage retry exhausted: aborted\nbinding materialization epoch changed\nERROR: binding stage changed (SQLSTATE 40001)"),
-				stage: tc.stage,
-			}
-			worker.acknowledgeClaim(t.Context(), claim, BindingConvergeOutcomeFailed, err, 0)
-			require.Len(t, queue.acked, 1)
-			require.Equal(t, bindingConsumerAck{claim.ID, claim.Generation, claim.Token, BindingConvergeOutcomeFailed}, <-queue.acked)
-
-			var row map[string]any
-			require.NoError(t, json.Unmarshal(output.Bytes(), &row))
-			require.Equal(t, "WARN", row["level"])
-			require.Equal(t, "reconcile sweep: reconcile binding failed", row["msg"])
-			require.Equal(t, err.Error(), row["err"])
-			require.Equal(t, tc.kind, row["work_kind"])
-			if tc.wantStage == "" {
-				require.NotContains(t, row, "conflict_stage")
-			} else {
-				require.Equal(t, tc.wantStage, row["conflict_stage"])
-			}
-			require.NotContains(t, output.String(), "private-pass")
-			require.NotContains(t, output.String(), "private-token")
-		})
-	}
 }
 
 func TestReconcileWorkerDistributedBindingConsumers(t *testing.T) {

@@ -50,9 +50,6 @@ type BindingObservation struct {
 }
 
 type BindingAttemptTiming struct {
-	// The empty account program and its queue receipt committed together.
-	// Older writers omit this field even for an empty program.
-	EmptyAccount bool `json:"empty_account,omitempty"`
 	// Only set after a successful direct project rebase, never from a
 	// capability check. The receipt still determines the outcome of the work.
 	ProjectVerifier string              `json:"project_verifier,omitempty"`
@@ -119,51 +116,6 @@ func BindingClaimFromContext(ctx context.Context) (BindingClaim, bool) {
 }
 
 var ErrBindingClaimLost = errors.New("binding work is no longer owned by this attempt")
-
-// BindingConflictStage identifies where an exhausted snapshot retry failed.
-// Its published names are fixed and contain no binding or database data.
-type BindingConflictStage uint8
-
-const (
-	BindingConflictStageUnknown BindingConflictStage = iota
-	BindingConflictStageSnapshotCapture
-	BindingConflictStagePreAdmissionEpoch
-	BindingConflictStageRebasePublicationV1
-	BindingConflictStageRebasePublicationV2
-	BindingConflictStageRebasePublicationV3
-	BindingConflictStageRebasePublicationV4
-	BindingConflictStageRebaseAccountV1
-	BindingConflictStageRebaseProjectV1
-	BindingConflictStageEpochLock
-	BindingConflictStageEpochRecheck
-	BindingConflictStageEmptyAccountVerify
-	BindingConflictStageEmptyAccountReceipt
-)
-
-var bindingConflictStageNames = [...]string{
-	BindingConflictStageSnapshotCapture:     "snapshot_capture",
-	BindingConflictStagePreAdmissionEpoch:   "pre_admission_epoch",
-	BindingConflictStageRebasePublicationV1: "rebase_publication_v1",
-	BindingConflictStageRebasePublicationV2: "rebase_publication_v2",
-	BindingConflictStageRebasePublicationV3: "rebase_publication_v3",
-	BindingConflictStageRebasePublicationV4: "rebase_publication_v4",
-	BindingConflictStageRebaseAccountV1:     "rebase_account_v1",
-	BindingConflictStageRebaseProjectV1:     "rebase_project_v1",
-	BindingConflictStageEpochLock:           "epoch_lock",
-	BindingConflictStageEpochRecheck:        "epoch_recheck",
-	BindingConflictStageEmptyAccountVerify:  "empty_account_verify",
-	BindingConflictStageEmptyAccountReceipt: "empty_account_receipt",
-}
-
-func BindingConflictStageName(err error) string {
-	var failure interface{ BindingConflictStage() BindingConflictStage }
-	if errors.As(err, &failure) {
-		if stage := failure.BindingConflictStage(); int(stage) < len(bindingConflictStageNames) {
-			return bindingConflictStageNames[stage]
-		}
-	}
-	return ""
-}
 
 func bindingCleanupFailed(err error) bool {
 	var cleanup interface{ PreparedCleanupFailed() bool }
@@ -252,18 +204,7 @@ func (w *ReconcileWorker) acknowledgeClaim(ctx context.Context, claim BindingCla
 		return
 	}
 	if resolved == BindingConvergeOutcomeFailed {
-		kind := "sweep"
-		if claim.Pass != "" {
-			kind = "p8"
-		}
-		attrs := []slog.Attr{
-			slog.String("binding_id", string(claim.ID)), slog.Any("err", err),
-			slog.String("work_kind", kind),
-		}
-		if stage := BindingConflictStageName(err); stage != "" {
-			attrs = append(attrs, slog.String("conflict_stage", stage))
-		}
-		w.logger.LogAttrs(ctx, slog.LevelWarn, "reconcile sweep: reconcile binding failed", attrs...)
+		w.logger.WarnContext(ctx, "reconcile sweep: reconcile binding failed", slog.String("binding_id", string(claim.ID)), slog.Any("err", err))
 	} else {
 		w.logger.DebugContext(ctx, "binding claim finished", slog.Duration("duration", elapsed), slog.String("outcome", resolved), slog.Bool("recovered", claim.Applied != "" || resolved != outcome))
 	}

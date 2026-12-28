@@ -12,7 +12,6 @@ import (
 
 	"github.com/PRO-Robotech/kaname/internal/apps/kaname/api/humansession"
 	"github.com/PRO-Robotech/kaname/internal/apps/kaname/api/registration"
-	"github.com/PRO-Robotech/kaname/internal/apps/kaname/seed"
 	"github.com/PRO-Robotech/kaname/internal/domain"
 	kanamepg "github.com/PRO-Robotech/kaname/internal/repo/kaname/pg"
 	"github.com/PRO-Robotech/kaname/internal/repo/kaname/pg/relverdict"
@@ -118,7 +117,6 @@ func verifyIndependentConfirmation(t *testing.T, route string) {
 		}
 		require.ErrorContains(t, sweep.err, "binding stage retry exhausted")
 		require.ErrorContains(t, sweep.err, "binding stage changed (SQLSTATE 40001)")
-		require.Equal(t, "rebase_publication_v1", seed.BindingConflictStageName(sweep.err))
 		require.Len(t, sweep.conflicts, 3)
 		require.Equal(t, 3, sweep.censuses)
 		require.Zero(t, sweep.applies)

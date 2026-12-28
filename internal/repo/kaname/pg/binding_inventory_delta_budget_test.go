@@ -34,7 +34,7 @@ type bindingDeltaCapabilityBudgetRow struct{}
 func (bindingDeltaCapabilityBudgetRow) Scan(dest ...any) error {
 	// The aggregate still produces a row when the optional catalog objects are absent.
 	for i, value := range dest {
-		*value.(*bool) = i == 8 || i == 10 // Entirely absent optional migrations are consistent.
+		*value.(*bool) = i == 8 // An entirely absent creation capability is consistent.
 	}
 	return nil
 }
@@ -45,44 +45,12 @@ func TestBindingDeltaCapabilityBudget(t *testing.T) {
 		ID: binding, Generation: 1, Token: "lease-token",
 	})
 
-	t.Run("empty-account", func(t *testing.T) {
-		for _, tc := range []struct {
-			name        string
-			rows, reads int
-			want        bool
-		}{
-			{"exact", 16, 19, true},
-			{"one_row_short", 15, 19, false},
-			{"one_read_short", 16, 18, false},
-		} {
-			t.Run(tc.name, func(t *testing.T) {
-				budget := &relverdict.AdministrativeReadBudget{}
-				require.NoError(t, budget.Charge(budget.RemainingRows()-tc.rows, budget.RemainingReads()-tc.reads))
-				tx := &bindingEmptyBudgetTx{}
-				capture := &bindingSequenceCapture{parents: &resourceParentCapture{tx: tx, source: &resourceSourceCapture{budget: budget}}}
-				enabled, err := capture.canVerifyEmptyAccount(ctx, tx)
-				require.NoError(t, err)
-				require.Equal(t, tc.want, enabled)
-				if !enabled {
-					require.Zero(t, tx.calls)
-					require.Equal(t, tc.rows, budget.RemainingRows())
-					require.Equal(t, tc.reads, budget.RemainingReads())
-					return
-				}
-				require.Equal(t, 1, tx.calls)
-				require.NoError(t, chargeNativePolicyBudget(budget, 6, 8))
-				require.NoError(t, chargeNativePolicyBudget(budget, 8, 10))
-				require.Zero(t, budget.RemainingRows())
-				require.Zero(t, budget.RemainingReads())
-			})
-		}
-	})
 	for _, tc := range []struct {
 		name  string
 		scope domain.Scope
 		rows  int
 	}{
-		{name: "project", scope: domain.ScopeProject, rows: 28},
+		{name: "project", scope: domain.ScopeProject, rows: 16},
 		{name: "account", scope: domain.ScopeAccount, rows: 5},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -119,21 +87,4 @@ func TestBindingDeltaCapabilityBudget(t *testing.T) {
 			}
 		})
 	}
-}
-
-type bindingEmptyBudgetTx struct {
-	pgx.Tx
-	calls int
-}
-
-func (tx *bindingEmptyBudgetTx) QueryRow(context.Context, string, ...any) pgx.Row {
-	tx.calls++
-	return bindingEmptyBudgetRow{}
-}
-
-type bindingEmptyBudgetRow struct{}
-
-func (bindingEmptyBudgetRow) Scan(dest ...any) error {
-	*dest[0].(*int), *dest[1].(*int) = 2, 2
-	return nil
 }

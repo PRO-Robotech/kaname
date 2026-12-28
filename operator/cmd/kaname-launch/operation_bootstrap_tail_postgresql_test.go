@@ -24,14 +24,18 @@ import (
 )
 
 func TestManagedUpProvisionedOperationBootstrapTail(t *testing.T) {
-	testManagedUpProvisionedOperationBootstrapTail(t, false)
+	testManagedUpProvisionedOperationBootstrapTail(t, 0)
 }
 
 func TestManagedUpProvisionedOperationBootstrapTailFrom210(t *testing.T) {
-	testManagedUpProvisionedOperationBootstrapTail(t, true)
+	testManagedUpProvisionedOperationBootstrapTail(t, 210)
 }
 
-func testManagedUpProvisionedOperationBootstrapTail(t *testing.T, from210 bool) {
+func TestManagedUpProvisionedOperationBootstrapTailFrom211(t *testing.T) {
+	testManagedUpProvisionedOperationBootstrapTail(t, 211)
+}
+
+func testManagedUpProvisionedOperationBootstrapTail(t *testing.T, from int) {
 	t.Helper()
 	baseDSN := os.Getenv("KANAME_MANAGED_UP_TEST_DSN")
 	migrator := os.Getenv("KANAME_MANAGED_UP_TEST_EXECUTABLE")
@@ -48,14 +52,16 @@ func testManagedUpProvisionedOperationBootstrapTail(t *testing.T, from210 bool) 
 	const registrationSIEM int64 = 20261228044329
 	const providerReplacement int64 = 20261228044332
 	const bindingEmptyAccount int64 = 20261228044335
+	const bindingProjectProjection int64 = 20261228044338
 	versions, err := readOperationManifest()
 	if err != nil {
 		t.Fatal(err)
 	}
 	boundary := slices.Index(versions, operationMigrationVersion)
-	if boundary == -1 || len(versions) <= boundary+3 || versions[boundary+1] != registrationSIEM ||
-		versions[boundary+2] != providerReplacement || versions[boundary+3] != bindingEmptyAccount {
-		t.Fatal("the fixture needs the operation migration and the three following release migrations")
+	tail := []int64{registrationSIEM, providerReplacement, bindingEmptyAccount, bindingProjectProjection}
+	if boundary == -1 || len(versions) <= boundary+len(tail) ||
+		!slices.Equal(versions[boundary+1:boundary+1+len(tail)], tail) {
+		t.Fatal("the fixture needs the operation migration and the four following release migrations")
 	}
 	address, err := url.Parse(baseDSN)
 	if err != nil {
@@ -83,12 +89,14 @@ func testManagedUpProvisionedOperationBootstrapTail(t *testing.T, from210 bool) 
 		stopAfter208 = "kaname-managed-up-tail-stop-208"
 		stopAfter209 = "kaname-managed-up-tail-stop-209"
 		stopAfter210 = "kaname-managed-up-tail-stop-210"
+		stopAfter211 = "kaname-managed-up-tail-stop-211"
 	)
 	ownerName, runtimeName, writerName := "managed_up_tail_owner", "managed_up_tail_runtime", "managed_up_tail_writer"
-	if from210 {
-		ownerName += "_210"
-		runtimeName += "_210"
-		writerName += "_210"
+	if from != 0 {
+		suffix := fmt.Sprintf("_%d", from)
+		ownerName += suffix
+		runtimeName += suffix
+		writerName += suffix
 	}
 	binding := strings.Repeat("f", 64)
 	t.Setenv("KANAME_INITIALIZER_CNPG", "true")
@@ -148,14 +156,16 @@ func testManagedUpProvisionedOperationBootstrapTail(t *testing.T, from210 bool) 
 				application text := current_setting('application_name');
 				head bigint;
 			BEGIN
-				IF application NOT IN ('kaname-managed-up-tail-stop-208','kaname-managed-up-tail-stop-209','kaname-managed-up-tail-stop-210') OR
+				IF application NOT IN ('kaname-managed-up-tail-stop-208','kaname-managed-up-tail-stop-209',
+					'kaname-managed-up-tail-stop-210','kaname-managed-up-tail-stop-211') OR
 					to_regclass('public.goose_db_version') IS NULL THEN
 					RETURN;
 				END IF;
 				SELECT max(version_id) INTO head FROM ONLY public.goose_db_version WHERE is_applied;
 				IF (application='kaname-managed-up-tail-stop-208' AND head=20261228044326) OR
 					(application='kaname-managed-up-tail-stop-209' AND head=20261228044329) OR
-					(application='kaname-managed-up-tail-stop-210' AND head=20261228044332) THEN
+					(application='kaname-managed-up-tail-stop-210' AND head=20261228044332) OR
+					(application='kaname-managed-up-tail-stop-211' AND head=20261228044335) THEN
 					PERFORM nextval('public.managed_up_tail_interruptions');
 					RAISE SQLSTATE '57014' USING MESSAGE='fixture interrupted the next migration';
 				END IF;
@@ -398,18 +408,38 @@ func testManagedUpProvisionedOperationBootstrapTail(t *testing.T, from210 bool) 
 		return row
 	}
 
-	if from210 {
-		t.Run("resumes from committed 210", func(t *testing.T) {
-			observer, dsn := newDatabase(t, "resume210")
-			interruptFreshUp(t, observer, dsn, stopAfter210, providerReplacement)
-			at210 := checkpoint(t, observer, providerReplacement, 1)
-			if err := initializeDB(t, observer, dsn, "", at210.ledger, true, true); err != nil {
+	if from != 0 {
+		application, prefix := stopAfter210, providerReplacement
+		if from == 211 {
+			application, prefix = stopAfter211, bindingEmptyAccount
+		}
+		t.Run(fmt.Sprintf("resumes from committed %d", from), func(t *testing.T) {
+			observer, dsn := newDatabase(t, fmt.Sprintf("resume%d", from))
+			requireProjectionFunctions := func(want int) {
+				t.Helper()
+				var count, owned int
+				err := observer.QueryRow(t.Context(), `SELECT count(*),
+					count(*) FILTER (WHERE p.proowner=(SELECT nspowner FROM pg_catalog.pg_namespace WHERE nspname='kaname'))
+					FROM pg_catalog.pg_proc p WHERE p.oid IN (
+						pg_catalog.to_regprocedure('kaname.authority_binding_stage_capture_scoped_delta_v2(jsonb,text[],jsonb,integer,integer)'),
+						pg_catalog.to_regprocedure('kaname._authority_binding_confirm_projection_v1(text,jsonb,integer,integer)'),
+						pg_catalog.to_regprocedure('kaname.authority_binding_stage_rebase_publication_v5(text,text[],jsonb,bigint,uuid,integer,integer)'))`).Scan(&count, &owned)
+				if err != nil || count != want || owned != want {
+					t.Fatalf("want %d project projection functions owned by the schema owner, got %d functions and %d owned: %v", want, count, owned, err)
+				}
+			}
+			interruptFreshUp(t, observer, dsn, application, prefix)
+			committed := checkpoint(t, observer, prefix, 1)
+			requireProjectionFunctions(0)
+			if err := initializeDB(t, observer, dsn, "", committed.ledger, true, true); err != nil {
 				t.Fatal(err)
 			}
-			consumed := requireInitialized(t, observer, "consumed", at210, 1)
+			consumed := requireInitialized(t, observer, "consumed", committed, 1)
+			requireProjectionFunctions(3)
 			runtime := connect(t, dsn(runtimeName, ""))
-			execSQL(t, runtime, insertOperation, "after-resume-210")
-			readAdmission(t, observer, "after-resume-210", consumed)
+			operation := fmt.Sprintf("after-resume-%d", from)
+			execSQL(t, runtime, insertOperation, operation)
+			readAdmission(t, observer, operation, consumed)
 		})
 		return
 	}

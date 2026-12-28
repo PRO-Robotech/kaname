@@ -714,7 +714,8 @@ func TestBindingInviteConfirmationMigrationErrors(t *testing.T) {
 	if testing.Short() {
 		t.Skip("requires PostgreSQL 16")
 	}
-	checkBindingVerifierErrors(t, writerProtocolRig(t), bindingInviteConfirmationVerifier, "v4")
+	// The previous C08 binary uses v3 even on a schema that also publishes v4.
+	checkBindingVerifierErrors(t, writerProtocolRig(t), bindingAccountCreateVerifier, "v3")
 }
 
 func checkBindingVerifierErrors(t *testing.T, r protocolRig, signature, version string) {
