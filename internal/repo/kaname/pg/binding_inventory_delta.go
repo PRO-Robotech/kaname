@@ -334,11 +334,13 @@ func (s *bindingSequenceCapture) rebaseRegistrationDelta(ctx context.Context, tx
 	budget := s.parents.source.budget
 	var refreshed []byte
 	var verifier string
+	var conflictStage seed.BindingConflictStage
 	var rows, reads int
 	var err error
 	switch {
 	case s.inviteConfirmationDeltaReady && s.registrationDeltaAccounts == nil:
 		verifier = "v4"
+		conflictStage = seed.BindingConflictStageRebasePublicationV4
 		err = s.queryOptionalBindingDelta(ctx, tx, bindingInviteConfirmationRebase, func(run pgx.Tx) error {
 			return run.QueryRow(ctx, `SELECT epochs,logical_rows,logical_reads
     FROM kaname.authority_binding_stage_rebase_publication_v4($1,$2::text[],$3::jsonb,$4,$5::uuid,$6,$7)`,
@@ -347,6 +349,7 @@ func (s *bindingSequenceCapture) rebaseRegistrationDelta(ctx context.Context, tx
 		})
 	case s.projectCreationDeltaReady:
 		verifier = "v3"
+		conflictStage = seed.BindingConflictStageRebasePublicationV3
 		err = s.queryOptionalBindingDelta(ctx, tx, bindingProjectCreationRebase, func(run pgx.Tx) error {
 			return run.QueryRow(ctx, `SELECT epochs,logical_rows,logical_reads
     FROM kaname.authority_binding_stage_rebase_publication_v3($1,$2::text[],$3::jsonb,$4,$5::uuid,$6,$7)`,
@@ -355,6 +358,7 @@ func (s *bindingSequenceCapture) rebaseRegistrationDelta(ctx context.Context, tx
 		})
 	case s.verificationDeltaReady:
 		verifier = "v2"
+		conflictStage = seed.BindingConflictStageRebasePublicationV2
 		err = s.queryOptionalBindingDelta(ctx, tx, bindingVerificationRebase, func(run pgx.Tx) error {
 			return run.QueryRow(ctx, `SELECT epochs,logical_rows,logical_reads
     FROM kaname.authority_binding_stage_rebase_publication_v2($1,$2::text[],$3::jsonb,$4,$5::uuid,$6,$7)`,
@@ -362,6 +366,7 @@ func (s *bindingSequenceCapture) rebaseRegistrationDelta(ctx context.Context, tx
 				budget.RemainingRows(), budget.RemainingReads()).Scan(&refreshed, &rows, &reads)
 		})
 	case s.registrationDeltaPublication:
+		conflictStage = seed.BindingConflictStageRebasePublicationV1
 		err = s.queryOptionalBindingDelta(ctx, tx, bindingPublicationDeltaRebase, func(run pgx.Tx) error {
 			return run.QueryRow(ctx, `SELECT epochs,logical_rows,logical_reads
     FROM kaname.authority_binding_stage_rebase_publication_v1($1,$2::text[],$3::jsonb,$4,$5::uuid,$6,$7)`,
@@ -369,12 +374,14 @@ func (s *bindingSequenceCapture) rebaseRegistrationDelta(ctx context.Context, tx
 				budget.RemainingRows(), budget.RemainingReads()).Scan(&refreshed, &rows, &reads)
 		})
 	case s.registrationDeltaAccount:
+		conflictStage = seed.BindingConflictStageRebaseAccountV1
 		err = s.queryOptionalBindingDelta(ctx, tx, bindingAccountDeltaRebase, func(run pgx.Tx) error {
 			return run.QueryRow(ctx, `SELECT epochs,logical_rows,logical_reads
     FROM kaname.authority_binding_stage_rebase_account_delta_v1($1,$2::text[],$3::jsonb,$4,$5)`,
 				string(s.binding), s.registrationDeltaAccounts, epochs, budget.RemainingRows(), budget.RemainingReads()).Scan(&refreshed, &rows, &reads)
 		})
 	default:
+		conflictStage = seed.BindingConflictStageRebaseProjectV1
 		err = s.queryOptionalBindingDelta(ctx, tx, bindingProjectDeltaRebase, func(run pgx.Tx) error {
 			return run.QueryRow(ctx, `SELECT epochs,logical_rows,logical_reads
     FROM kaname.authority_binding_stage_rebase_delta_v1($1,$2::jsonb,$3,$4::uuid,$5,$6)`,
@@ -390,9 +397,9 @@ func (s *bindingSequenceCapture) rebaseRegistrationDelta(ctx context.Context, tx
 		}
 		var postgres *pgconn.PgError
 		if errors.As(err, &postgres) && postgres.Code == "40001" && postgres.Message == "binding stage changed" {
-			return nil, errors.Join(&bindingSnapshotConflict{accounts: s.registrationDeltaAccounts}, err)
+			err = errors.Join(&bindingSnapshotConflict{accounts: s.registrationDeltaAccounts}, err)
 		}
-		return nil, err
+		return nil, atBindingSnapshotConflict(err, conflictStage)
 	}
 	if !json.Valid(refreshed) {
 		return nil, kaname.ErrSourceUnconfirmed

@@ -40,6 +40,37 @@ type bindingSnapshotConflict struct{ accounts []string }
 func (*bindingSnapshotConflict) Error() string { return kaname.ErrBindingStageEpochChanged.Error() }
 func (*bindingSnapshotConflict) Unwrap() error { return kaname.ErrBindingStageEpochChanged }
 
+type bindingSnapshotConflictAt struct {
+	error
+	stage seed.BindingConflictStage
+}
+
+func (e *bindingSnapshotConflictAt) Unwrap() error { return e.error }
+
+func atBindingSnapshotConflict(err error, stage seed.BindingConflictStage) error {
+	var conflict *bindingSnapshotConflict
+	if errors.As(err, &conflict) {
+		return &bindingSnapshotConflictAt{error: err, stage: stage}
+	}
+	return err
+}
+
+type bindingStageRetryExhausted struct{ cause error }
+
+func (e *bindingStageRetryExhausted) Error() string {
+	return "binding stage retry exhausted: " + e.cause.Error()
+}
+
+func (e *bindingStageRetryExhausted) Unwrap() error { return e.cause }
+
+func (e *bindingStageRetryExhausted) BindingConflictStage() seed.BindingConflictStage {
+	var conflict *bindingSnapshotConflictAt
+	if errors.As(e.cause, &conflict) {
+		return conflict.stage
+	}
+	return seed.BindingConflictStageUnknown
+}
+
 func (c *bindingSnapshotConflict) awaitWriters(ctx context.Context, conn *pgxpool.Conn) error {
 	if c.accounts == nil {
 		return awaitSnapshotWriters(ctx, conn)
@@ -189,7 +220,7 @@ func (p *BindingStageParticipant) reconcileStagedBinding(ctx context.Context, id
 			return last
 		}
 	}
-	return fmt.Errorf("binding stage retry exhausted: %w", errors.Join(iamerr.ErrAborted, last))
+	return &bindingStageRetryExhausted{cause: errors.Join(iamerr.ErrAborted, last)}
 }
 
 // The published v1 functions predate the verification lease constraint.
@@ -288,7 +319,7 @@ func (p *BindingStageParticipant) once(ctx context.Context, id domain.AccessBind
 	}
 	stage, err := p.stageAttempt(ctx, id, mode == bindingStageConverge, conflict, timing)
 	if err != nil {
-		return err
+		return atBindingSnapshotConflict(err, seed.BindingConflictStageSnapshotCapture)
 	}
 	committed := false
 	defer func() {
@@ -342,7 +373,7 @@ func (p *BindingStageParticipant) once(ctx context.Context, id domain.AccessBind
 		return err
 	}
 	if err = stage.sequence.checkLocalAttempt(ctx, accounts, expected); err != nil {
-		return err
+		return atBindingSnapshotConflict(err, seed.BindingConflictStagePreAdmissionEpoch)
 	}
 	timing.waitForFence(stage.global)
 	w, err := p.owner.repo.coordinatedAuthorityWriterWithBegin(ctx, in, "participant", stage.conn.BeginTx)
@@ -381,7 +412,7 @@ func (p *BindingStageParticipant) once(ctx context.Context, id domain.AccessBind
 		at, err = lockEpoch(ctx, w.tx, accounts, encoded)
 	}
 	if err != nil {
-		return err
+		return atBindingSnapshotConflict(err, seed.BindingConflictStageEpochLock)
 	}
 	timing.markStage(stageWriterPrepare)
 	var emptyAccount bool
@@ -422,6 +453,9 @@ func (p *BindingStageParticipant) once(ctx context.Context, id domain.AccessBind
 	var deferred map[int64]bool
 	if emptyAccount {
 		at, err = stage.sequence.verifyEmptyAccount(ctx, w.tx, accounts, encoded, false)
+		if err != nil {
+			return atBindingSnapshotConflict(err, seed.BindingConflictStageEmptyAccountVerify)
+		}
 	} else {
 		if err = prelockBindingCommands(ctx, w.tx); err != nil {
 			return err
@@ -433,9 +467,10 @@ func (p *BindingStageParticipant) once(ctx context.Context, id domain.AccessBind
 			at, deferred, err = stage.sequence.finalizeCluster(ctx, w.tx)
 		} else {
 			at, err = lockEpoch(ctx, w.tx, accounts, encoded)
-			if err == nil {
-				_, err = w.tx.Exec(ctx, `SELECT kaname.authority_binding_stage_sequence_finalize_v3($1)`, string(id))
+			if err != nil {
+				return atBindingSnapshotConflict(err, seed.BindingConflictStageEpochRecheck)
 			}
+			_, err = w.tx.Exec(ctx, `SELECT kaname.authority_binding_stage_sequence_finalize_v3($1)`, string(id))
 		}
 	}
 	if err != nil {
@@ -520,6 +555,9 @@ func (p *BindingStageParticipant) once(ctx context.Context, id domain.AccessBind
 	timing.markApply(applyReceipt)
 	if emptyAccount {
 		_, err = stage.sequence.verifyEmptyAccount(ctx, w.tx, accounts, encoded, true)
+		if err != nil {
+			return atBindingSnapshotConflict(err, seed.BindingConflictStageEmptyAccountReceipt)
+		}
 	} else {
 		err = recordBindingApplication(ctx, w.tx, id, len(deferred) > 0)
 	}

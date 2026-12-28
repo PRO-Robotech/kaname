@@ -2519,7 +2519,7 @@ jobs:
           grep -Fq -- '--- PASS: TestActiveActiveInventoryCoversRuntimeWiring (' "$RUNNER_TEMP/kaname-active-active-inventory.log"
           cadence=(TestReconcileWorkerDistributedBindingConsumers TestSharedBindingCadenceSurvivesReplacement
                    TestSharedBindingCadenceUsesLastStartWhenFasterReplicaLeaves TestBindingPassReadChecksPublicationAfterLostReply
-                   TestBindingSharedStartupObservation
+                   TestBindingSharedStartupObservation TestReconcileWorkerBindingClaimFailureDiagnostic
                    TestSharedBindingCadenceDoesNotAccumulatePassesWhileObserversWait
                    TestSharedBindingCadenceRetriesInfrastructureFailures TestSharedBindingCadenceKeepsDeadlineAfterFailedReport
                    TestSharedBindingCadenceObservesAnOverduePass TestConvergeLoop_RepeatsThePassWithoutRestart)
@@ -2701,6 +2701,7 @@ jobs:
           )
           right_cases=(
             TestBindingIndependentEmailVerificationDuringSweep
+            TestBindingProjectInviteConfirmationV3
             TestBindingVerificationRefusesUnprovenInterval
             TestBindingVerificationSharedBudget
             TestBindingVerificationMigrationRoundTrip
@@ -2777,6 +2778,7 @@ jobs:
 
           require_pass "${left_cases[@]}" "${right_cases[@]}"
           require_subtests TestBindingIndependentEmailVerificationDuringSweep previous local global project
+          require_subtests TestBindingProjectInviteConfirmationV3 fresh_registration_and_confirmation invite_activation
           require_subtests TestBindingVerificationRefusesIntersectingDependencies account_only principal_ID_only \
             additional_subject_ID_only coordinate_ID_only absent_source_ID_only
           require_subtests TestBindingVerificationRefusesChangedAuthority incompatible_selector revoked_binding \

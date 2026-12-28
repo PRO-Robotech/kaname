@@ -201,6 +201,21 @@ class CensusTests(unittest.TestCase):
                     gate.check_history("\n".join([STARTUP_LOG, failure, census()]), STARTUP_BASELINE)
                 self.assertNotIn("private-fixture-binding", str(exc.exception))
 
+    def test_confirmed_failure_reports_only_a_known_kind_and_stage_together(self):
+        message = "обход rsab_reconciler завершился ошибкой SQLSTATE 40001"
+        for kind, stage, report in (
+                ("p8", "epoch_lock", True), ("sweep", "rebase_publication_v4", True),
+                ("sweep", "private-fixture-binding", False), ("private", "epoch_lock", False),
+                ("sweep", {}, False), ([], "epoch_lock", False), (None, None, False)):
+            with self.subTest(kind=kind, stage=stage):
+                failure = json.dumps(dict(component="rsab_reconciler", msg=SWEEP_BINDING_FAILED,
+                                          work_kind=kind, conflict_stage=stage, err=RETRY_EXHAUSTED,
+                                          binding_id="private-fixture-binding"))
+                with self.assertRaises(gate.VerificationError) as exc:
+                    gate.check_history("\n".join([STARTUP_LOG, failure, census()]), STARTUP_BASELINE)
+                suffix = f" (work_kind={kind}, conflict_stage={stage})" if report else ""
+                self.assertEqual(message + suffix, str(exc.exception))
+
     def test_history_accepts_recovered_retries_and_errors_outside_the_failed_sweep(self):
         records = [
             ("p8_backfill", "binding stage retry scheduled", SERIALIZATION_FAILURE),

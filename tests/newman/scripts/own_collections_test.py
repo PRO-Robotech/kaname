@@ -897,7 +897,7 @@ def test_active_active_keeps_one_build_and_six_kind_scenarios(own_job):
     cadence = postgres["run"].split("cadence=(", 1)[1].split("cases=(", 1)[0]
     for expected in ("TestReconcileWorkerDistributedBindingConsumers", "TestSharedBindingCadenceSurvivesReplacement",
                      "TestSharedBindingCadenceUsesLastStartWhenFasterReplicaLeaves", "TestBindingPassReadChecksPublicationAfterLostReply",
-                     "TestBindingSharedStartupObservation",
+                     "TestBindingSharedStartupObservation", "TestReconcileWorkerBindingClaimFailureDiagnostic",
                      "TestSharedBindingCadenceDoesNotAccumulatePassesWhileObserversWait",
                      "TestSharedBindingCadenceRetriesInfrastructureFailures", "TestSharedBindingCadenceKeepsDeadlineAfterFailedReport",
                      "TestSharedBindingCadenceObservesAnOverduePass", "TestConvergeLoop_RepeatsThePassWithoutRestart"):
@@ -1103,6 +1103,7 @@ def test_active_active_keeps_one_build_and_six_kind_scenarios(own_job):
 
 
 BINDING_VERIFICATION_CASES = {
+    "TestBindingProjectInviteConfirmationV3": "fresh_registration_and_confirmation invite_activation",
     "TestBindingIndependentEmailVerificationDuringSweep": "previous local global project",
     "TestBindingVerificationRefusesIntersectingDependencies": (
         "account_only principal_ID_only additional_subject_ID_only coordinate_ID_only absent_source_ID_only"),
@@ -1572,6 +1573,7 @@ def test_binding_verification_wiring_rejects_disabled_checks(own_job, mutation):
 @pytest.mark.parametrize("verdict, test_name", [
     ("complete", None),
     ("nested-skip", "TestBindingVerificationSharedBudget/local/extra"),
+    ("missing", "TestBindingProjectInviteConfirmationV3/invite_activation"),
     ("nested-skip", "TestBindingProjectAccountCreateKeepsIndependentSweep/FULL/extra"),
     ("go-failed", "TestBindingVerificationSharedBudget"),
     ("go-failed", "TestBindingVerificationWitnessUpdateShape"),

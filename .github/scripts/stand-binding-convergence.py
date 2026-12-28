@@ -26,6 +26,12 @@ CENSUS_FAILED = CENSUS + ": свёл не все — отказавшие пов
 PASS_FAILED = "сводящий проход по выдачам не исполнен — повторит следующий такт"
 SHARED_STARTUP = "подтверждён общий стартовый проход по выдачам"
 SWEEP_BINDING_FAILED = "reconcile sweep: reconcile binding failed"
+# Only fixed vocabulary from seed.BindingConflictStageName may enter CI output.
+CONFLICT_STAGES = (
+    "snapshot_capture", "pre_admission_epoch", "rebase_publication_v1", "rebase_publication_v2",
+    "rebase_publication_v3", "rebase_publication_v4", "rebase_account_v1", "rebase_project_v1",
+    "epoch_lock", "epoch_recheck", "empty_account_verify", "empty_account_receipt",
+)
 USER_REGISTERED = "iam.user.registered"
 USER_EMAIL_VERIFIED = "iam.user.email_verified"
 EARLY_STAGES = ((1, 1), (1, 3), (3, 5), (5, 1))
@@ -250,7 +256,11 @@ def check_replica_history(log, baseline):
             # The worker logs this only after the queue confirms a failed
             # outcome. Error details may be redacted or absent after cleanup.
             if "SQLSTATE 40001" in error:
-                raise VerificationError("обход rsab_reconciler завершился ошибкой SQLSTATE 40001")
+                kind, stage = row.get("work_kind"), row.get("conflict_stage")
+                detail = ""
+                if kind in ("p8", "sweep") and stage in CONFLICT_STAGES:
+                    detail = f" (work_kind={kind}, conflict_stage={stage})"
+                raise VerificationError("обход rsab_reconciler завершился ошибкой SQLSTATE 40001" + detail)
             raise VerificationError("в полном журнале API обнаружен неуспешный обход rsab_reconciler")
     return startup
 

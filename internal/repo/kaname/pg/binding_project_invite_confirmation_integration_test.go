@@ -6,6 +6,7 @@ package pg_test
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"maps"
 	"strings"
@@ -19,9 +20,12 @@ import (
 	userapp "github.com/PRO-Robotech/kaname/internal/apps/kaname/api/user"
 	"github.com/PRO-Robotech/kaname/internal/apps/kaname/seed"
 	"github.com/PRO-Robotech/kaname/internal/domain"
+	iamerr "github.com/PRO-Robotech/kaname/internal/errors"
 	"github.com/PRO-Robotech/kaname/internal/outboxtypes"
+	"github.com/PRO-Robotech/kaname/internal/repo/kaname"
 	kanamepg "github.com/PRO-Robotech/kaname/internal/repo/kaname/pg"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/stretchr/testify/require"
 )
 
@@ -301,8 +305,18 @@ func testBindingProjectInviteConfirmation(t *testing.T, verifier string, activat
 	require.Len(t, projects, trace.censuses)
 
 	if wantConflicts > 0 {
-		require.ErrorContains(t, err, "binding stage retry exhausted")
-		require.ErrorContains(t, err, "binding stage changed (SQLSTATE 40001)")
+		require.ErrorIs(t, err, iamerr.ErrAborted)
+		require.ErrorIs(t, err, kaname.ErrBindingStageEpochChanged)
+		require.Equal(t, "rebase_publication_v3", seed.BindingConflictStageName(err))
+		require.Len(t, trace.decisions, wantConflicts)
+		var original, returned *pgconn.PgError
+		require.ErrorAs(t, trace.decisions[len(trace.decisions)-1], &original)
+		require.ErrorAs(t, err, &returned)
+		require.Same(t, original, returned)
+		require.Equal(t, "40001", returned.Code)
+		require.Equal(t, "binding stage changed", returned.Message)
+		require.Equal(t, "binding stage retry exhausted: "+
+			errors.Join(iamerr.ErrAborted, kaname.ErrBindingStageEpochChanged, returned).Error(), err.Error())
 		trace.check(t, wantConflicts, wantConflicts, 0)
 		verificationAssertUnapplied(t, r, claim)
 		for _, project := range projects {
