@@ -11,7 +11,7 @@ env:
   KANAME_OPERATOR_IMAGE: kaname-installation-operator:${{ github.sha }}
   # The CNPG mixed-version scenario uses this pinned previous revision on the
   # same schema. A change to the migration set requires a new compatible pin.
-  KANAME_PREVIOUS_PRODUCT_SHA: f40f0254c0371a6e24393161926ea29b2c8501ac
+  KANAME_PREVIOUS_PRODUCT_SHA: dfe735f6bd6bc182a03cd93f737837e9f40503b8
   # The legacy-upgrade scenario must begin before the delivery protocol.
   KANAME_LEGACY_PRODUCT_SHA: 11f85319450cc1cf8231a2a40008a89f33550221
   KANAME_ROLE_OUTPUT_PRODUCT_SHA: ee5a48e2b9587b1365a5b15260df8d1362811109
