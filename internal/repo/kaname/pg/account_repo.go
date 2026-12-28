@@ -92,6 +92,11 @@ func (r *accountReader) List(ctx context.Context, f account.ListFilter) ([]domai
 	conditions := []string{"EXISTS (SELECT 1 FROM kaname.active_account_ids s WHERE s.account_id = accounts.id)"}
 	args := []any{}
 	argIdx := 1
+	if f.EffectiveAccountID != "" {
+		conditions = append(conditions, fmt.Sprintf("accounts.id = $%d", argIdx))
+		args = append(args, string(f.EffectiveAccountID))
+		argIdx++
+	}
 	if f.Filter != "" {
 		ast, ferr := parseListFilter(f.Filter, "name")
 		if ferr != nil {

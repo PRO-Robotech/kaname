@@ -65,15 +65,31 @@ func (r *OperationRepo) Create(ctx context.Context, op operations.Operation) err
 	if p == (operations.Principal{}) {
 		p = operations.PrincipalFromContext(ctx)
 	}
-	return r.create(ctx, op, p, false)
+	return r.create(ctx, op, p, false, nil)
 }
 func (r *OperationRepo) CreateWithPrincipal(ctx context.Context, op operations.Operation, p operations.Principal) error {
-	return r.create(ctx, op, p, true)
+	return r.create(ctx, op, p, true, nil)
+}
+
+type federationAdmissionTransaction struct{}
+
+func (r *OperationRepo) AdmitFederationOperation(ctx context.Context, op operations.Operation) error {
+	tx, ok := ctx.Value(federationAdmissionTransaction{}).(pgx.Tx)
+	if !ok || tx == nil {
+		return unavailableOperationProof()
+	}
+	return r.create(ctx, op, op.Principal, false, tx)
+}
+
+type operationAdmissionSessions struct{ tx pgx.Tx }
+
+func (r operationAdmissionSessions) OperationSession(ctx context.Context, user domain.UserID, session domain.HumanSessionID, credential string) (domain.HumanSessionID, domain.OperationScope, bool, error) {
+	return operationSessionQ(ctx, r.tx, user, session, credential)
 }
 
 // A trusted internal task without a public login can still record its work.
 // It cannot mint a readable public receipt just by naming a principal.
-func (r *OperationRepo) create(ctx context.Context, op operations.Operation, p operations.Principal, explicit bool) error {
+func (r *OperationRepo) create(ctx context.Context, op operations.Operation, p operations.Principal, explicit bool, externalTx pgx.Tx) error {
 	// Only the dedicated operator path may create a transition. A generic
 	// admission has no session, revision or idempotency proof for the worker.
 	if op.Metadata.MessageIs(&iamv1.SuspendAccountMetadata{}) || op.Metadata.MessageIs(&iamv1.ResumeAccountMetadata{}) {
@@ -81,7 +97,7 @@ func (r *OperationRepo) create(ctx context.Context, op operations.Operation, p o
 	}
 	caller, verified := authzguard.VerifiedPublicPrincipal(ctx)
 	if !verified {
-		if callerorigin.IsPresentedCredential(ctx) {
+		if externalTx != nil || callerorigin.IsPresentedCredential(ctx) {
 			return authzguard.PermissionDenied()
 		}
 		if explicit {
@@ -95,7 +111,11 @@ func (r *OperationRepo) create(ctx context.Context, op operations.Operation, p o
 	if caller.Type == "service_account" && privateMachineCommand(ctx, op.Metadata) {
 		return mapOperationAdmissionErr(r.FullRepo.CreateWithPrincipal(ctx, op, p))
 	}
-	login, ok, err := authzguard.ResolveOperationLogin(ctx, r.sessions)
+	var sessions authzguard.OperationSessions = r.sessions
+	if externalTx != nil {
+		sessions = operationAdmissionSessions{tx: externalTx}
+	}
+	login, ok, err := authzguard.ResolveOperationLogin(ctx, sessions)
 	if err != nil {
 		return unavailableOperationProof()
 	}
@@ -132,15 +152,28 @@ func (r *OperationRepo) create(ctx context.Context, op operations.Operation, p o
 		"write_proof": operationCreationDigest(ctx, op.ID), "proposed": proposed, "mirror": command.Mirror, "session": string(login.Session),
 		"global": login.Scope.Global, "account": string(login.Scope.AccountID),
 	}
+	if externalTx != nil {
+		return admitOperation(ctx, externalTx, args, op.ID)
+	}
 	tx, err := r.pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted})
 	if err != nil {
 		return unavailableOperationProof()
 	}
 	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
+	if err := admitOperation(ctx, tx, args, op.ID); err != nil {
+		return err
+	}
+	if err = tx.Commit(ctx); err != nil {
+		return mapErr(err, "Operation.Commit", op.ID)
+	}
+	return nil
+}
+
+func admitOperation(ctx context.Context, tx pgx.Tx, args pgx.NamedArgs, operationID string) error {
 	// Keep the exact coordinate, including both ancestors, across any wait.
 	// The second statement obtains a fresh snapshot of the session and source.
 	var held []byte
-	err = tx.QueryRow(ctx, lockAdmissionScopeSQL, args).Scan(&held)
+	err := tx.QueryRow(ctx, lockAdmissionScopeSQL, args).Scan(&held)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return authzguard.PermissionDenied()
 	}
@@ -150,13 +183,10 @@ func (r *OperationRepo) create(ctx context.Context, op operations.Operation, p o
 	args["held"] = held
 	tag, err := tx.Exec(ctx, admitOperationSQL, args)
 	if err != nil {
-		return mapErr(mapOperationAdmissionErr(err), "Operation.Admit", op.ID)
+		return mapErr(mapOperationAdmissionErr(err), "Operation.Admit", operationID)
 	}
 	if tag.RowsAffected() != 1 {
 		return authzguard.PermissionDenied()
-	}
-	if err = tx.Commit(ctx); err != nil {
-		return mapErr(err, "Operation.Commit", op.ID)
 	}
 	return nil
 }

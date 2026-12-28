@@ -174,6 +174,51 @@ func checkScopedCeremony(t *testing.T, ctx context.Context, pool *pgxpool.Pool, 
 	require.NoError(t, err)
 }
 
+func TestOperationSession_RequiresCurrentIssuanceWithinLiveFamily(t *testing.T) {
+	if testing.Short() {
+		t.Skip("requires PostgreSQL")
+	}
+	ctx, pool := catalogPool(t)
+	l := twoOperationLogins(t, pool)
+	sessions := pg.NewHumanSessionRepo(pool)
+	user := domain.UserID(l.first.ctx.UserID)
+	sid := domain.HumanSessionID(l.first.ctx.SessionID)
+	check := func(session domain.HumanSessionID, jti string, expected domain.AccountID) {
+		t.Helper()
+		got, scope, ok, err := sessions.OperationSession(ctx, user, session, jti)
+		require.NoError(t, err)
+		require.Equal(t, expected != "", ok)
+		if !ok {
+			require.Empty(t, got)
+			require.Zero(t, scope)
+			return
+		}
+		require.Equal(t, domain.OperationScope{AccountID: expected}, scope)
+	}
+	check(sid, l.first.at.JTI, l.a)
+	now := time.Now().UTC()
+	expired := "tok" + ceremonyPad("exp43")
+	require.NoError(t, l.rig.ceremony.RecordAccessToken(ctx, expired, l.first.ctx.FamilyID, now.Add(-time.Hour), now.Add(-2*tokenpolicy.ClockSkew)))
+	check(sid, expired, "")
+	check("", expired, "")
+	within := "tok" + ceremonyPad("exp44")
+	require.NoError(t, l.rig.ceremony.RecordAccessToken(ctx, within, l.first.ctx.FamilyID, now.Add(-time.Hour), now.Add(-tokenpolicy.ClockSkew/2)))
+	check(sid, within, l.a)
+	sibling := "tok" + ceremonyPad("exp45")
+	require.NoError(t, l.rig.ceremony.RecordAccessToken(ctx, sibling, l.first.ctx.FamilyID, now, now.Add(time.Hour)))
+	check(sid, sibling, l.a)
+	_, err := pg.NewSessionRevocationRepo(pool).RevokeWithAdmin(ctx, domain.SessionRevocation{
+		UserID: user, TokenJTI: l.first.at.JTI, TTLExpiresAt: now.Add(time.Hour), Reason: "logout",
+	}, user)
+	require.NoError(t, err)
+	check(sid, l.first.at.JTI, "")
+	check("", l.first.at.JTI, "")
+	check(sid, sibling, l.a)
+	check("", sibling, l.a)
+	check(sid, "", l.a)
+	check(domain.HumanSessionID(l.second.ctx.SessionID), l.second.at.JTI, l.b)
+}
+
 func TestOperationSession_DirectCredentialsThroughRevocation(t *testing.T) {
 	if testing.Short() {
 		t.Skip("integration: PostgreSQL")

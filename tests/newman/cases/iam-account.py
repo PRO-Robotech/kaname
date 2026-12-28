@@ -2917,6 +2917,336 @@ CASES.append(Case(
 ))
 
 
+# ---------------------------------------------------------------------------
+# IAM-ACC-IDP-R4-LIFECYCLE — IdentityProviderService (WORKLOAD lifecycle +
+# HUMAN_LOGIN ACR3 step-up refusal + Account.Get compatibility; kaname#1185)
+# ---------------------------------------------------------------------------
+_HUMAN_STEPUP = "jwtHumanCeremonyStepUp"
+_IDP_ED25519_PUB_K1 = (
+    "-----BEGIN PUBLIC KEY-----\n"
+    "MCowBQYDK2VwAyEA11qYAYKxCrfVS/7TyWQHOg7hcvPapiMlrwIaaPcHURo=\n"
+    "-----END PUBLIC KEY-----\n"
+)
+_IDP_ED25519_PUB_K2 = (
+    "-----BEGIN PUBLIC KEY-----\n"
+    "MCowBQYDK2VwAyEAPUAXw+hDiVqStwqnTRt+vJyYLM8uxJaMwM1V8Sr0Zgw=\n"
+    "-----END PUBLIC KEY-----\n"
+)
+
+CASES.append(Case(
+    id="IAM-ACC-IDP-R4-LIFECYCLE",
+    title="IdentityProviderService: WORKLOAD create/list/get/test/preparePolicy/revokeKey/disable/retire, "
+          "Account.Get compatibility, and HUMAN_LOGIN ACR3 step-up refusal on updateConfig/enable",
+    classes=["CRUD", "AUTHZ"],
+    priority="P0",
+    steps=[
+        Step(
+            name="idp-create",
+            method="POST",
+            path="/iam/v1/identityProviders",
+            body={
+                "accountId": "{{ceremonyAccountId}}",
+                "name": "idp-r4-{{runId}}",
+                "purpose": "WORKLOAD",
+                "idempotencyKey": "idp-cr-{{runId}}",
+                "workload": {
+                    "issuer": "https://idp-r4-{{runId}}.internal",
+                    "profile": "KUBERNETES",
+                    "trustMode": "PINNED",
+                    "allowedAlgorithms": ["EdDSA"],
+                    "pinnedKeys": [{
+                        "kid": "k1",
+                        "algorithm": "EdDSA",
+                        "publicKeyPem": _IDP_ED25519_PUB_K1,
+                    }],
+                },
+            },
+            auth=_HUMAN_STEPUP,
+            pre_script=[
+                "pm.environment.unset('r4IdpId');",
+                "pm.environment.unset('r4IdpEtag');",
+                "pm.environment.unset('r4IdpKeyId');",
+                "if (!pm.environment.get('ceremonyAccountId')) {",
+                *precondition_not_met("«Дано» IdentityProvider: личный аккаунт человека церемонии",
+                                      "ceremonyAccountId пуст — волна церемонии его не записала",
+                                      indent="  "),
+                "}",
+            ],
+            test_script=[
+                *assert_status(200),
+                *assert_iam_operation_envelope(),
+                "pm.test('WORKLOAD provider creation operation succeeded', () => {",
+                "  const j = pm.response.json();",
+                "  pm.expect(j.done, JSON.stringify(j)).to.eql(true);",
+                "  pm.expect(j.error, JSON.stringify(j.error || {})).to.not.exist;",
+                "  pm.expect(Boolean(j.response), JSON.stringify(j)).to.eql(true);",
+                "});",
+            ],
+        ),
+        Step(
+            name="idp-list",
+            method="GET",
+            path="/iam/v1/identityProviders?accountId={{ceremonyAccountId}}&purpose=WORKLOAD&pageSize=200",
+            auth=_HUMAN_STEPUP,
+            test_script=[
+                *assert_status(200),
+                "pm.test('list contains created WORKLOAD provider READY with assertionAudience', () => {",
+                "  const j = pm.response.json();",
+                "  const wantName = pm.variables.replaceIn('idp-r4-{{runId}}');",
+                "  const items = j.identityProviders || [];",
+                "  const hit = items.find(x => x.name === wantName);",
+                "  pm.expect(hit, 'provider missing from list').to.be.an('object');",
+                "  pm.expect(hit.id).to.match(/^wip_/);",
+                "  pm.expect(hit.purpose).to.eql('WORKLOAD');",
+                "  pm.expect(hit.state).to.eql('ACTIVE');",
+                "  pm.expect(hit.readiness).to.eql('READY');",
+                "  pm.expect((hit.workload || {}).assertionAudience || '').to.be.a('string').and.not.empty;",
+                "  pm.expect(hit.etag || '').to.be.a('string').and.not.empty;",
+                "  pm.environment.set('r4IdpId', hit.id);",
+                "  pm.environment.set('r4IdpEtag', hit.etag);",
+                "});",
+            ],
+        ),
+        Step(
+            name="idp-get",
+            method="GET",
+            path="/iam/v1/identityProviders/{{r4IdpId}}",
+            auth=_HUMAN_STEPUP,
+            test_script=[
+                *assert_status(200),
+                "pm.test('get returns created WORKLOAD provider with versioned policy', () => {",
+                "  const j = pm.response.json();",
+                "  pm.expect(j.id).to.eql(pm.environment.get('r4IdpId'));",
+                "  pm.expect(j.purpose).to.eql('WORKLOAD');",
+                "  pm.expect(j.readiness).to.eql('READY');",
+                "  pm.expect(((j.workload || {}).policies || []).length).to.be.at.least(1);",
+                "});",
+            ],
+        ),
+        Step(
+            name="idp-test",
+            method="POST",
+            path="/iam/v1/identityProviders/{{r4IdpId}}:test",
+            body={"policyVersion": "1"},
+            auth=_HUMAN_STEPUP,
+            test_script=[
+                *assert_status(200),
+                "pm.test('test probe reports passed with confirmed keys', () => {",
+                "  const j = pm.response.json();",
+                "  pm.expect(j.passed).to.eql(true);",
+                "  pm.expect((j.keysCheck || {}).status).to.eql('PASSED');",
+                "});",
+            ],
+        ),
+        Step(
+            name="idp-prepare-policy",
+            method="POST",
+            path="/iam/v1/identityProviders/{{r4IdpId}}:preparePolicy",
+            body={
+                "expectedEtag": "{{r4IdpEtag}}",
+                "idempotencyKey": "idp-pp-{{runId}}",
+                "trustMode": "PINNED",
+                "allowedAlgorithms": ["EdDSA"],
+                "pinnedKeys": [{
+                    "kid": "k2",
+                    "algorithm": "EdDSA",
+                    "publicKeyPem": _IDP_ED25519_PUB_K2,
+                }],
+            },
+            auth=_HUMAN_STEPUP,
+            test_script=[
+                *assert_status(200),
+                *assert_iam_operation_envelope(),
+                "pm.test('preparePolicy operation succeeded', () => {",
+                "  const j = pm.response.json();",
+                "  pm.expect(j.done, JSON.stringify(j)).to.eql(true);",
+                "  pm.expect(j.error, JSON.stringify(j.error || {})).to.not.exist;",
+                "  pm.expect(Boolean(j.response), JSON.stringify(j)).to.eql(true);",
+                "});",
+            ],
+        ),
+        Step(
+            name="idp-get-after-prepare",
+            method="GET",
+            path="/iam/v1/identityProviders/{{r4IdpId}}",
+            auth=_HUMAN_STEPUP,
+            test_script=[
+                *assert_status(200),
+                "pm.test('preparePolicy created v2 and advanced etag', () => {",
+                "  const j = pm.response.json();",
+                "  pm.expect(j.etag).to.be.a('string').and.not.empty;",
+                "  pm.expect(j.etag).to.not.eql(pm.environment.get('r4IdpEtag'));",
+                "  pm.expect(((j.workload || {}).policies || []).length).to.be.at.least(2);",
+                "  pm.environment.set('r4IdpEtag', j.etag);",
+                "});",
+            ],
+        ),
+        Step(
+            name="idp-account-get-compat",
+            method="GET",
+            path="/iam/v1/accounts/{{ceremonyAccountId}}?includeExternalIssuers=true&externalIssuerProviderId={{r4IdpId}}",
+            auth=_HUMAN_STEPUP,
+            test_script=[
+                *assert_status(200),
+                "pm.test('Account.Get compat projection exposes provider and keys', () => {",
+                "  const j = pm.response.json();",
+                "  const items = (j.externalIssuers || {}).items || [];",
+                "  pm.expect(items.length).to.eql(1);",
+                "  pm.expect(items[0].id).to.eql(pm.environment.get('r4IdpId'));",
+                "  const keys = items[0].keys || [];",
+                "  pm.expect(keys.length).to.be.at.least(1);",
+                "  pm.environment.set('r4IdpKeyId', keys[0].id);",
+                "});",
+            ],
+        ),
+        Step(
+            name="idp-revoke-key",
+            method="POST",
+            path="/iam/v1/identityProviders/{{r4IdpId}}:revokeKey",
+            body={
+                "expectedEtag": "{{r4IdpEtag}}",
+                "idempotencyKey": "idp-rk-{{runId}}",
+                "keyId": "{{r4IdpKeyId}}",
+                "reason": "newman key revocation probe",
+            },
+            auth=_HUMAN_STEPUP,
+            test_script=[
+                *assert_status(200),
+                *assert_iam_operation_envelope(),
+                "pm.test('revokeKey operation succeeded', () => {",
+                "  const j = pm.response.json();",
+                "  pm.expect(j.done, JSON.stringify(j)).to.eql(true);",
+                "  pm.expect(j.error, JSON.stringify(j.error || {})).to.not.exist;",
+                "  pm.expect(Boolean(j.response), JSON.stringify(j)).to.eql(true);",
+                "});",
+            ],
+        ),
+        Step(
+            name="idp-get-after-revoke-key",
+            method="GET",
+            path="/iam/v1/identityProviders/{{r4IdpId}}",
+            auth=_HUMAN_STEPUP,
+            test_script=[
+                *assert_status(200),
+                "pm.test('revokeKey advanced etag', () => {",
+                "  const j = pm.response.json();",
+                "  pm.expect(j.etag).to.be.a('string').and.not.empty;",
+                "  pm.expect(j.etag).to.not.eql(pm.environment.get('r4IdpEtag'));",
+                "  pm.environment.set('r4IdpEtag', j.etag);",
+                "});",
+            ],
+        ),
+        Step(
+            name="idp-update-config-acr3-refused",
+            method="POST",
+            path="/iam/v1/identityProviders/{{r4IdpId}}:updateConfig",
+            body={
+                "expectedEtag": "{{r4IdpEtag}}",
+                "idempotencyKey": "idp-uc-acr3-{{runId}}",
+                "oidc": {
+                    "issuer": "https://human-idp-{{runId}}.internal",
+                    "clientId": "newman-web",
+                },
+            },
+            auth=_HUMAN_STEPUP,
+            test_script=[
+                *assert_status(403),
+                "pm.test('updateConfig refuses ACR2 caller with ACR3 step-up', () => {",
+                "  pm.expect(pm.response.json().code).to.eql(7);",
+                "  pm.expect(pm.response.text()).to.include('acr_values:3');",
+                "});",
+            ],
+        ),
+        Step(
+            name="idp-enable-acr3-refused",
+            method="POST",
+            path="/iam/v1/identityProviders/{{r4IdpId}}:enable",
+            body={
+                "expectedEtag": "{{r4IdpEtag}}",
+                "idempotencyKey": "idp-en-acr3-{{runId}}",
+            },
+            auth=_HUMAN_STEPUP,
+            test_script=[
+                *assert_status(403),
+                "pm.test('enable refuses ACR2 caller with ACR3 step-up', () => {",
+                "  pm.expect(pm.response.json().code).to.eql(7);",
+                "  pm.expect(pm.response.text()).to.include('acr_values:3');",
+                "});",
+            ],
+        ),
+        Step(
+            name="idp-disable",
+            method="POST",
+            path="/iam/v1/identityProviders/{{r4IdpId}}:disable",
+            body={
+                "expectedEtag": "{{r4IdpEtag}}",
+                "idempotencyKey": "idp-dis-{{runId}}",
+            },
+            auth=_HUMAN_STEPUP,
+            test_script=[
+                *assert_status(200),
+                *assert_iam_operation_envelope(),
+                "pm.test('disable operation succeeded', () => {",
+                "  const j = pm.response.json();",
+                "  pm.expect(j.done, JSON.stringify(j)).to.eql(true);",
+                "  pm.expect(j.error, JSON.stringify(j.error || {})).to.not.exist;",
+                "  pm.expect(Boolean(j.response), JSON.stringify(j)).to.eql(true);",
+                "});",
+            ],
+        ),
+        Step(
+            name="idp-get-after-disable",
+            method="GET",
+            path="/iam/v1/identityProviders/{{r4IdpId}}",
+            auth=_HUMAN_STEPUP,
+            test_script=[
+                *assert_status(200),
+                "pm.test('disable transitioned provider to DISABLED', () => {",
+                "  const j = pm.response.json();",
+                "  pm.expect(j.state).to.eql('DISABLED');",
+                "  pm.expect(j.etag).to.be.a('string').and.not.empty;",
+                "  pm.expect(j.etag).to.not.eql(pm.environment.get('r4IdpEtag'));",
+                "  pm.environment.set('r4IdpEtag', j.etag);",
+                "});",
+            ],
+        ),
+        Step(
+            name="idp-retire",
+            method="POST",
+            path="/iam/v1/identityProviders/{{r4IdpId}}:retire",
+            body={
+                "expectedEtag": "{{r4IdpEtag}}",
+                "idempotencyKey": "idp-ret-{{runId}}",
+            },
+            auth=_HUMAN_STEPUP,
+            test_script=[
+                *assert_status(200),
+                *assert_iam_operation_envelope(),
+                "pm.test('retire operation succeeded', () => {",
+                "  const j = pm.response.json();",
+                "  pm.expect(j.done, JSON.stringify(j)).to.eql(true);",
+                "  pm.expect(j.error, JSON.stringify(j.error || {})).to.not.exist;",
+                "  pm.expect(Boolean(j.response), JSON.stringify(j)).to.eql(true);",
+                "});",
+            ],
+        ),
+        Step(
+            name="idp-get-after-retire",
+            method="GET",
+            path="/iam/v1/identityProviders/{{r4IdpId}}",
+            auth=_HUMAN_STEPUP,
+            test_script=[
+                *assert_status(200),
+                "pm.test('retire transitioned provider to RETIRED', () => {",
+                "  const j = pm.response.json();",
+                "  pm.expect(j.state).to.eql('RETIRED');",
+                "});",
+            ],
+        ),
+    ],
+))
+
+
 # Все шаги — на собственный публичный фронт службы (e2e-flow.md §7а; kaname#398):
 # предъявители людей куёт своя церемония службы на автономном стенде
 # (`tests/authz-fixtures/seed_ceremony.py --wave`), и краю платформы здесь

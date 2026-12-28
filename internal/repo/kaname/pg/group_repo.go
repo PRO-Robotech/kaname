@@ -283,6 +283,17 @@ const membersOfGroupsSQL = membersOfGroupsSelect + membersOfGroupsOrder
 // все запрошенные после неё — неполны либо не читались вовсе, и именно они
 // называются вторым возвратом.
 func (r *groupReader) MembersOfGroups(ctx context.Context, groupIDs []domain.GroupID) ([]domain.GroupMember, []domain.GroupID, error) {
+	return r.membersOfGroups(ctx, groupIDs, "")
+}
+
+// BindingGroupMembers resolves all named groups before computing the roster
+// limit. The truncation markers must be derived from the same eligible IDs.
+func (r *publicReader) BindingGroupMembers(ctx context.Context, ids []domain.GroupID, account domain.AccountID) ([]domain.GroupMember, []domain.GroupID, error) {
+	reader := groupReader{tx: r.tx, view: true}
+	return reader.membersOfGroups(ctx, ids, account)
+}
+
+func (r *groupReader) membersOfGroups(ctx context.Context, groupIDs []domain.GroupID, account domain.AccountID) ([]domain.GroupMember, []domain.GroupID, error) {
 	if len(groupIDs) == 0 {
 		// Пустой вход — пустой ответ. Ни в коем случае не «все группы»: тот же
 		// запрос без предиката вернул бы состав всего кластера.
@@ -297,6 +308,19 @@ func (r *groupReader) MembersOfGroups(ctx context.Context, groupIDs []domain.Gro
 	}
 	if len(ids) == 0 {
 		return nil, nil, nil
+	}
+	if r.view {
+		const eligible = `SELECT ARRAY(
+			SELECT g.id FROM kaname.groups g
+			JOIN kaname.active_account_ids a ON a.account_id = g.account_id
+			WHERE g.id = ANY($1::text[]) AND ($2::text = '' OR g.account_id = $2)
+		)`
+		if err := r.tx.QueryRow(ctx, eligible, ids, string(account)).Scan(&ids); err != nil {
+			return nil, nil, mapErr(err, "", "")
+		}
+		if len(ids) == 0 {
+			return nil, nil, nil
+		}
 	}
 	sort.Strings(ids)
 

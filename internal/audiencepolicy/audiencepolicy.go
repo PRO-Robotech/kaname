@@ -53,6 +53,10 @@ var (
 	// ErrNoLanding — перечень посадки пуст. Не отказ вызывающему, а отказ
 	// ПОСТРОЕНИЯ: выдача, у которой внешней границы нет, чеканит куда угодно.
 	ErrNoLanding = errors.New("audiencepolicy: landing audiences must be declared (empty means 'any')")
+	// ErrAmbiguousTarget — для обмена с единственным адресатом (RFC 8693, Р4)
+	// пересечение посадки и ключа содержит больше одного адресата, а запрос не
+	// назвал конкретный.
+	ErrAmbiguousTarget = errors.New("audiencepolicy: multiple allowed audiences require an explicit audience parameter")
 )
 
 // Scope — объявленное о выдаче: обе границы плюс адресат для запроса, ни одного
@@ -102,6 +106,34 @@ func Resolve(s Scope, requested []string) ([]string, error) {
 	// A key declared for one audience always yields one entry in the token.
 	if len(s.Declared) == 1 {
 		return []string{s.Declared[0]}, nil
+	}
+	return requested, nil
+}
+
+// ResolveSingle selects exactly one target audience for RFC 8693 workload token
+// exchange from the intersection Landing ∩ Declared (the same single predicate
+// as Resolve). When requested is empty, it succeeds only if the effective set
+// has cardinality 1; otherwise it returns ErrAmbiguousTarget.
+func ResolveSingle(s Scope, requested string) (string, error) {
+	effective, _, err := s.scope()
+	if err != nil {
+		return "", err
+	}
+	if requested == "" {
+		if len(effective) == 1 {
+			return effective[0], nil
+		}
+		return "", fmt.Errorf(
+			"client %s has %d allowed audiences and no explicit audience was requested: %w",
+			s.Subject, len(effective), ErrAmbiguousTarget)
+	}
+	if !Contains(s.Landing, requested) {
+		return "", fmt.Errorf("requested audience %q is not in the declared list: %w", requested, ErrOutsideLanding)
+	}
+	if !Contains(effective, requested) {
+		return "", fmt.Errorf(
+			"requested audience %q is outside the audiences declared for client %s at issuance (%v): %w",
+			requested, s.Subject, s.Declared, ErrOutsideDeclared)
 	}
 	return requested, nil
 }

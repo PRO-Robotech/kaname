@@ -19,6 +19,10 @@ import (
 // OperationResultReader performs the public resource Get under the same
 // verified identity. It must include the resource's own field restrictions.
 type OperationResultReader func(context.Context, domain.ResourceRef) (proto.Message, error)
+
+// FederationOperationResultReader reads the provider through the requested
+// public view, with the caller's current account and SAKey.List permissions.
+type FederationOperationResultReader func(ctx context.Context, accountID, providerID string, accountView bool) (proto.Message, error)
 type operationPrimaryRead struct{}
 
 type operationResultTarget struct {
@@ -47,10 +51,11 @@ func (r *operationOwnerReads) withResult(ctx context.Context, args pgx.NamedArgs
 		return receipt
 	}
 	var t operationResultTarget
+	var responseType string
 	const locate = `SELECT a.target_type,a.target_id,a.target_generation::text,
- coalesce(a.account_id,''),coalesce(a.project_id,'')` + liveResultSQL + `
+ coalesce(a.account_id,''),coalesce(a.project_id,''),o.response_type` + liveResultSQL + `
  AND o.done AND o.error_code IS NULL AND o.response_type IS NOT NULL`
-	err := r.pool.QueryRow(ctx, locate, args).Scan(&t.object.Type, &t.object.ID, &t.generation, &t.account, &t.project)
+	err := r.pool.QueryRow(ctx, locate, args).Scan(&t.object.Type, &t.object.ID, &t.generation, &t.account, &t.project, &responseType)
 	if err != nil {
 		return receipt
 	}
@@ -65,12 +70,18 @@ func (r *operationOwnerReads) withResult(ctx context.Context, args pgx.NamedArgs
 	args["target_type"] = t.object.Type
 	args["target_id"] = t.object.ID
 	args["response_type"] = "type.googleapis.com/" + string(live.ProtoReflect().Descriptor().FullName())
-	const read = `SELECT o.metadata_type,o.metadata_data,o.response_type,o.response_data` + liveResultSQL + `
- AND o.done AND o.error_code IS NULL AND o.response_type=@response_type
- AND a.target_type=@target_type AND a.target_id=@target_id AND a.target_generation=@generation::uuid`
+	if r.readFederation != nil && t.object.Type == "iam.account" && responseType == federationProviderResponseType {
+		args["response_type"] = responseType
+	}
 	var m, result anypb.Any
-	if err := r.pool.QueryRow(ctx, read, args).Scan(&m.TypeUrl, &m.Value, &result.TypeUrl, &result.Value); err != nil {
+	if err := r.pool.QueryRow(ctx, `SELECT o.metadata_type,o.metadata_data,o.response_type,o.response_data`+readOperationResultSQL, args).
+		Scan(&m.TypeUrl, &m.Value, &result.TypeUrl, &result.Value); err != nil {
 		return receipt
+	}
+	if r.readFederation != nil && t.object.Type == "iam.account" && t.object.ID == t.account {
+		if out, handled := r.federationResult(ctx, args, t.account, &m, &result, receipt); handled {
+			return out
+		}
 	}
 	out, ok := shared.ConfirmedOperationResult(t.object, t.account, t.project, &m, &result, live)
 	if !ok {
@@ -79,3 +90,7 @@ func (r *operationOwnerReads) withResult(ctx context.Context, args pgx.NamedArgs
 	out.ID = receipt.ID
 	return out
 }
+
+const readOperationResultSQL = liveResultSQL + `
+ AND o.done AND o.error_code IS NULL AND o.response_type=@response_type
+ AND a.target_type=@target_type AND a.target_id=@target_id AND a.target_generation=@generation::uuid`

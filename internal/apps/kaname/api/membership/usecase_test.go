@@ -60,8 +60,15 @@ func (c *countingReader) ListMine(context.Context, domain.UserID, repomembership
 
 type fakeSession struct{ rd *countingReader }
 
+func (s fakeSession) CheckAccountViewer(context.Context, string, domain.AccountID) (bool, error) {
+	return true, nil
+}
+
 func (s fakeSession) Memberships() repomembership.ReaderIface { return s.rd }
 func (s fakeSession) Close(context.Context)                   {}
+func (s fakeSession) MembershipVisibility(context.Context, domain.AccountID, domain.UserID) (string, error) {
+	return "", nil
+}
 
 type fakeRepo struct {
 	rd    *countingReader
@@ -112,7 +119,7 @@ func TestGet_MalformedIDIsRejectedBeforeTheStore(t *testing.T) {
 
 	// ПОЛОЖИТЕЛЬНЫЙ контроль: законный идентификатор доходит до хранилища.
 	// Без него «негодное отвергнуто» истинно и у пути, который отвергает всё.
-	got, err := uc.Execute(context.Background(), goodAccount, goodMembership)
+	got, err := uc.Execute(userCtx(callerUser), goodAccount, goodMembership)
 	require.NoError(t, err)
 	require.Equal(t, domain.MembershipID(goodMembership), got.ID)
 	require.Equal(t, 1, rd.gets)
@@ -129,7 +136,7 @@ func TestGet_ForeignKnownPrefixPassesFormatAndAnswersAbsence(t *testing.T) {
 	repo := &fakeRepo{rd: &countingReader{}} // строк нет — хранилище ответит отсутствием
 	uc := NewGetMembershipUseCase(repo)
 
-	_, err := uc.Execute(context.Background(), goodAccount, "usr-0123456789abcdef0")
+	_, err := uc.Execute(userCtx(callerUser), goodAccount, "usr-0123456789abcdef0")
 	require.Error(t, err)
 	st, _ := status.FromError(err)
 	require.Equal(t, codes.NotFound, st.Code(),
@@ -172,7 +179,7 @@ func TestList_PaginationFormatIsCheckedBeforeTheStore(t *testing.T) {
 	require.Zero(t, rd.lists)
 
 	// ПОЛОЖИТЕЛЬНЫЙ контроль: законная пагинация проходит ПО ТОМУ ЖЕ ПУТИ.
-	rows, _, err := uc.Execute(context.Background(), repomembership.ListFilter{
+	rows, _, err := uc.Execute(userCtx(callerUser), repomembership.ListFilter{
 		AccountID: goodAccount, PageSize: 10,
 	})
 	require.NoError(t, err)
@@ -196,7 +203,7 @@ func TestList_UnsupportedFilterOperatorIsRefusedByName(t *testing.T) {
 	require.Zero(t, rd.lists, "до хранилища негодный оператор не доходит")
 
 	// ПОЛОЖИТЕЛЬНЫЙ контроль: объявленный оператор проходит.
-	_, _, err = uc.Execute(context.Background(), repomembership.ListFilter{
+	_, _, err = uc.Execute(userCtx(callerUser), repomembership.ListFilter{
 		AccountID: goodAccount, Filter: `userId="usr00000000000000000"`,
 	})
 	require.NoError(t, err)

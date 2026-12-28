@@ -106,3 +106,11 @@ func (p *publishedSAKeyIssueWriter) IssueSAKey(ctx context.Context, actor domain
 	}
 	return writer.IssueSAKey(ctx, actor, row)
 }
+
+func (p *publishedSAKeyIssueWriter) IssueProviderRefSAKey(ctx context.Context, actor domain.Subject, row domain.ServiceAccountOAuthClient, spec kanamepg.ProviderRefBindingSpec) (domain.ServiceAccountOAuthClient, error) {
+	writer, err := p.writerFor(ctx)
+	if err != nil {
+		return domain.ServiceAccountOAuthClient{}, err
+	}
+	return writer.IssueProviderRefSAKey(ctx, actor, row, spec)
+}

@@ -65,6 +65,82 @@ message Account {
   // Обычное право update не разрешает выдавать доступ: изменение проверяется
   // по полному добавленному эффекту Grant. Чтение поля не даёт права его менять.
   map<string, string> access_labels = 8;
+
+  // Paginated view of account-scoped R4 external workload issuers (populated on
+  // Account.Get only when include_external_issuers=true).
+  ExternalIssuerPage external_issuers = 9;
+
+  // Result of the most recent Account.Update external_issuer_change command
+  // (populated inside the completed UpdateAccount Operation response).
+  ExternalIssuerChangeResult external_issuer_change_result = 10;
+}
+
+// ExternalIssuerKeySummary exposes public verification metadata of one key
+// belonging to an account-scoped external issuer (never private material).
+message ExternalIssuerKeySummary {
+  string id = 1;
+  string kid = 2;
+  string thumbprint_sha256 = 3;
+  string algorithm = 4;
+  bool revoked = 5;
+  google.protobuf.Timestamp not_before = 6;
+  google.protobuf.Timestamp not_after = 7;
+  google.protobuf.Timestamp created_at = 8;
+}
+
+// ExternalIssuerPolicy represents one immutable versioned trust policy under an
+// ExternalIssuer.
+message ExternalIssuerPolicy {
+  int64 version = 1;
+  string digest = 2;
+  string trust_mode = 3;
+  repeated string allowed_algorithms = 4;
+  int32 max_jwt_lifetime_seconds = 5;
+  int32 max_access_token_ttl_seconds = 6;
+  int64 active_generation = 7;
+  google.protobuf.Timestamp not_after = 8;
+  google.protobuf.Timestamp created_at = 9;
+  map<string, string> source_config = 10;
+}
+
+// ExternalIssuer represents one account-scoped R4 workload federation OIDC issuer.
+message ExternalIssuer {
+  string id = 1;
+  string account_id = 2;
+  string name = 3;
+  string issuer = 4;
+  string profile = 5;
+  string assertion_audience = 6;
+  string state = 7;
+  string etag = 8;
+  int64 object_revision = 9;
+  google.protobuf.Timestamp not_after = 10;
+  google.protobuf.Timestamp disabled_at = 11;
+  google.protobuf.Timestamp retired_at = 12;
+  google.protobuf.Timestamp created_at = 13;
+  google.protobuf.Timestamp updated_at = 14;
+  repeated ExternalIssuerPolicy policies = 15;
+  repeated ExternalIssuerKeySummary keys = 16;
+  int64 active_bindings_count = 17;
+}
+
+// ExternalIssuerPage holds one deterministic page of account external issuers.
+message ExternalIssuerPage {
+  repeated ExternalIssuer items = 1;
+  string next_page_token = 2;
+}
+
+// ExternalIssuerChangeResult reports the committed outcome of an
+// Account.Update external_issuer_change command.
+message ExternalIssuerChangeResult {
+  string provider_id = 1;
+  string state = 2;
+  string etag = 3;
+  int64 object_revision = 4;
+  string assertion_audience = 5;
+  int64 policy_version = 6;
+  string policy_digest = 7;
+  string revoked_key_id = 8;
 }
 
 message CreateAccountMetadata {

@@ -1,0 +1,216 @@
+// Copyright (c) PRO-Robotech
+// SPDX-License-Identifier: Apache-2.0
+
+syntax = "proto3";
+
+package kaname.cloud.iam.v1;
+
+import "google/protobuf/timestamp.proto";
+
+option go_package = "github.com/PRO-Robotech/kaname/pkg/api/kaname/cloud/iam/v1;iamv1";
+
+// TransportTrustOrigin declares TLS server verification policy for one
+// approved HTTPS origin (`https://host[:port]`).
+message TransportTrustOrigin {
+  enum Mode {
+    MODE_UNSPECIFIED = 0;
+    SYSTEM = 1;
+    CUSTOM_CA = 2;
+  }
+
+  // Exact HTTPS origin (`https://host` or `https://host:port`), no path/query/userinfo.
+  string origin = 1;
+
+  // Verification mode: SYSTEM (system trust pool only, no custom certs) or
+  // CUSTOM_CA (isolated trust pool built strictly from ca_certificates_pem,
+  // with zero fallback to system roots).
+  Mode mode = 2;
+
+  // Public X.509 CA certificates in PEM format. Required and non-empty for
+  // CUSTOM_CA; forbidden for SYSTEM. Private keys, URLs, and invalid PEM are rejected.
+  repeated string ca_certificates_pem = 3;
+}
+
+// TransportTrust specifies outbound HTTPS server trust origins for an
+// IdentityProvider policy or human-login configuration.
+message TransportTrust {
+  repeated TransportTrustOrigin origins = 1;
+}
+
+// TransportTrustOriginView is the read-only non-secret projection of one
+// validated HTTPS origin and its verified CA certificate SHA-256 thumbprints.
+message TransportTrustOriginView {
+  string origin = 1;
+  TransportTrustOrigin.Mode mode = 2;
+  repeated string ca_certificate_thumbprints_sha256 = 3;
+}
+
+// TransportTrustView is the read-only projection of normalized transport trust.
+message TransportTrustView {
+  repeated TransportTrustOriginView origins = 1;
+}
+
+// IdentityProviderPublicKeyInput supplies one public signing key for PINNED
+// workload trust policies.
+message IdentityProviderPublicKeyInput {
+  string kid = 1;
+  string algorithm = 2;
+  string public_key_pem = 3;
+  google.protobuf.Timestamp not_before = 4;
+  google.protobuf.Timestamp not_after = 5;
+}
+
+// WorkloadIdentityProviderInput configures a WORKLOAD IdentityProvider at creation.
+message WorkloadIdentityProviderInput {
+  string issuer = 1;
+  string profile = 2;
+  string trust_mode = 3;
+  map<string, string> source_config = 4;
+  repeated string allowed_algorithms = 5;
+  int32 max_jwt_lifetime_seconds = 6;
+  int32 max_access_token_ttl_seconds = 7;
+  google.protobuf.Timestamp not_after = 8;
+  repeated IdentityProviderPublicKeyInput pinned_keys = 9;
+  string verification_profile_id = 10;
+}
+
+// OidcIdentityProviderConfig configures an OIDC corporate HUMAN_LOGIN provider.
+// Secrets are referenced by versioned ref only and never returned in API views.
+message OidcIdentityProviderConfig {
+  string issuer = 1;
+  string client_id = 2;
+  string client_secret_ref = 3;
+  repeated string scopes = 4;
+  string discovery_url = 5;
+}
+
+// SamlIdentityProviderConfig configures a SAML 2.0 corporate HUMAN_LOGIN provider.
+message SamlIdentityProviderConfig {
+  string entity_id = 1;
+  string metadata_ref = 2;
+  string metadata_url = 3;
+  string name_id_format = 4;
+}
+
+// IdentityProviderCheckOutcome reports one isolated diagnostic axis of :test.
+message IdentityProviderCheckOutcome {
+  string status = 1;
+  string code = 2;
+  string message = 3;
+  string origin = 4;
+  repeated string verified_ca_thumbprints_sha256 = 5;
+  int32 key_count = 6;
+}
+
+// IdentityProviderTestSummary captures the last persisted non-secret :test outcome.
+message IdentityProviderTestSummary {
+  string kind = 1;
+  bool passed = 2;
+  google.protobuf.Timestamp tested_at = 3;
+  int64 tested_revision = 4;
+  IdentityProviderCheckOutcome tls_check = 5;
+  IdentityProviderCheckOutcome metadata_check = 6;
+  IdentityProviderCheckOutcome keys_check = 7;
+  IdentityProviderCheckOutcome end_to_end_check = 8;
+}
+
+// WorkloadIdentityProviderPolicy describes one immutable WORKLOAD policy version.
+message WorkloadIdentityProviderPolicy {
+  int64 version = 1;
+  string digest = 2;
+  string trust_mode = 3;
+  repeated string allowed_algorithms = 4;
+  int32 max_jwt_lifetime_seconds = 5;
+  int32 max_access_token_ttl_seconds = 6;
+  google.protobuf.Timestamp not_after = 7;
+  int64 keyset_generation = 8;
+  IdentityProvider.Readiness readiness = 9;
+  google.protobuf.Timestamp confirmed_at = 10;
+  google.protobuf.Timestamp stale_after = 11;
+  int32 key_count = 12;
+  TransportTrustView transport_trust = 13;
+  google.protobuf.Timestamp created_at = 14;
+}
+
+// WorkloadIdentityProviderView exposes non-secret WORKLOAD state and policies.
+message WorkloadIdentityProviderView {
+  string issuer = 1;
+  string profile = 2;
+  string trust_mode = 3;
+  string assertion_audience = 4;
+  string verification_profile_id = 5;
+  int64 active_bindings_count = 6;
+  repeated WorkloadIdentityProviderPolicy policies = 7;
+}
+
+// OidcIdentityProviderView exposes non-secret OIDC HUMAN_LOGIN configuration.
+message OidcIdentityProviderView {
+  string issuer = 1;
+  string client_id = 2;
+  string client_secret_ref = 3;
+  repeated string scopes = 4;
+  string discovery_url = 5;
+  string redirect_uri = 6;
+}
+
+// SamlIdentityProviderView exposes non-secret SAML HUMAN_LOGIN configuration.
+message SamlIdentityProviderView {
+  string entity_id = 1;
+  string metadata_ref = 2;
+  string metadata_url = 3;
+  string name_id_format = 4;
+  string acs_url = 5;
+  string sp_entity_id = 6;
+}
+
+// IdentityProvider is an account-scoped external trust registration with an
+// immutable purpose (WORKLOAD or HUMAN_LOGIN) and exactly one active config branch.
+message IdentityProvider {
+  enum Purpose {
+    PURPOSE_UNSPECIFIED = 0;
+    WORKLOAD = 1;
+    HUMAN_LOGIN = 2;
+  }
+
+  enum State {
+    STATE_UNSPECIFIED = 0;
+    PENDING_KEYS = 1;
+    ACTIVE = 2;
+    DRAFT = 3;
+    ENABLED = 4;
+    DISABLED = 5;
+    RETIRED = 6;
+  }
+
+  enum Readiness {
+    READINESS_UNSPECIFIED = 0;
+    NOT_READY = 1;
+    READY = 2;
+    DEGRADED = 3;
+    FAILED = 4;
+  }
+
+  string id = 1;
+  string account_id = 2;
+  string name = 3;
+  Purpose purpose = 4;
+  State state = 5;
+  Readiness readiness = 6;
+  string etag = 7;
+  int64 object_revision = 8;
+  int64 config_revision = 9;
+  int64 trust_epoch = 10;
+  google.protobuf.Timestamp not_after = 11;
+  google.protobuf.Timestamp disabled_at = 12;
+  google.protobuf.Timestamp retired_at = 13;
+  google.protobuf.Timestamp created_at = 14;
+  google.protobuf.Timestamp updated_at = 15;
+  TransportTrustView transport_trust = 16;
+  IdentityProviderTestSummary last_test = 17;
+
+  oneof config {
+    WorkloadIdentityProviderView workload = 18;
+    OidcIdentityProviderView oidc = 19;
+    SamlIdentityProviderView saml = 20;
+  }
+}

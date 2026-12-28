@@ -54,7 +54,9 @@ const subscriptionOriginSQL = `
  WHERE j.sequence_no=$1 AND j.resource_kind=$2 AND j.resource_id=$3 AND j.project_id=$4 AND j.event_type=$5`
 
 func (r *PrimaryAccountDecisions) SubscriptionVisible(ctx context.Context, subject string, row subscription.Row) (allowed bool, err error) {
-	reader, _, err := r.beginRead(ctx)
+	// Match the journal narrower and the stream's project check, even
+	// when a live project is readable separately through Project.Get.
+	reader, _, err := r.beginPublicRead(ctx, false)
 	if err != nil {
 		return false, err
 	}

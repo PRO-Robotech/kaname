@@ -225,15 +225,34 @@ func TestAccountSuspensionDecisionsOnPrimary(t *testing.T) {
 	cursors := map[string]string{}
 	validate := func(open bool) {
 		t.Helper()
+		var membershipID string
+		require.NoError(t, r.admin.QueryRow(ctx, "SELECT id FROM kaname.memberships WHERE user_id=$1 AND account_id=$2", strings.TrimPrefix(admin, "user:"), r.a).Scan(&membershipID))
 		scopes := []service.ResourceRef{
 			{Type: "iam_user", ID: strings.TrimPrefix(user, "user:")},
 			{Type: "cluster", ID: "*"}, {Type: "iam_fgaproxy", ID: "system"},
 			{Type: "compute_instance", ID: "compute-a"}, {Type: "compute_instance", ID: "compute-b"},
 			{Type: "compute_instance", ID: "compute-conflict"}, {Type: "compute_instance", ID: "missing"},
-			{Type: "unrecognized", ID: r.b},
+			{Type: "unrecognized", ID: r.b}, {Type: "membership", ID: membershipID}, qa.Resource, qpb.Resource,
 		}
-		require.NoError(t, primary.WithAccountDecisions(ctx, scopes, func(_ service.DecisionReader, _ time.Time, got []bool) error {
-			require.Equal(t, []bool{true, true, true, open, true, false, false, false}, got)
+		require.NoError(t, primary.WithAccountDecisions(ctx, scopes, func(reader service.DecisionReader, _ time.Time, got []bool) error {
+			require.Equal(t, []bool{true, true, true, open, true, false, false, false, open, open, true}, got)
+			accountScope := func(account string, active bool) service.TargetScope {
+				return service.TargetScope{Kind: service.TargetScopeAccount, AccountID: domain.AccountID(account), Active: active}
+			}
+			for _, i := range []int{0, 1, 2} {
+				require.Equal(t, service.TargetScope{Kind: service.TargetScopeGlobal, Active: true}, reader.TargetScope(scopes[i]))
+			}
+			for _, i := range []int{3, 8} {
+				if open {
+					require.Equal(t, accountScope(r.a, true), reader.TargetScope(scopes[i]))
+				} else {
+					require.Equal(t, service.TargetScope{}, reader.TargetScope(scopes[i]))
+				}
+			}
+			require.Equal(t, accountScope(r.b, true), reader.TargetScope(scopes[4]))
+			require.Equal(t, service.TargetScope{}, reader.TargetScope(scopes[5]))
+			require.Equal(t, accountScope(r.a, open), reader.TargetScope(qa.Resource))
+			require.Equal(t, accountScope(r.b, true), reader.TargetScope(qpb.Resource))
 			return nil
 		}))
 		for _, who := range []string{user, admin, sa} {

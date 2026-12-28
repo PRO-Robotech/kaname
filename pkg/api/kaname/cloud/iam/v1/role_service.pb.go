@@ -80,7 +80,8 @@ type ListRolesRequest struct {
 	// default (50), the same one every List of the service applies; a value outside
 	// [0..1000] is rejected with INVALID_ARGUMENT rather than clamped.
 	PageSize int64 `protobuf:"varint,1,opt,name=page_size,json=pageSize,proto3" json:"page_size,omitempty"`
-	// Page token.
+	// Продолжение того же обхода с прежними входом, областью и фильтрами.
+	// При несовместимой ревизии видимости начните обход заново.
 	PageToken string `protobuf:"bytes,2,opt,name=page_token,json=pageToken,proto3" json:"page_token,omitempty"`
 	// A filter expression. Supports filtering by is_system / name.
 	//
@@ -90,7 +91,8 @@ type ListRolesRequest struct {
 	// Scope the role catalog to a single Account.
 	// When set, the response contains system roles (always visible, account_id is
 	// empty) PLUS the custom roles owned by this Account — never another Account's
-	// custom roles. Empty → unscoped catalog (subject to per-object visibility).
+	// custom roles. An account-bound login cannot widen its scope by omitting
+	// this field. Selecting a different account leaves only the shared catalog.
 	AccountId     string `protobuf:"bytes,4,opt,name=account_id,json=accountId,proto3" json:"account_id,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
