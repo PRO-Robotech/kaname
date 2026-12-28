@@ -1673,11 +1673,11 @@ while len(list(temp.glob("go-args-*"))) < 2:
 verdict, target = fixture["verdict"], fixture["target"]
 for test, scope, series in (
     ("TestBindingAccountCreateMigrationRoundTrip", "create", (
-        ("initial", 65630), ("up", 65800), ("down", 65630), ("re-up", 65800),
-        ("complete-down", 65630), ("publication-down", 65600),
-        ("publication-re-up", 65630), ("complete-re-up", 65800))),
+        ("initial", 20261228044314), ("up", 20261228044317), ("down", 20261228044314), ("re-up", 20261228044317),
+        ("complete-down", 20261228044314), ("publication-down", 20261228044311),
+        ("publication-re-up", 20261228044314), ("complete-re-up", 20261228044317))),
     ("TestBindingPublicationFullMigrationRoundTrip", "publication", (
-        ("initial", 65600), ("up", 65630), ("down", 65600), ("re-up", 65630))),
+        ("initial", 20261228044311), ("up", 20261228044314), ("down", 20261228044311), ("re-up", 20261228044314))),
 ):
     if not pattern.fullmatch(test):
         continue
@@ -1686,9 +1686,9 @@ for test, scope, series in (
             if verdict == "missing-target":
                 continue
             if verdict == "wrong-target":
-                version = 65800
+                version = 20261228044317
         digest = ("b" if test == target and verdict == "wrong-binary" else "a") * 64
-        print(f"    history.go:42: C06 scope={scope} phase={phase} goose=202612270{version} binary_sha256={digest}")
+        print(f"    history.go:42: C06 scope={scope} phase={phase} goose={version} binary_sha256={digest}")
 for name in fixture["names"]:
     selected = pattern.fullmatch(name.split("/")[0]) is not None
     if verdict == "wrong-log" and name == target:
