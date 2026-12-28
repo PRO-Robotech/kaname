@@ -8,7 +8,7 @@ repo=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd)
 source "$repo/operator/test/kind/previous-image.sh"
 
 verify_active_active_upgrade() {
-  local log=$1 manifest=$2 observations report_prefix ancestor_report main_report
+  local log=$1 manifest=$2 observations report_prefix ancestor_report main_report ancestor_prefix main_prefix
   local -a reports
   verify_invitation_suffix /dev/stdin <<< "$manifest" || return
   awk -F '\t' '
@@ -23,6 +23,14 @@ verify_active_active_upgrade() {
     NR==208 && $2!="20261228044326_operation_execution.sql" {exit 1}
     END {if (NR!=208) exit 1}
   ' <<< "$manifest" || return
+
+  # Generated with migration_manifest . <baseline-revision> | sha256sum.
+  # Each ordered line binds the mode, content-addressed blob ID and filename.
+  # The verifier needs only the candidate tree, including in a shallow checkout.
+  ancestor_prefix=$(head -n 158 <<< "$manifest" | sha256sum) || return
+  [[ ${ancestor_prefix%% *} == b3c523e3b9e21b2aa3c2322a87054fd789e0dd61040e528d04b4742a426626f3 ]] || return # 65c18ba
+  main_prefix=$(head -n 166 <<< "$manifest" | sha256sum) || return
+  [[ ${main_prefix%% *} == 4047027525046e51bc97ae5be5f33989d4680b704d09cc28eb853bbad6a6c1e9 ]] || return # a8482f5
 
   # The reports come from one test run against the same fresh installation.
   # Include every report from this source so stale and duplicate lines fail.

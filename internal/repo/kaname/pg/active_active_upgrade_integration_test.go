@@ -5,6 +5,8 @@ package pg_test
 
 import (
 	"context"
+	"crypto/sha256"
+	"fmt"
 	"log/slog"
 	"testing"
 	"time"
@@ -63,13 +65,13 @@ func TestActiveActiveUpgradeFromCommonAncestor(t *testing.T) {
 		activeActiveUpgradeApplied(t, versions, installed)
 		activeActiveUpgradeHistory(t, fresh.admin, ctx, versions)
 		fresh = activeActiveUpgradePrepare(t, fresh, roleWriter.name, false)
-		clean := deliveryProtocolRead(t, ctx, fresh.admin)
+		clean := activeActiveUpgradeReadProtocol(t, ctx, fresh.admin)
 		require.True(t, clean.leased)
 		require.False(t, clean.pending)
-		requireDeliveryProtocolRuntimeAccess(t, fresh, clean)
+		requireDeliveryProtocolRuntimeAccess(t, fresh, clean.testDeliveryProtocolState)
 		wantSchema := activeActiveUpgradeSchema(t, fresh)
 		activeActiveUpgradeRepeat(t, fresh, install, versions, wantSchema)
-		require.Equal(t, clean, deliveryProtocolRead(t, ctx, fresh.admin))
+		require.Equal(t, clean, activeActiveUpgradeReadProtocol(t, ctx, fresh.admin), "a repeat Up must preserve the fresh protocol")
 		if t.Failed() {
 			return
 		}
@@ -103,10 +105,10 @@ func TestActiveActiveUpgradeFromCommonAncestor(t *testing.T) {
 				activeActiveUpgradeHistory(t, upgraded.admin, ctx, versions)
 				require.Equal(t, before, fixture.snapshot(t, upgraded), "upgrade must preserve each prior fact")
 				fixture.requireRead(t, upgraded, codes.OK)
-				pending := deliveryProtocolRead(t, ctx, upgraded.admin)
+				pending := activeActiveUpgradeReadProtocol(t, ctx, upgraded.admin)
 				require.True(t, pending.pending)
 				require.False(t, pending.leased)
-				requireDeliveryProtocolRuntimeAccess(t, upgraded, pending)
+				requireDeliveryProtocolRuntimeAccess(t, upgraded, pending.testDeliveryProtocolState)
 
 				// Re-apply the installed role grants before comparing with a fresh setup.
 				// The preceding runtime checks used the privileges left by Up itself.
@@ -114,9 +116,9 @@ func TestActiveActiveUpgradeFromCommonAncestor(t *testing.T) {
 				activeActiveUpgradeEqualSchema(t, wantSchema, activeActiveUpgradeSchema(t, upgraded))
 				activeActiveUpgradeRepeat(t, upgraded, upgrade, versions, wantSchema)
 				require.Equal(t, before, fixture.snapshot(t, upgraded), "a repeat Up must preserve each prior fact")
-				require.Equal(t, pending, deliveryProtocolRead(t, ctx, upgraded.admin))
+				require.Equal(t, pending, activeActiveUpgradeReadProtocol(t, ctx, upgraded.admin), "a repeat Up must preserve the pending protocol")
 
-				fixture.resumeAndRevoke(t, upgraded)
+				fixture.resumeAndRevoke(t, upgraded, pending)
 				if t.Failed() {
 					return
 				}
@@ -317,7 +319,7 @@ func (f activeActiveUpgradeFixture) snapshot(t *testing.T, r protocolRig) string
 	return snapshot
 }
 
-func (f activeActiveUpgradeFixture) resumeAndRevoke(t *testing.T, r protocolRig) {
+func (f activeActiveUpgradeFixture) resumeAndRevoke(t *testing.T, r protocolRig, pending activeActiveUpgradeProtocol) {
 	t.Helper()
 	require.NoError(t, lifecycleOwner(r).ActivateAuthorityBundle(r.ctx, r.bundle))
 	queue := kanamepg.NewBindingWorkQueue(r.runtime, "s26-upgraded")
@@ -354,7 +356,7 @@ func (f activeActiveUpgradeFixture) resumeAndRevoke(t *testing.T, r protocolRig)
 	require.NotContains(t, err.Error(), "SQLSTATE")
 	require.Equal(t, domain.AccessBindingStatusActive, bindingRow(t, r, f.binding).Status)
 	f.requireRead(t, r, codes.OK)
-	activeActiveUpgradeApprove(t, r)
+	activeActiveUpgradeApprove(t, r, pending)
 	op, err = revoke.Execute(caller, f.binding)
 	require.NoError(t, err)
 	require.Nil(t, awaitOperation(t, r.ctx, ops, op.ID).Error)
@@ -368,15 +370,43 @@ func (f activeActiveUpgradeFixture) resumeAndRevoke(t *testing.T, r protocolRig)
 	f.requireRead(t, r, codes.NotFound)
 }
 
+type activeActiveUpgradeProtocol struct {
+	testDeliveryProtocolState
+	instance, epoch, timeline       string
+	reviewPending                   bool
+	approvedEpoch, attachment, seal *string
+}
+
+func activeActiveUpgradeReadProtocol(t *testing.T, ctx context.Context, db operationExecutionQueryer) activeActiveUpgradeProtocol {
+	t.Helper()
+	var p activeActiveUpgradeProtocol
+	require.NoError(t, db.QueryRow(ctx, `SELECT generation::text, leased, pending,
+		operation_instance::text, operation_epoch::text, operation_timeline, response_review_pending,
+		operation_approved_epoch::text, operation_attachment, operation_seal::text
+		FROM ONLY kaname.delivery_protocol WHERE singleton`).
+		Scan(&p.generation, &p.leased, &p.pending, &p.instance, &p.epoch, &p.timeline,
+			&p.reviewPending, &p.approvedEpoch, &p.attachment, &p.seal))
+	require.NotEmpty(t, p.generation)
+	require.NotEqual(t, "00000000-0000-0000-0000-000000000000", p.generation)
+	return p
+}
+
 // S26 has an isolated owner, no old processes and no past operations to
 // review. Bind its test-only approval to the exact pending generation and
-// primary. Operator tests exercise the actual multi-pod review and drain.
-func activeActiveUpgradeApprove(t *testing.T, r protocolRig) {
+// operation epoch on this primary. Operator tests exercise the multi-pod
+// review and drain.
+func activeActiveUpgradeApprove(t *testing.T, r protocolRig, pending activeActiveUpgradeProtocol) {
 	t.Helper()
-	pending := deliveryProtocolRead(t, r.ctx, r.admin)
 	require.True(t, pending.pending)
 	require.False(t, pending.leased)
+	require.True(t, pending.reviewPending)
+	require.Nil(t, pending.approvedEpoch)
+	require.Nil(t, pending.attachment)
+	require.Nil(t, pending.seal)
 	requireReviewPending(t, r, true)
+	const wrongEpoch = "00000000-0000-0000-0000-000000000000"
+	require.NotEmpty(t, pending.epoch)
+	require.NotEqual(t, wrongEpoch, pending.epoch)
 	tx, err := r.admin.Begin(r.ctx)
 	require.NoError(t, err)
 	defer attestationLocksetRollback(tx)
@@ -384,23 +414,38 @@ func activeActiveUpgradeApprove(t *testing.T, r protocolRig) {
 		ONLY kaname.operation_admissions, ONLY kaname_reconcile.operation_revocation
 		IN SHARE ROW EXCLUSIVE MODE NOWAIT`)
 	require.NoError(t, err)
-	tag, err := tx.Exec(r.ctx, `UPDATE ONLY kaname.delivery_protocol p
+	require.Equal(t, pending, activeActiveUpgradeReadProtocol(t, r.ctx, tx), "the original pending protocol must survive until approval")
+	const approve = `UPDATE ONLY kaname.delivery_protocol p
 		SET leased=true, pending=false, response_review_pending=false,
 		    operation_approved_epoch=operation_epoch,
 		    operation_attachment=encode(sha256(convert_to('s26/'||operation_instance::text,'UTF8')),'hex')
 		WHERE p.singleton AND p.pending AND NOT p.leased AND p.response_review_pending
-		  AND p.generation=$1::uuid AND p.operation_seal IS NULL
+		  AND p.generation=$1::uuid AND p.operation_epoch=$2::uuid AND p.operation_seal IS NULL
+		  AND p.operation_instance=$3::uuid AND p.operation_timeline=$4
 		  AND p.operation_approved_epoch IS NULL AND p.operation_attachment IS NULL
 		  AND (p.operation_instance,p.operation_timeline)=
 		      (SELECT instance_id,primary_timeline FROM kaname.operation_execution_instance)
 		  AND NOT EXISTS (SELECT FROM kaname.operations)
 		  AND NOT EXISTS (SELECT FROM kaname.operation_admissions)
-		  AND NOT EXISTS (SELECT FROM kaname_reconcile.operation_revocation)`, pending.generation)
+		  AND NOT EXISTS (SELECT FROM kaname_reconcile.operation_revocation)`
+	tag, err := tx.Exec(r.ctx, approve, pending.generation, wrongEpoch, pending.instance, pending.timeline)
+	require.NoError(t, err)
+	require.Zero(t, tag.RowsAffected(), "approval for another epoch must leave the pending protocol untouched")
+	require.Equal(t, pending, activeActiveUpgradeReadProtocol(t, r.ctx, tx))
+
+	tag, err = tx.Exec(r.ctx, approve, pending.generation, pending.epoch, pending.instance, pending.timeline)
 	require.NoError(t, err)
 	require.EqualValues(t, 1, tag.RowsAffected())
 	require.NoError(t, tx.Commit(r.ctx))
+	attachment := fmt.Sprintf("%x", sha256.Sum256([]byte("s26/"+pending.instance)))
+	want := pending
+	want.leased = true
+	want.pending = false
+	want.reviewPending = false
+	want.approvedEpoch = &pending.epoch
+	want.attachment = &attachment
+	require.Equal(t, want, activeActiveUpgradeReadProtocol(t, r.ctx, r.admin), "approval must commit only for the saved operation epoch")
 	requireReviewPending(t, r, false)
-	require.Equal(t, testDeliveryProtocolState{generation: pending.generation, leased: true}, deliveryProtocolRead(t, r.ctx, r.admin))
 }
 
 type activeActiveUpgradeSchemaEntry struct{ name, definition string }

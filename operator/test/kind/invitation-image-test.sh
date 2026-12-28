@@ -153,6 +153,14 @@ for boundary in 158 159 166 167 199 208; do
   manifest=$(sed "${boundary}s/_[a-z_]*\.sql/_wrong.sql/" "$temp/operation")
   reject_upgrade "$manifest" "manifest-boundary-$boundary"
 done
+# Preserve the version sequence and all boundary entries while changing an
+# interior entry before baseline 158 or between the two baselines.
+for interior in 80 162; do
+  manifest=$(sed "${interior}s/blob [0-9a-f]*/blob 0000000000000000000000000000000000000000/" "$temp/operation")
+  reject_upgrade "$manifest" "manifest-content-$interior"
+  manifest=$(sed "${interior}s/_.*\.sql$/_wrong.sql/" "$temp/operation")
+  reject_upgrade "$manifest" "manifest-filename-$interior"
+done
 
 cp "$temp/report-158" "$temp/log"
 reject_upgrade "$operation" missing-report-166
