@@ -31,8 +31,9 @@ pg_operation_nowait_refusal() {
   [[ ${diagnostic#"$prefix"} =~ $suffix ]] || return 1
   statement=${BASH_REMATCH[1]%'\n'}
   relation=${BASH_REMATCH[2]}
-  # The single 211 rollback cannot emit locks for admissions or live instances.
-  if [[ $migration == "${pg_invitation_empty_account:-}_binding_empty_account" ]]; then
+  # The catalog-only rollbacks cannot emit locks for admissions or live instances.
+  if [[ $migration == "${pg_invitation_empty_account:-}_binding_empty_account" ||
+        $migration == "${pg_invitation_projection:-}_binding_project_projection" ]]; then
     [[ $direction == down ]] || return 1
     case "$relation" in
       operations|delivery_protocol) [[ $statement != 'LOCK TABLE ONLY '* ]] || return 1 ;;

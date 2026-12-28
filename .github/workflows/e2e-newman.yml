@@ -2063,6 +2063,7 @@ jobs:
                   TestRecoveryPathMarkInjection_EveryDefectIsFound
                   TestRecoveryPathMarkInjection_RegistryReadOnly
                   TestRecoveryPathMarkInvitationReadOnly
+                  TestRecoveryPathMarkProjectProjectionReadOnly
                   TestLoginVerifierStaysInside)
           pattern=$(IFS='|'; echo "${checks[*]}")
           go test -count=1 -timeout=90s -v ./internal/check -run "^($pattern)$" | tee "$log"
@@ -2291,6 +2292,22 @@ jobs:
                                binding-empty-account-round-trips/target-211-to-210
                                binding-empty-account-round-trips/grouped-211-to-208
                                binding-empty-account-round-trips/grouped-211-to-188
+                               sealed-source-blocks-every-down/binding-project-projection
+                               execution-debt-blocks-every-down/binding-project-projection
+                               down-first/plain-212-to-211
+                               down-first/plain-212-to-211/admission-first
+                               down-first/grouped-212-to-208
+                               down-first/grouped-212-to-208/admission-first
+                               binding-project-projection-round-trips
+                               binding-project-projection-round-trips/authority
+                               binding-project-projection-round-trips/authority/one-step
+                               binding-project-projection-round-trips/authority/grouped
+                               binding-project-projection-round-trips/plain-212-to-211
+                               binding-project-projection-round-trips/target-212-to-211
+                               binding-project-projection-round-trips/grouped-212-to-210
+                               binding-project-projection-round-trips/grouped-212-to-208
+                               binding-project-projection-round-trips/grouped-212-to-188
+                               binding-project-projection-round-trips/independent-binding-readers
                                execution-debt-blocks-every-down/prior
                                execution-debt-blocks-every-down/owned
                                execution-debt-blocks-every-down/committed)
@@ -2529,8 +2546,25 @@ jobs:
           for name in "${cadence[@]}"; do
             grep -Fq -- "--- PASS: $name (" "$seed_log"
           done
+          for branch in failed-observer-bounded-counters \
+              failed-report-handoff/observer \
+              failed-report-handoff/publisher \
+              failed-report-handoff/joins_periodic \
+              failed-report-limits/schedule_error \
+              failed-report-limits/read_error \
+              failed-report-limits/publish_error \
+              failed-report-limits/malformed_failed_report \
+              failed-report-limits/cancelled_after_report \
+              failed-report-limits/current_failed_report \
+              failed-report-limits/periodic_observer \
+              failed-report-limits/successor_schedule_error \
+              failed-report-limits/successor_publish_error \
+              failed-report-limits/origin_changed_again; do
+            grep -Fq -- "--- PASS: TestBindingSharedStartupObservation/$branch (" "$seed_log"
+          done
           if grep -Fq -- '--- SKIP:' "$seed_log"; then exit 1; fi
           cases=(TestBindingWorkActiveActive TestBindingWorkersActiveActive TestBindingStartupSharesRecentCensus
+                 TestBindingFailedOriginHandoff
                  TestBindingStageRetryLimits TestBindingStageClaimRetryUsesOneSlot TestBindingStageRetryWaitsWithoutConnection
                  TestBindingWorkersIndependentSnapshots TestBindingGroupClaimOrder TestBindingGroupPublicationProgress
                  TestBindingPassPollingUsesIndexedPendingMember
@@ -2678,8 +2712,11 @@ jobs:
         run: |
           set -euo pipefail
           # Каждый процесс поднимает свою PostgreSQL в TestMain.
-          # По замерам отдельных тестов обе группы занимают около 380 с каждая.
+          # Исходные группы по замерам занимают около 380 с каждая.
+          # Слева две широкие фикстуры v4/v5, справа по одной на бюджет, аренду и откат.
           left_cases=(
+            TestBindingProjectRejectedProjection
+            TestBindingProjectionCapability
             TestBindingVerificationRefusesIntersectingDependencies
             TestBindingVerificationRefusesChangedAuthority
             TestBindingVerificationWitnessUpdateShape
@@ -2700,6 +2737,10 @@ jobs:
             TestBindingFullPublicationRefusesIntersectingDependencies
           )
           right_cases=(
+            TestBindingProjectionBudget
+            TestBindingProjectionLease
+            TestBindingProjectionRollback
+            TestBindingProjectionCaptureAndReplay
             TestBindingIndependentEmailVerificationDuringSweep
             TestBindingProjectInviteConfirmationV3
             TestBindingVerificationRefusesUnprovenInterval
@@ -2777,6 +2818,17 @@ jobs:
           }
 
           require_pass "${left_cases[@]}" "${right_cases[@]}"
+          require_subtests TestBindingProjectionCapability previous complete partial_projection missing_invite changed_invite \
+            missing_creation
+          require_subtests TestBindingProjectionCaptureAndReplay previous narrow_project attested_project account \
+            inconsistent_attestation
+          require_subtests TestBindingProjectionBudget exact one-row-short one-read-short projection-one-row-short \
+            projection-one-read-short
+          require_subtests TestBindingProjectionLease expired_at_commit takeover_before_rebase intersecting_project
+          require_subtests TestBindingProjectionRollback before-capture before-writer
+          require_subtests TestBindingProjectRejectedProjection v4_conflicts v4_conflicts/first v4_conflicts/steady \
+            v5_continues v5_continues/first v5_continues/steady v5_continues/existing_foreign_verification \
+            v5_continues/binding_subject_verification
           require_subtests TestBindingIndependentEmailVerificationDuringSweep previous local global project
           require_subtests TestBindingProjectInviteConfirmationV3 fresh_registration_and_confirmation invite_activation
           require_subtests TestBindingVerificationRefusesIntersectingDependencies account_only principal_ID_only \

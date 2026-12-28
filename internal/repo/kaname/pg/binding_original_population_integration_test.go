@@ -243,7 +243,7 @@ FROM invited`, account, inviter, i*perAccount, (i+1)*perAccount-1)
 					}
 					require.Equal(t, 2, entries)
 					require.Len(t, trace.conflicts, 1)
-					require.Contains(t, trace.conflicts[0], inviteRebaseCall)
+					require.Contains(t, trace.conflicts[0], projectionRebaseCall)
 					require.Zero(t, trace.applies)
 					var requested int64
 					require.NoError(t, req.runtime.QueryRow(req.ctx, `SELECT requested FROM kaname.binding_reconcile_work
@@ -253,7 +253,7 @@ FROM invited`, account, inviter, i*perAccount, (i+1)*perAccount-1)
 					return
 				}
 
-				require.Contains(t, q.SQL, inviteRebaseCall)
+				require.Contains(t, q.SQL, projectionRebaseCall)
 				require.Equal(t, string(binding), q.Args[0])
 				require.Nil(t, q.Args[1])
 				require.Equal(t, claim.Generation, q.Args[3])
@@ -281,8 +281,8 @@ FROM invited`, account, inviter, i*perAccount, (i+1)*perAccount-1)
 			require.Len(t, trace.conflicts, attempts-1)
 			require.Equal(t, 1, trace.applies)
 			require.Len(t, trace.captureBudgets, attempts)
-			// The v4 reader also checks its private history function.
-			const catalogRows = 28
+			// Count the v4 chain and the three projection routines.
+			const catalogRows = 31
 			require.Equal(t, verificationCost{rows: steady.beforeRRRows - catalogRows, reads: steady.beforeRRReads - 1},
 				trace.captureBudgets[0], "charge all catalog candidates and one actual lookup")
 			require.Equal(t, []verificationCost{trace.afterRebase}, trace.prepareBudgets)
@@ -293,7 +293,7 @@ FROM invited`, account, inviter, i*perAccount, (i+1)*perAccount-1)
 			if overlap {
 				require.Empty(t, claim.Observation.Attempts[0].ProjectVerifier)
 			}
-			require.Equal(t, "v4", claim.Observation.Attempts[attempts-1].ProjectVerifier)
+			require.Equal(t, "v5", claim.Observation.Attempts[attempts-1].ProjectVerifier)
 			verificationFinishClaim(t, req, queue, claim)
 			var requested, completed int64
 			require.NoError(t, req.runtime.QueryRow(req.ctx, `SELECT requested,completed FROM kaname.binding_reconcile_work
@@ -345,7 +345,7 @@ FROM invited`, account, inviter, i*perAccount, (i+1)*perAccount-1)
 			return fmt.Sprintf(`[{"ordinal":1,"generation":"%d","worker":null,"verifier":null,"source":"unresolved","status":"pending"}]`, generation)
 		}
 		converged := func(generation int64, source string) string {
-			return fmt.Sprintf(`[{"ordinal":1,"generation":"%d","worker":"api-fixture","verifier":"v4","source":%q,"status":"converged"}]`, generation, source)
+			return fmt.Sprintf(`[{"ordinal":1,"generation":"%d","worker":"api-fixture","verifier":"v5","source":%q,"status":"converged"}]`, generation, source)
 		}
 		require.JSONEq(t, pending(claim.Generation), read(tickets))
 		claim.Observation = &seed.BindingObservation{}
@@ -396,10 +396,14 @@ func (tr *originalBindingClaimTrace) TraceQueryStart(ctx context.Context, conn *
 	}
 	switch {
 	case strings.Contains(q.SQL, "kaname._authority_binding_record_account_create_v1()"):
-		if len(q.Args) == 19 && q.Args[13] == bindingAccountCreateVerifier && q.Args[16] == bindingInviteConfirmationVerifier {
+		if len(q.Args) == 25 && q.Args[13] == bindingAccountCreateVerifier &&
+			q.Args[16] == bindingInviteConfirmationVerifier &&
+			q.Args[19] == "kaname.authority_binding_stage_capture_scoped_delta_v2(jsonb,text[],jsonb,integer,integer)" &&
+			q.Args[21] == "kaname.authority_binding_stage_rebase_publication_v5(text,text[],jsonb,bigint,uuid,integer,integer)" &&
+			q.Args[23] == "kaname._authority_binding_confirm_projection_v1(text,jsonb,integer,integer)" {
 			tr.capabilities++
 		}
-	case strings.Contains(q.SQL, verificationCapture):
+	case strings.Contains(q.SQL, projectionCaptureCall):
 		tr.captureBudgets = append(tr.captureBudgets, originalBindingQueryBudget(q))
 	case strings.Contains(q.SQL, "FROM kaname.authority_binding_stage_sequence_prepare_v3("):
 		tr.prepareBudgets = append(tr.prepareBudgets, originalBindingQueryBudget(q))

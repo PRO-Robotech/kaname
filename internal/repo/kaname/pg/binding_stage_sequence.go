@@ -38,6 +38,9 @@ type bindingSequenceCapture struct {
 	registrationDeltaPublication bool
 	verificationDeltaReady       bool
 	projectCreationDeltaReady    bool
+	inviteConfirmationDeltaReady bool
+	projectionDeltaCapable       bool
+	projectionDeltaReady         bool
 }
 
 func (s *bindingSequenceCapture) captureCarrier(ctx context.Context) error {
@@ -138,6 +141,13 @@ func (s *bindingSequenceCapture) verifySnapshot(ctx context.Context, accounts []
 	var rows, reads int
 	budget := s.parents.source.budget
 	switch {
+	case s.projectionDeltaCapable && accounts == nil:
+		err = s.queryOptionalBindingDelta(ctx, s.parents.tx, bindingProjectionCapture, func(run pgx.Tx) error {
+			return run.QueryRow(ctx, `SELECT logical_rows,logical_reads,delta_ready,projection_ready
+    FROM kaname.authority_binding_stage_capture_scoped_delta_v2($1::jsonb,$2::text[],$3::jsonb,$4,$5)`,
+				payload, accounts, encoded, budget.RemainingRows(), budget.RemainingReads()).
+				Scan(&rows, &reads, &s.registrationDeltaReady, &s.projectionDeltaReady)
+		})
 	case s.registrationDeltaScoped:
 		s.registrationDeltaAccounts = slices.Clone(accounts)
 		err = s.queryOptionalBindingDelta(ctx, s.parents.tx, bindingScopedDeltaCapture, func(run pgx.Tx) error {
@@ -160,6 +170,9 @@ func (s *bindingSequenceCapture) verifySnapshot(ctx context.Context, accounts []
 	}
 	if err = chargeNativePolicyBudget(s.parents.source.budget, rows, reads); err != nil {
 		return err
+	}
+	if s.projectionDeltaReady && (!s.registrationDeltaReady || !s.inviteConfirmationDeltaReady) {
+		return kaname.ErrSourceUnconfirmed
 	}
 	if err = s.markPublicationSnapshot(ctx, encoded); err != nil {
 		return err

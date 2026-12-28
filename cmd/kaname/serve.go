@@ -2883,10 +2883,8 @@ func runServe(cfg config.Config, optional ...installationServeDependencies) erro
 		}
 		res, berr := backfillRunner.RunOnce(startupCtx)
 		if berr != nil {
-			logger.Error("сводящий проход по выдачам на старте свёл не все — повторит такт",
+			logger.Error("при стартовой сверке выдач зафиксирована ошибка",
 				slog.Duration("interval", convergeWindows.Interval),
-				slog.Bool("executed", res.Executed),
-				slog.Int("bindings_failed", res.BindingsFailed),
 				slog.Any("err", berr))
 		}
 		if res.Executed && !res.PreviousOrigin {

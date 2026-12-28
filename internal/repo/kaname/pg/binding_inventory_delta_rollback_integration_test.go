@@ -29,7 +29,7 @@ type bindingDeltaRollbackTrace struct {
 }
 
 func (tr *bindingDeltaRollbackTrace) TraceQueryStart(ctx context.Context, conn *pgx.Conn, q pgx.TraceQueryStartData) context.Context {
-	if strings.Contains(q.SQL, "FROM kaname.authority_binding_stage_capture_scoped_delta_v1(") ||
+	if isVerificationCapture(q.SQL) ||
 		strings.Contains(q.SQL, "FROM kaname.authority_binding_stage_capture_delta_v1(") ||
 		strings.Contains(q.SQL, "FROM kaname.authority_binding_stage_sequence_capture_v3(") {
 		tr.censuses.Add(1)

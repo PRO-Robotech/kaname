@@ -189,6 +189,59 @@ class CensusTests(unittest.TestCase):
         with self.assertRaisesRegex(gate.VerificationError, "неуспешный проход p8_backfill"):
             gate.check_history("\n".join([STARTUP_LOG, failure, census()]), STARTUP_BASELINE)
 
+    def test_history_keeps_worker_and_pass_diagnostics_across_replicas(self):
+        worker = json.dumps(dict(component="rsab_reconciler", msg=SWEEP_BINDING_FAILED,
+                                 err="private-fixture (SQLSTATE 40P01)"))
+        failed = json.dumps(dict(component="p8_backfill", msg=gate.PASS_FAILED,
+                                 err="binding pass report inconsistent: private-fixture (SQLSTATE 23514)"))
+        logs = STARTUP_LOG + "\n" + worker, failed
+        details = []
+        for first, second in (logs, logs[::-1]):
+            with self.assertRaises(gate.VerificationError) as exc:
+                gate.check_history(first, STARTUP_BASELINE, other_logs=(second,))
+            detail = str(exc.exception)
+            self.assertIn("rsab_reconciler", detail)
+            self.assertIn("SQLSTATE 40P01", detail)
+            self.assertIn("event=pass, reason=pass_report_inconsistent, SQLSTATE 23514", detail)
+            self.assertNotIn("private-fixture", detail)
+            details.append(detail)
+        self.assertEqual(*details)
+
+    def test_history_keeps_first_failure_of_each_kind_with_malformed_rows(self):
+        earliest = census(msg=gate.CENSUS_FAILED, time=PASS_START, bindings_failed=1)
+        later = census(msg=gate.CENSUS_FAILED, time=PASS_END, bindings_failed=81)
+        duplicate = census(msg=gate.CENSUS_FAILED, time=AFTER_TIME, bindings_failed=91)
+        observed = census(msg=gate.OBSERVED_CENSUS_FAILED, time="0001-01-01T00:00:00+01:00",
+                          bindings_failed=2, err={"SQLSTATE 54000": "private-fixture"})
+        previous = census(msg=gate.PREVIOUS_CENSUS_FAILED, time=[], bindings_failed=3)
+        malformed = census(msg=["private-fixture"], err={"text": "SQLSTATE 54000"})
+        logs = "\n".join([STARTUP_LOG, malformed, later, previous]), "\n".join([earliest, duplicate, observed])
+        details = []
+        for first, second in (logs, logs[::-1]):
+            with self.assertRaises(gate.VerificationError) as exc:
+                gate.check_history(first, STARTUP_BASELINE, other_logs=(second,))
+            detail = str(exc.exception)
+            for event in ("census", "previous_census", "observed_census"):
+                self.assertEqual(detail.count(f"event={event},"), 1)
+            for count in (1, 2, 3):
+                self.assertIn(f"bindings_failed={count},", detail)
+            for excluded in ("bindings_failed=81", "bindings_failed=91", "SQLSTATE 54000", "private-fixture"):
+                self.assertNotIn(excluded, detail)
+            details.append(detail)
+        self.assertEqual(*details)
+
+    def test_periodic_poll_reports_the_safe_failure_class(self):
+        failed_pass = census(msg=gate.PASS_FAILED, err="binding pass inventory changed: private-fixture")
+        failed_census = census(msg=gate.CENSUS_FAILED, observer_trigger="periodic",
+                               err="binding census incomplete after publication: private-fixture")
+        for event, reason, log in (
+                ("pass", "pass_inventory_changed", failed_pass),
+                ("census", "census_incomplete_after_publication", failed_census)):
+            with self.subTest(event=event), self.assertRaises(gate.VerificationError) as exc:
+                gate.find_census(log, BASELINE)
+            self.assertIn(f"event={event}, reason={reason}", str(exc.exception))
+            self.assertNotIn("private-fixture", str(exc.exception))
+
     def test_history_rejects_every_failed_sweep_even_without_database_details(self):
         # A later pass can succeed after a genuine failure. Only intermediate
         # retries are allowed, regardless of how much error text was retained.
@@ -352,6 +405,107 @@ esac
         self.assertEqual(json.loads(result.stdout)["shared_startup"], 1)
         for options in (dict(reports=()), dict(status=42)):
             self.assertNotEqual(self.collect(shared, mode="restore", **options).returncode, 0)
+
+    def test_kind_explains_failed_publication_without_exporting_worker_errors(self):
+        failed = census(msg=gate.CENSUS_FAILED, bindings_examined=28, bindings_reconciled=27,
+                        bindings_failed=1, failed_bindings=["PRIVATE-FIXTURE"], err="PRIVATE-FIXTURE")
+        for mode in ("install", "restore"):
+            result = self.collect(STARTUP_LOG + "\n" + failed, BOOT, mode=mode)
+            self.assertEqual(result.returncode, 1)
+            self.assertIn("bindings_examined=28, bindings_reconciled=27, bindings_failed=1", result.stderr)
+            for cause, expected in (
+                    ("SQLSTATE 40001", "work_kind=p8, conflict_stage=rebase_publication_v5"),
+                    ("SQLSTATE 54000", "SQLSTATE 54000"), ("SQLSTATE 40P01", "SQLSTATE 40P01"),
+                    ("context deadline exceeded", "deadline"), ("invalid data", "rsab_reconciler")):
+                with self.subTest(mode=mode, cause=cause):
+                    warning = json.dumps(dict(component="rsab_reconciler", msg=SWEEP_BINDING_FAILED,
+                                              binding_id="PRIVATE-FIXTURE", err="PRIVATE-FIXTURE " + cause,
+                                              work_kind="p8", conflict_stage="rebase_publication_v5"))
+                    result = self.collect("\n".join([STARTUP_LOG, warning, failed]), BOOT, mode=mode)
+                    self.assertEqual(result.returncode, 1)
+                    self.assertIn(expected, result.stderr)
+            for bad in ("PRIVATE-FIXTURE", {}, [], None):
+                warning = json.dumps(dict(component="rsab_reconciler", msg=SWEEP_BINDING_FAILED,
+                                          err="SQLSTATE 40001", work_kind="p8", conflict_stage=bad))
+                result = self.collect("\n".join([STARTUP_LOG, warning, failed]), BOOT, mode=mode)
+                self.assertEqual(result.returncode, 1)
+                self.assertIn("rsab_reconciler", result.stderr)
+                self.assertNotIn("conflict_stage", result.stderr)
+
+    def test_kind_reports_terminal_p8_after_an_earlier_worker_failure(self):
+        worker = json.dumps(dict(component="rsab_reconciler", msg=SWEEP_BINDING_FAILED,
+                                 err="PRIVATE-FIXTURE (SQLSTATE 40001)", work_kind="p8",
+                                 conflict_stage="rebase_publication_v5"))
+        cases = (
+            (gate.PASS_FAILED, "binding pass inventory changed: expected 28, found 27", "pass_inventory_changed"),
+            (gate.PASS_FAILED, "binding census incomplete after publication", "census_incomplete_after_publication"),
+            (gate.PASS_FAILED, "binding pass report inconsistent (SQLSTATE 23514)", "pass_report_inconsistent"),
+            (gate.CENSUS_FAILED, "check constraint violated (SQLSTATE 23514)", None),
+        )
+        for mode in ("install", "restore"):
+            for msg, err, reason in cases:
+                row = json.dumps(dict(component="p8_backfill", msg=msg, err=f"PRIVATE-FIXTURE: {err}",
+                                      observer_trigger="startup", trigger="PRIVATE-FIXTURE",
+                                      bindings_examined=28, bindings_reconciled=27, bindings_failed=True,
+                                      bindings_deferred=-1, chunks=2**31, pass_id="PRIVATE-FIXTURE"))
+                logs = [("\n".join([STARTUP_LOG, worker, row]), BOOT)]
+                if mode == "install":
+                    logs.extend([
+                        (STARTUP_LOG + "\n" + worker, BOOT + "\n" + row),
+                        (STARTUP_LOG + "\n" + row, BOOT + "\n" + worker),
+                    ])
+                else:
+                    logs.append(("\n".join([STARTUP_LOG, row, worker]), BOOT))
+                for order, (first, second) in enumerate(logs):
+                    with self.subTest(mode=mode, msg=msg, reason=reason, order=order):
+                        result = self.collect(first, second, mode=mode)
+                        self.assertEqual(result.returncode, 1)
+                        self.assertIn("work_kind=p8, conflict_stage=rebase_publication_v5", result.stderr)
+                        self.assertIn("event=" + ("pass" if msg == gate.PASS_FAILED else "census"), result.stderr)
+                        self.assertIn("observer_trigger=startup, bindings_examined=28, bindings_reconciled=27", result.stderr)
+                        for forbidden in ("bindings_failed=", "bindings_deferred=", "chunks=", "expected 28", "found 27"):
+                            self.assertNotIn(forbidden, result.stderr)
+                        if reason:
+                            self.assertIn("reason=" + reason, result.stderr)
+                        if "SQLSTATE 23514" in err:
+                            self.assertIn("SQLSTATE 23514", result.stderr)
+
+    def test_kind_redacted_pass_failure_keeps_only_its_event(self):
+        failed = json.dumps(dict(component="p8_backfill", msg=gate.PASS_FAILED, err=True,
+                                 observer_trigger="PRIVATE-FIXTURE", bindings_failed="PRIVATE-FIXTURE"))
+        result = self.collect(STARTUP_LOG + "\n" + failed, BOOT)
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("p8_backfill (event=pass)", result.stderr)
+        for forbidden in ("observer_trigger", "bindings_failed", "reason=", "SQLSTATE"):
+            self.assertNotIn(forbidden, result.stderr)
+
+    def test_inherited_failure_survives_later_success(self):
+        for message, event in ((gate.PREVIOUS_CENSUS_FAILED, "previous_census"),
+                               (gate.OBSERVED_CENSUS_FAILED, "observed_census")):
+            failed = json.dumps(dict(component="p8_backfill", level="WARN", msg=message,
+                                     bindings_examined=28, bindings_reconciled=27, bindings_failed=1,
+                                     bindings_deferred=0))
+            for mode in ("install", "restore"):
+                with self.subTest(mode=mode, event=event):
+                    result = self.collect("\n".join([BOOT, failed, STARTUP]), BOOT, mode=mode)
+                    self.assertEqual(result.returncode, 1)
+                    self.assertIn(f"event={event}", result.stderr)
+                    self.assertIn("bindings_failed=1", result.stderr)
+                    self.assertNotIn("waiting for startup", result.stderr)
+            with self.assertRaisesRegex(gate.VerificationError, f"event={event}"):
+                gate.find_census(failed + "\n" + census(), STARTUP_BASELINE)
+
+    def test_same_origin_failure_survives_replica_replacement(self):
+        # The original publisher is absent. Only its observer and the
+        # publisher of the subsequent successful startup are available.
+        failure = json.dumps(dict(component="p8_backfill", level="WARN", msg=gate.OBSERVED_CENSUS_FAILED,
+                                  bindings_examined=28, bindings_reconciled=27, bindings_failed=1))
+        logs = (BOOT + "\n" + failure, STARTUP_LOG)
+        for first, second in (logs, logs[::-1]):
+            result = self.collect(first, second)
+            self.assertEqual(result.returncode, 1)
+            self.assertIn("event=observed_census", result.stderr)
+            self.assertIn("bindings_failed=1", result.stderr)
 
     def test_wait_for_local_startup_after_finishing_inherited_work(self):
         for mode in ("install", "restore"):

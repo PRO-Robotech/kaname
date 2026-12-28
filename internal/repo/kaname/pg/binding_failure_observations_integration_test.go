@@ -122,6 +122,9 @@ func TestBindingObservationEvidenceIntegrity(t *testing.T) {
 	stagedMasked := `[{"apply_phases":` + committed + `,"apply_reached":31,` + missingApply[2:]
 	zeroSpool := strings.Replace(stagedMasked, `"rr_capture_ns":7`, `"rr_capture_ns":7,"rr_command_spool_ns":0`, 1)
 	maskedZeroSpool := strings.Replace(zeroSpool, `"staged_reached":126911`, `"staged_reached":126975`, 1)
+	empty := func(attempts string) string {
+		return strings.Replace(attempts, `"path":"accounts"`, `"path":"accounts","empty_account":true`, 1)
+	}
 	project := strings.Replace(stagedMasked, `"path":"accounts"`, `"path":"global","project_verifier":"v2"`, 1)
 	for _, tc := range []struct {
 		name, attempts             string
@@ -130,10 +133,16 @@ func TestBindingObservationEvidenceIntegrity(t *testing.T) {
 		conflicts                  []string
 	}{
 		{name: "historical-applied", attempts: applied},
+		{name: "empty-account", attempts: empty(stagedMasked)},
+		{name: "empty-account-global", attempts: strings.Replace(empty(stagedMasked), `"accounts"`, `"global"`, 1), incomplete: true},
+		{name: "empty-account-no-receipt", attempts: empty(applied), incomplete: true},
+		{name: "empty-account-has-spool", attempts: empty(maskedZeroSpool), incomplete: true},
+		{name: "empty-account-invalid-flag", attempts: strings.Replace(empty(stagedMasked), `"empty_account":true`, `"empty_account":1`, 1), incomplete: true},
 		{name: "project-v2", attempts: project},
 		{name: "project-v3", attempts: strings.Replace(project, `"v2"`, `"v3"`, 1)},
 		{name: "project-v4", attempts: strings.Replace(project, `"v2"`, `"v4"`, 1)},
-		{name: "project-unknown", attempts: strings.Replace(project, `"v2"`, `"v5"`, 1), incomplete: true},
+		{name: "project-v5", attempts: strings.Replace(project, `"v2"`, `"v5"`, 1)},
+		{name: "project-unknown", attempts: strings.Replace(project, `"v2"`, `"v6"`, 1), incomplete: true},
 		{name: "project-null", attempts: strings.Replace(project, `"v2"`, `null`, 1), incomplete: true},
 		{name: "project-on-local", attempts: strings.Replace(project, `"global"`, `"accounts"`, 1), incomplete: true},
 		{name: "project-without-guard", attempts: strings.Replace(applied, `"accounts"`, `"global","project_verifier":"v3"`, 1), incomplete: true},

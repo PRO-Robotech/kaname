@@ -25,6 +25,8 @@ const (
 	verificationEntry        = "SELECT kaname.authority_protocol_enter_typed_v"
 	verificationSpool        = "CREATE TEMP TABLE kaname_binding_stage("
 	verificationCapture      = "FROM kaname.authority_binding_stage_capture_scoped_delta_v1("
+	projectionCaptureCall    = "FROM kaname.authority_binding_stage_capture_scoped_delta_v2("
+	projectionRebaseCall     = "FROM kaname.authority_binding_stage_rebase_publication_v5("
 	verificationRebase       = "FROM kaname.authority_binding_stage_rebase_publication_v2("
 	creationRebaseCall       = "FROM kaname.authority_binding_stage_rebase_publication_v3("
 	verificationLocalLock    = "FROM kaname.authority_binding_local_epoch_lock_v3("
@@ -33,8 +35,13 @@ const (
 	verificationFinalize     = "SELECT kaname.authority_binding_stage_sequence_finalize_v3("
 )
 
+func isVerificationCapture(statement string) bool {
+	return strings.Contains(statement, verificationCapture) || strings.Contains(statement, projectionCaptureCall)
+}
+
 func isVerificationRebase(statement string) bool {
-	return strings.Contains(statement, verificationRebase) || strings.Contains(statement, creationRebaseCall) || strings.Contains(statement, inviteRebaseCall)
+	return strings.Contains(statement, verificationRebase) || strings.Contains(statement, creationRebaseCall) ||
+		strings.Contains(statement, inviteRebaseCall) || strings.Contains(statement, projectionRebaseCall)
 }
 
 type verificationStatement struct {
@@ -64,7 +71,7 @@ func (tr *verificationIntervalTrace) TraceQueryStart(ctx context.Context, _ *pgx
 	switch {
 	case strings.Contains(q.SQL, verificationSpool):
 		tr.censuses++
-	case strings.Contains(q.SQL, verificationCapture):
+	case isVerificationCapture(q.SQL):
 		tr.captures = append(tr.captures, q.Args[0].([]byte))
 	case isVerificationRebase(q.SQL):
 		tr.rebases++
@@ -76,7 +83,10 @@ func (tr *verificationIntervalTrace) TraceQueryStart(ctx context.Context, _ *pgx
 		tr.localVectors = append(tr.localVectors, q.Args[1].([]byte))
 	case strings.Contains(q.SQL, verificationGlobalLock):
 		tr.globalLocks++
-	case strings.Contains(q.SQL, "SET applied_generation="):
+	// Count the statement attempting the receipt on both paths. The
+	// account finalizer issues its UPDATE inside PostgreSQL, outside the
+	// client tracer. verificationFinishClaim checks the committed effect.
+	case strings.Contains(q.SQL, "SET applied_generation="), strings.Contains(q.SQL, emptyAccountFinalize):
 		tr.applies++
 	}
 	if tr.next < len(tr.pauses) && strings.Contains(q.SQL, tr.pauses[tr.next]) {

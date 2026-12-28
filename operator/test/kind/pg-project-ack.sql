@@ -25,7 +25,7 @@ WITH expected AS (
                          WHERE (r.object_type,r.object_id,r.subject,r.relation)=
                                ('project',b.resource_id,'user:'||b.subject_id,'admin'))
                     AND a->>'path'='global' AND NOT (a ?| ARRAY['conflict','failure','skipped_apply'])
-                    AND a->'project_verifier' IN ('"v2"'::jsonb,'"v3"'::jsonb,'"v4"'::jsonb)
+                    AND a->'project_verifier' IN ('"v2"'::jsonb,'"v3"'::jsonb,'"v4"'::jsonb,'"v5"'::jsonb)
                     AND jsonb_typeof(a->'staged'->'epoch_guard_ns')='number'
                     AND jsonb_typeof(a->'apply_phases'->'commit_ns')='number') AS valid,
            bool_or(origin.sweep) AS sweep,bool_or(origin.full_pass) AS full_pass,
@@ -84,6 +84,6 @@ SELECT jsonb_agg(jsonb_build_object(
                   WHEN valid IS NOT TRUE THEN 'invalid_receipt'
                   ELSE 'converged' END,
     'worker',CASE WHEN receipts=1 THEN worker END,
-    'verifier',CASE WHEN receipts=1 AND verifier IN ('v2','v3','v4') THEN verifier END
+    'verifier',CASE WHEN receipts=1 AND verifier IN ('v2','v3','v4','v5') THEN verifier END
 ) ORDER BY ordinal)
 FROM proof;

@@ -31,7 +31,7 @@ pg_project_observations() {
     select(all(.[]; keys==["generation","ordinal","source","status","verifier","worker"] and
       (.source | IN("selector","p8","unresolved")) and
       (.status | IN("pending","duplicate_receipt","invalid_origin","invalid_receipt","converged")) and
-      (.verifier | IN(null,"v2","v3","v4")) and (.worker | type | IN("null","string")) and
+      (.verifier | IN(null,"v2","v3","v4","v5")) and (.worker | type | IN("null","string")) and
       (if (.status | IN("pending","duplicate_receipt")) then
         .source=="unresolved" and .worker==null and .verifier==null
       else true end))) |
@@ -60,8 +60,8 @@ pg_project_readers() {
   readers=$(jq -ce --argjson size "$size" '
     select(type=="object" and (length==1 or length==2) and all(keys[];test("\\A[a-z0-9-]+\\z"))) |
     [.[]] | unique | select(
-      ($size==1 and (.==["v3"] or .==["v4"])) or
-      ($size==4 and (.==["v2","v3"] or .==["v3","v4"]))) | length' <<< "$expected" 2>/dev/null) || return
+      ($size==1 and (.==["v3"] or .==["v4"] or .==["v5"])) or
+      ($size==4 and (.==["v2","v3"] or .==["v3","v4"] or .==["v3","v5"]))) | length' <<< "$expected" 2>/dev/null) || return
   # One selector ACK suffices for a homogeneous rollout, and the mixed
   # batch needs both revisions. Every submitted generation must pass before
   # contributing to coverage, including generations absorbed by a full pass.

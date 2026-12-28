@@ -44,7 +44,7 @@ func (o *distPopulationTrace) TraceQueryStart(ctx context.Context, _ *pgx.Conn, 
 		o.captured = false
 	} else if strings.HasPrefix(sql, "begin") {
 		o.rcStarted = o.started
-	} else if strings.Contains(sql, "FROM kaname.authority_binding_stage_sequence_capture_v3(") || strings.Contains(sql, "FROM kaname.authority_binding_stage_capture_delta_v1(") || strings.Contains(sql, "FROM kaname.authority_binding_stage_capture_scoped_delta_v1(") {
+	} else if strings.Contains(sql, "FROM kaname.authority_binding_stage_sequence_capture_v3(") || strings.Contains(sql, "FROM kaname.authority_binding_stage_capture_delta_v1(") || isVerificationCapture(sql) {
 		if o.phase != "full" {
 			o.rrGo = o.started.Sub(o.rrStarted)
 			o.captureRows, o.captureReads = data.Args[3].(int), data.Args[4].(int)
@@ -74,7 +74,7 @@ func (o *distPopulationTrace) TraceQueryStart(ctx context.Context, _ *pgx.Conn, 
 		o.captured = true
 		o.trials++
 		return context.WithValue(ctx, distPopulationQueryKey{}, "capture")
-	} else if strings.Contains(sql, "FROM kaname.authority_binding_stage_rebase_delta_v1(") {
+	} else if strings.Contains(sql, "FROM kaname.authority_binding_stage_rebase_delta_v1(") || isVerificationRebase(sql) {
 		o.beforeRoot = o.started
 		return context.WithValue(ctx, distPopulationQueryKey{}, "rebase")
 	} else if strings.Contains(sql, "FROM kaname.authority_binding_stage_apply_rejections_v1(") {

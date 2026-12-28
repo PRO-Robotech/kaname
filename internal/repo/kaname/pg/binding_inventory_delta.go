@@ -18,14 +18,15 @@ import (
 )
 
 const (
-	bindingProjectDeltaCapture    = "kaname.authority_binding_stage_capture_delta_v1(jsonb,text[],jsonb,integer,integer)"
-	bindingScopedDeltaCapture     = "kaname.authority_binding_stage_capture_scoped_delta_v1(jsonb,text[],jsonb,integer,integer)"
-	bindingProjectDeltaRebase     = "kaname.authority_binding_stage_rebase_delta_v1(text,jsonb,bigint,uuid,integer,integer)"
-	bindingAccountDeltaRebase     = "kaname.authority_binding_stage_rebase_account_delta_v1(text,text[],jsonb,integer,integer)"
-	bindingPublicationDeltaMark   = "kaname.authority_binding_stage_mark_publication_v1(text,jsonb,integer,integer)"
-	bindingPublicationDeltaRebase = "kaname.authority_binding_stage_rebase_publication_v1(text,text[],jsonb,bigint,uuid,integer,integer)"
-	bindingVerificationRebase     = "kaname.authority_binding_stage_rebase_publication_v2(text,text[],jsonb,bigint,uuid,integer,integer)"
-	bindingProjectCreationRebase  = "kaname.authority_binding_stage_rebase_publication_v3(text,text[],jsonb,bigint,uuid,integer,integer)"
+	bindingProjectDeltaCapture      = "kaname.authority_binding_stage_capture_delta_v1(jsonb,text[],jsonb,integer,integer)"
+	bindingScopedDeltaCapture       = "kaname.authority_binding_stage_capture_scoped_delta_v1(jsonb,text[],jsonb,integer,integer)"
+	bindingProjectDeltaRebase       = "kaname.authority_binding_stage_rebase_delta_v1(text,jsonb,bigint,uuid,integer,integer)"
+	bindingAccountDeltaRebase       = "kaname.authority_binding_stage_rebase_account_delta_v1(text,text[],jsonb,integer,integer)"
+	bindingPublicationDeltaMark     = "kaname.authority_binding_stage_mark_publication_v1(text,jsonb,integer,integer)"
+	bindingPublicationDeltaRebase   = "kaname.authority_binding_stage_rebase_publication_v1(text,text[],jsonb,bigint,uuid,integer,integer)"
+	bindingVerificationRebase       = "kaname.authority_binding_stage_rebase_publication_v2(text,text[],jsonb,bigint,uuid,integer,integer)"
+	bindingProjectCreationRebase    = "kaname.authority_binding_stage_rebase_publication_v3(text,text[],jsonb,bigint,uuid,integer,integer)"
+	bindingInviteConfirmationRebase = "kaname.authority_binding_stage_rebase_publication_v4(text,text[],jsonb,bigint,uuid,integer,integer)"
 )
 
 func (s *bindingSequenceCapture) findRegistrationDeltaCapability(ctx context.Context, scope domain.Scope) error {
@@ -59,6 +60,11 @@ func (s *bindingSequenceCapture) findRegistrationDeltaCapability(ctx context.Con
 		// Legacy capture, require-follow-on, creation rebase, both producers,
 		// the trigger, the journal, and four indexes.
 		catalogRows += 11
+		// Invitation reader and its two helpers, four producer routines,
+		// two triggers, the journal and its two indexes.
+		catalogRows += 12
+		// Projection capture, reader, and owner-only proof.
+		catalogRows += 3
 		creationRebase = bindingProjectCreationRebase
 	}
 	if err := chargeNativePolicyBudget(s.parents.source.budget, catalogRows, 1); err != nil {
@@ -71,7 +77,10 @@ func (s *bindingSequenceCapture) findRegistrationDeltaCapability(ctx context.Con
 	const creationBody = "c451a12ad4b65ba9a9470a8c922ae65a802fb3ee03a1f9822c61118e65dd7ab9"
 	var legacy, scoped, rebaseReady, publication, installed, verified, creationInstalled, creationVerified bool
 	const creationProducer = "361b43bf39d689a60f7a1ed460637eaac363d26243ac81bec613455253bd7d6d"
-	var creationConsistent bool
+	const inviteTriggerWhen = "(((new.scope <> ''::text) AND (new.revision = 1) AND (to_regclass('pg_temp.kaname_invite_confirmation_epoch'::text) IS NOT NULL)))"
+	const inviteConfirmationBody = "5e28bd4fbef99be5cae649dfa6664199e672e3cf5edbca799f6b4ffba6ab777f"
+	var creationConsistent, inviteInstalled, inviteConsistent bool
+	var projectionState string
 	if err := s.parents.tx.QueryRow(ctx, `SELECT count(*) FILTER (WHERE signature=$1)=1,
       count(*) FILTER (WHERE signature=$5)=1, count(*) FILTER (WHERE signature=$3)=1 AND (NOT $7::boolean
       OR pg_catalog.to_regprocedure('kaname.authority_binding_require_follow_on_v1(text,bigint,uuid)') IS NOT NULL),
@@ -134,7 +143,10 @@ func (s *bindingSequenceCapture) findRegistrationDeltaCapability(ctx context.Con
           AND NOT EXISTS(SELECT FROM pg_catalog.aclexplode(coalesce(p.proacl,pg_catalog.acldefault('f',p.proowner))) a WHERE a.grantee<>p.proowner)
           AND pg_catalog.encode(pg_catalog.sha256(pg_catalog.convert_to(p.prosrc,'UTF8')),'hex')='51be21134ae3495c5f5ceb4697fc5eb82f58b8bac8e5678c4d5ce498444274c5'
         ))
-      END
+      END,
+      $7::boolean AND pg_catalog.to_regprocedure($17) IS NOT NULL,
+      `+bindingInviteConfirmationCatalog+`,
+      `+bindingProjectionCatalog+`
     FROM (VALUES (nullif($1::text,''),$2::text),($3::text,$4::text),($5::text,$6::text),
        ($8::text,$9::text),($10::text,$11::text),($12::text,$13::text),(nullif($14::text,''),$15::text)) expected(signature,body_sha)
     JOIN pg_catalog.pg_proc p ON p.oid=pg_catalog.to_regprocedure(expected.signature)
@@ -146,8 +158,12 @@ func (s *bindingSequenceCapture) findRegistrationDeltaCapability(ctx context.Con
       AND pg_catalog.encode(pg_catalog.sha256(pg_catalog.convert_to(p.prosrc,'UTF8')),'hex')=expected.body_sha`,
 		legacyCapture, legacyCaptureBody, rebase, rebaseBody, bindingScopedDeltaCapture, scopedCaptureBody, needsFollowOn,
 		bindingPublicationDeltaMark, publicationMarkBody, bindingPublicationDeltaRebase, publicationRebaseBody,
-		bindingVerificationRebase, verificationBody, creationRebase, creationBody, creationProducer).
-		Scan(&legacy, &scoped, &rebaseReady, &publication, &installed, &verified, &creationInstalled, &creationVerified, &creationConsistent); err != nil {
+		bindingVerificationRebase, verificationBody, creationRebase, creationBody, creationProducer,
+		bindingInviteConfirmationRebase, inviteConfirmationBody, inviteTriggerWhen,
+		bindingProjectionCapture, bindingProjectionCaptureBody, bindingProjectionRebase, bindingProjectionRebaseBody,
+		bindingProjectionProof, bindingProjectionProofBody).
+		Scan(&legacy, &scoped, &rebaseReady, &publication, &installed, &verified, &creationInstalled, &creationVerified,
+			&creationConsistent, &inviteInstalled, &inviteConsistent, &projectionState); err != nil {
 		return err
 	}
 	// An older schema may lack v2. An installed but unusable verifier
@@ -161,6 +177,20 @@ func (s *bindingSequenceCapture) findRegistrationDeltaCapability(ctx context.Con
 	if !creationConsistent || (creationInstalled && !(creationVerified && verified)) {
 		return kaname.ErrSourceUnconfirmed
 	}
+	if needsFollowOn && (!inviteConsistent || (inviteInstalled && !creationVerified)) {
+		return kaname.ErrSourceUnconfirmed
+	}
+	switch projectionState {
+	case "absent":
+	case "valid":
+		if !needsFollowOn || !inviteInstalled {
+			return kaname.ErrSourceUnconfirmed
+		}
+		s.projectionDeltaCapable = true
+	default:
+		return kaname.ErrSourceUnconfirmed
+	}
+	s.inviteConfirmationDeltaReady = inviteInstalled && inviteConsistent
 	s.projectCreationDeltaReady = creationVerified
 	s.verificationDeltaReady = verified
 	s.registrationDeltaCapable = legacy && rebaseReady
@@ -169,6 +199,105 @@ func (s *bindingSequenceCapture) findRegistrationDeltaCapability(ctx context.Con
 	s.registrationDeltaPublication = s.registrationDeltaScoped && publication
 	return nil
 }
+
+// Probe the whole invitation migration, including debris left after a partial
+// rollback. The owner verifier rechecks the journal and producers at replay.
+const bindingInviteConfirmationCatalog = `CASE WHEN NOT $7::boolean THEN true ELSE
+    (SELECT CASE WHEN pg_catalog.to_regprocedure($17) IS NULL THEN count(*)=0
+                 ELSE count(*)=12 AND bool_and(valid IS TRUE) END
+     FROM (
+       SELECT p.proowner=n.nspowner AND l.lanname=w.language AND p.prokind='f'
+          AND p.prosecdef=w.definer AND p.provolatile::text=w.volatility AND p.proparallel='u'
+          AND NOT (p.proisstrict OR p.proleakproof) AND p.prorettype=w.result AND p.proretset=(w.result='record'::regtype)
+          AND (NOT p.proretset OR w.is_reader OR (
+            p.proargnames[7:14]=ARRAY['event_xid','previous_revision','revision','home_generation',
+                'home_previous_revision','home_revision','account_revision','keys']
+            AND p.proallargtypes[7:14]=ARRAY['xid8'::regtype::oid,'bigint'::regtype::oid,'bigint'::regtype::oid,
+                'text'::regtype::oid,'bigint'::regtype::oid,'bigint'::regtype::oid,'bigint'::regtype::oid,'text[]'::regtype::oid]
+            AND p.proargmodes[7:14]=pg_catalog.array_fill('t'::"char",ARRAY[8])))
+          AND p.pronargdefaults=0 AND p.provariadic=0 AND p.proconfig=ARRAY['search_path=pg_catalog, pg_temp']
+          AND pg_catalog.encode(pg_catalog.sha256(pg_catalog.convert_to(p.prosrc,'UTF8')),'hex')=w.body_sha
+          AND NOT EXISTS (SELECT FROM pg_catalog.aclexplode(coalesce(p.proacl,pg_catalog.acldefault('f',p.proowner))) a
+                          WHERE a.grantee<>p.proowner AND (NOT w.is_reader OR a.grantee<>0 OR a.is_grantable))
+          AND (NOT w.is_reader OR (
+            p.proargnames[8:10]=ARRAY['epochs','logical_rows','logical_reads']
+            AND p.proallargtypes[8:10]=ARRAY['jsonb'::regtype::oid,'integer'::regtype::oid,'integer'::regtype::oid]
+            AND p.proargmodes[8:10]=ARRAY['t','t','t']::"char"[]
+            AND pg_catalog.has_function_privilege(p.oid,'EXECUTE')
+            AND EXISTS (SELECT FROM pg_catalog.aclexplode(coalesce(p.proacl,pg_catalog.acldefault('f',p.proowner))) a
+                        WHERE a.grantee=0 AND a.privilege_type='EXECUTE')
+          )) AS valid
+       FROM (VALUES
+          ($17::text,$18::text,'plpgsql',true,'v','record'::regtype,true),
+          ('kaname._authority_binding_invite_confirmation_reader_ready_v1(boolean)','c8cb746b2bbbbebd09c353349383eec7e99645bfe485db45819c429225ec5e7e','plpgsql',false,'v','boolean'::regtype,false),
+          ('kaname._authority_binding_invite_confirmation_history_v1(text,bigint,bigint,pg_snapshot,pg_snapshot,bigint)','854e9ebf2b1e961e331ed2f3d3885236a6baf822f675c1dac4c5a6dbdd088f7f','plpgsql',false,'s','record'::regtype,false),
+          ('kaname._authority_binding_invite_confirmation_stage_v1()','3a5c93e970f3b5fcd14da7d7d6547d78c004c38adcf85f13d64cf29d6059e811','sql',false,'s','regclass'::regtype,false),
+          ('kaname._authority_binding_invite_confirmation_capture_v1()','2cee940dab531efd24317f29c35409d4413d52e27d0b65675c8acdcfe4fd45bd','plpgsql',true,'v','trigger'::regtype,false),
+          ('kaname._authority_binding_invite_confirmation_sources_v1()','89d25fec38b3a6ea71e0c5e576fe25066705dba9724d104511cc5c1a9014c377','sql',false,'s','boolean'::regtype,false),
+          ('kaname._authority_binding_record_invite_confirmation_v1()','d1ffffc59e2554fc247a46f98da78f205b0f1413aac3b258b996a7c3037645de','plpgsql',true,'v','trigger'::regtype,false)
+       ) w(signature,body_sha,language,definer,volatility,result,is_reader)
+       JOIN pg_catalog.pg_proc p ON p.oid=pg_catalog.to_regprocedure(w.signature)
+       JOIN pg_catalog.pg_namespace n ON n.oid=p.pronamespace
+       JOIN pg_catalog.pg_language l ON l.oid=p.prolang
+       UNION ALL
+       SELECT c.relowner=n.nspowner AND c.relkind='r' AND c.relpersistence='p'
+          AND NOT (c.relrowsecurity OR c.relforcerowsecurity OR c.relhasrules OR c.relispartition)
+          AND NOT EXISTS (SELECT FROM pg_catalog.pg_inherits h WHERE c.oid IN (h.inhparent,h.inhrelid))
+          AND NOT EXISTS (SELECT FROM pg_catalog.pg_trigger t WHERE t.tgrelid=c.oid)
+          AND NOT EXISTS (SELECT FROM pg_catalog.aclexplode(coalesce(c.relacl,pg_catalog.acldefault('r',c.relowner))) a WHERE a.grantee<>c.relowner)
+          AND (SELECT bool_and(a.attnotnull AND a.attacl IS NULL AND a.atttypmod=-1
+                              AND NOT a.atthasdef AND a.attidentity='' AND a.attgenerated='')
+                      AND array_agg(a.attname::text ORDER BY a.attnum)=ARRAY[
+                          'slot','generation','event_xid','previous_revision','revision','home_generation',
+                          'home_previous_revision','home_revision','account_revision','keys']
+                      AND array_agg(a.atttypid ORDER BY a.attnum)=ARRAY[
+                          'integer'::regtype::oid,'text'::regtype::oid,'xid8'::regtype::oid,'bigint'::regtype::oid,'bigint'::regtype::oid,
+                          'text'::regtype::oid,'bigint'::regtype::oid,'bigint'::regtype::oid,'bigint'::regtype::oid,'text[]'::regtype::oid]
+               FROM pg_catalog.pg_attribute a WHERE a.attrelid=c.oid AND a.attnum>0 AND NOT a.attisdropped)
+       FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid=c.relnamespace
+       WHERE n.nspname='kaname_reconcile' AND c.relname='binding_invite_confirmation_delta'
+       UNION ALL
+       SELECT c.relkind='i' AND am.amname='btree' AND i.indisvalid AND i.indisready AND i.indislive
+          AND i.indexprs IS NULL AND i.indpred IS NULL AND i.indnkeyatts=i.indnatts
+          AND CASE WHEN w.is_primary THEN i.indisprimary AND i.indisunique AND i.indimmediate
+                    AND EXISTS (SELECT FROM pg_catalog.pg_constraint k
+                                WHERE k.conindid=i.indexrelid AND k.conrelid=i.indrelid AND k.conname=c.relname
+                                  AND k.contype='p' AND NOT k.condeferrable AND k.convalidated)
+                   ELSE NOT i.indisunique END
+          AND parent.relnamespace=c.relnamespace AND parent.relname='binding_invite_confirmation_delta'
+          AND w.keys=ARRAY(SELECT a.attname::text FROM pg_catalog.unnest(i.indkey) WITH ORDINALITY k(attnum,n)
+                           JOIN pg_catalog.pg_attribute a ON a.attrelid=i.indrelid AND a.attnum=k.attnum
+                           JOIN pg_catalog.pg_opclass op ON op.oid=i.indclass[k.n::integer-1]
+                           WHERE NOT a.attisdropped AND a.attcollation=i.indcollation[k.n::integer-1]
+                             AND op.opcdefault AND op.opcmethod=c.relam AND op.opcintype=a.atttypid
+                           ORDER BY k.n)
+       FROM (VALUES ('binding_invite_confirmation_delta_pkey',ARRAY['slot'],true),
+                    ('binding_invite_confirmation_delta_range',ARRAY['generation','revision'],false)
+       ) w(index_name,keys,is_primary)
+       JOIN pg_catalog.pg_namespace ns ON ns.nspname='kaname_reconcile'
+       JOIN pg_catalog.pg_class c ON c.relnamespace=ns.oid AND c.relname=w.index_name
+       LEFT JOIN pg_catalog.pg_index i ON i.indexrelid=c.oid
+       LEFT JOIN pg_catalog.pg_class parent ON parent.oid=i.indrelid
+       LEFT JOIN pg_catalog.pg_am am ON am.oid=c.relam
+       UNION ALL
+       SELECT t.tgtype=16 AND t.tgenabled='O' AND t.tgattr=''::int2vector AND t.tgnargs=0 AND t.tgconstraint=0
+          AND t.tgoldtable='invite_epoch_old' AND t.tgnewtable='invite_epoch_new' AND t.tgqual IS NULL
+          AND NOT (t.tgisinternal OR t.tgdeferrable OR t.tginitdeferred)
+          AND t.tgfoid=pg_catalog.to_regprocedure('kaname._authority_binding_invite_confirmation_capture_v1()')
+       FROM pg_catalog.pg_trigger t
+       WHERE t.tgrelid='kaname.users'::regclass AND t.tgname='binding_epoch_invite_capture'
+       UNION ALL
+       SELECT t.tgtype=5 AND t.tgenabled='A' AND t.tgattr=''::int2vector AND t.tgnargs=0 AND t.tgconstraint<>0
+          AND t.tgoldtable IS NULL AND t.tgnewtable IS NULL AND NOT t.tgisinternal
+          AND t.tgdeferrable AND t.tginitdeferred
+          AND EXISTS (SELECT FROM pg_catalog.pg_constraint k WHERE k.oid=t.tgconstraint AND k.conrelid=t.tgrelid
+                        AND k.contype='t' AND k.condeferrable AND k.condeferred AND k.convalidated)
+          AND substring(pg_catalog.pg_get_triggerdef(t.oid,false) FROM ' WHEN (.*) EXECUTE FUNCTION ')=$19::text
+          AND t.tgfoid=pg_catalog.to_regprocedure('kaname._authority_binding_record_invite_confirmation_v1()')
+       FROM pg_catalog.pg_trigger t
+       WHERE t.tgrelid='kaname.authority_binding_epoch'::regclass AND t.tgname='binding_invite_confirmation_delta'
+     ) parts)
+  END`
 
 // Discard an expired attempt or replaced epoch generation before competing
 // for writer admission. This observation cannot advance either cursor. The
@@ -208,7 +337,14 @@ func verificationLeaseLost(err error) bool {
 }
 
 func (s *bindingSequenceCapture) rebaseRegistrationDelta(ctx context.Context, tx pgx.Tx, epochs []byte, timing *bindingTimer) ([]byte, error) {
-	if s == nil || !s.registrationDeltaReady {
+	if s == nil {
+		return epochs, nil
+	}
+	if s.projectionDeltaReady && (!s.projectionDeltaCapable || !s.inviteConfirmationDeltaReady ||
+		!s.registrationDeltaReady || s.registrationDeltaAccounts != nil) {
+		return nil, kaname.ErrSourceUnconfirmed
+	}
+	if !s.registrationDeltaReady {
 		return epochs, nil
 	}
 	claim, queued := seed.BindingClaimFromContext(ctx)
@@ -221,11 +357,31 @@ func (s *bindingSequenceCapture) rebaseRegistrationDelta(ctx context.Context, tx
 	budget := s.parents.source.budget
 	var refreshed []byte
 	var verifier string
+	var conflictStage seed.BindingConflictStage
 	var rows, reads int
 	var err error
 	switch {
+	case s.projectionDeltaReady:
+		verifier = "v5"
+		conflictStage = seed.BindingConflictStageRebasePublicationV5
+		err = s.queryOptionalBindingDelta(ctx, tx, bindingProjectionRebase, func(run pgx.Tx) error {
+			return run.QueryRow(ctx, `SELECT epochs,logical_rows,logical_reads
+    FROM kaname.authority_binding_stage_rebase_publication_v5($1,$2::text[],$3::jsonb,$4,$5::uuid,$6,$7)`,
+				string(s.binding), s.registrationDeltaAccounts, epochs, claim.Generation, claim.Token,
+				budget.RemainingRows(), budget.RemainingReads()).Scan(&refreshed, &rows, &reads)
+		})
+	case s.inviteConfirmationDeltaReady && s.registrationDeltaAccounts == nil:
+		verifier = "v4"
+		conflictStage = seed.BindingConflictStageRebasePublicationV4
+		err = s.queryOptionalBindingDelta(ctx, tx, bindingInviteConfirmationRebase, func(run pgx.Tx) error {
+			return run.QueryRow(ctx, `SELECT epochs,logical_rows,logical_reads
+    FROM kaname.authority_binding_stage_rebase_publication_v4($1,$2::text[],$3::jsonb,$4,$5::uuid,$6,$7)`,
+				string(s.binding), s.registrationDeltaAccounts, epochs, claim.Generation, claim.Token,
+				budget.RemainingRows(), budget.RemainingReads()).Scan(&refreshed, &rows, &reads)
+		})
 	case s.projectCreationDeltaReady:
 		verifier = "v3"
+		conflictStage = seed.BindingConflictStageRebasePublicationV3
 		err = s.queryOptionalBindingDelta(ctx, tx, bindingProjectCreationRebase, func(run pgx.Tx) error {
 			return run.QueryRow(ctx, `SELECT epochs,logical_rows,logical_reads
     FROM kaname.authority_binding_stage_rebase_publication_v3($1,$2::text[],$3::jsonb,$4,$5::uuid,$6,$7)`,
@@ -234,6 +390,7 @@ func (s *bindingSequenceCapture) rebaseRegistrationDelta(ctx context.Context, tx
 		})
 	case s.verificationDeltaReady:
 		verifier = "v2"
+		conflictStage = seed.BindingConflictStageRebasePublicationV2
 		err = s.queryOptionalBindingDelta(ctx, tx, bindingVerificationRebase, func(run pgx.Tx) error {
 			return run.QueryRow(ctx, `SELECT epochs,logical_rows,logical_reads
     FROM kaname.authority_binding_stage_rebase_publication_v2($1,$2::text[],$3::jsonb,$4,$5::uuid,$6,$7)`,
@@ -241,6 +398,7 @@ func (s *bindingSequenceCapture) rebaseRegistrationDelta(ctx context.Context, tx
 				budget.RemainingRows(), budget.RemainingReads()).Scan(&refreshed, &rows, &reads)
 		})
 	case s.registrationDeltaPublication:
+		conflictStage = seed.BindingConflictStageRebasePublicationV1
 		err = s.queryOptionalBindingDelta(ctx, tx, bindingPublicationDeltaRebase, func(run pgx.Tx) error {
 			return run.QueryRow(ctx, `SELECT epochs,logical_rows,logical_reads
     FROM kaname.authority_binding_stage_rebase_publication_v1($1,$2::text[],$3::jsonb,$4,$5::uuid,$6,$7)`,
@@ -248,12 +406,14 @@ func (s *bindingSequenceCapture) rebaseRegistrationDelta(ctx context.Context, tx
 				budget.RemainingRows(), budget.RemainingReads()).Scan(&refreshed, &rows, &reads)
 		})
 	case s.registrationDeltaAccount:
+		conflictStage = seed.BindingConflictStageRebaseAccountV1
 		err = s.queryOptionalBindingDelta(ctx, tx, bindingAccountDeltaRebase, func(run pgx.Tx) error {
 			return run.QueryRow(ctx, `SELECT epochs,logical_rows,logical_reads
     FROM kaname.authority_binding_stage_rebase_account_delta_v1($1,$2::text[],$3::jsonb,$4,$5)`,
 				string(s.binding), s.registrationDeltaAccounts, epochs, budget.RemainingRows(), budget.RemainingReads()).Scan(&refreshed, &rows, &reads)
 		})
 	default:
+		conflictStage = seed.BindingConflictStageRebaseProjectV1
 		err = s.queryOptionalBindingDelta(ctx, tx, bindingProjectDeltaRebase, func(run pgx.Tx) error {
 			return run.QueryRow(ctx, `SELECT epochs,logical_rows,logical_reads
     FROM kaname.authority_binding_stage_rebase_delta_v1($1,$2::jsonb,$3,$4::uuid,$5,$6)`,
@@ -269,9 +429,9 @@ func (s *bindingSequenceCapture) rebaseRegistrationDelta(ctx context.Context, tx
 		}
 		var postgres *pgconn.PgError
 		if errors.As(err, &postgres) && postgres.Code == "40001" && postgres.Message == "binding stage changed" {
-			return nil, errors.Join(&bindingSnapshotConflict{accounts: s.registrationDeltaAccounts}, err)
+			err = errors.Join(&bindingSnapshotConflict{accounts: s.registrationDeltaAccounts}, err)
 		}
-		return nil, err
+		return nil, atBindingSnapshotConflict(err, conflictStage)
 	}
 	if !json.Valid(refreshed) {
 		return nil, kaname.ErrSourceUnconfirmed

@@ -77,13 +77,11 @@ OPERATION_EXECUTION = b"20261228044326"
 REGISTRATION_SIEM = b"20261228044329"
 PROVIDER_REPLACEMENT_ORDER = b"20261228044332"
 BINDING_EMPTY_ACCOUNT = b"20261228044335"
+BINDING_PROJECT_PROJECTION = b"20261228044338"
 EMPTY_ACCOUNT_ACL = (b"binding_empty_account_acl=true",)
-EMPTY_ACCOUNT_MIXED = (
-    b"empty_account_previous_only_v3_ack=true", b"empty_account_upgrade_v4_ack=true",
-    b"empty_account_rollback_v3_ack=true", b"empty_account_restored_v4_ack=true",
-    b"empty_account_receipts_preserved=true",
-)
 EMPTY_ACCOUNT_DOWN_UP = (b"binding_empty_account_removed=true", b"binding_empty_account_restored=true")
+PROJECTION_ACL = (b"binding_projection_acl=true",)
+PROJECTION_DOWN_UP = (b"binding_projection_removed=true", b"binding_projection_restored=true")
 OPERATION_PREVIOUS = b"operation_previous=55dafcca1a18c479a860c0d2fa57b46316733ff0"
 OPERATION_UP = (
     OPERATION_PREVIOUS, b"operation_canceled=57014", b"operation_same_process=2",
@@ -105,6 +103,7 @@ INVITATION_SCHEMAS = {
     REGISTRATION_SIEM: (b"209", b"43"),
     PROVIDER_REPLACEMENT_ORDER: (b"210", b"44"),
     BINDING_EMPTY_ACCOUNT: (b"211", b"45"),
+    BINDING_PROJECT_PROJECTION: (b"212", b"46"),
 }
 INVITATION_FIELDS = {
     INVITATION_ROLLBACK: (
@@ -130,7 +129,7 @@ INVITATION_FIELDS = {
     RESTORED_HOME: (
         b"method=fresh-cluster-logical", b"imported_home=true", b"active_membership=true",
         b"private_project_denied=true", b"confirmation_keys=7", b"root_steps=2",
-        b"home_steps=1", b"birth_revision=10", b"local_xid=true", b"post_activation_reader=v4",
+        b"home_steps=1", b"birth_revision=10", b"local_xid=true",
     ),
 }
 ROLE_OUTPUT_FIELDS = (
@@ -142,12 +141,11 @@ ROLE_OUTPUT_FIELDS = (
 ACCOUNT_CREATE_MIGRATION = b"migration=20261228044317"
 ACCOUNT_CREATE_RESTORE_FIELDS = (
     b"method=fresh-cluster-logical", ACCOUNT_CREATE_MIGRATION, b"new_role_oids=true",
-    b"imported=1", b"native=1", b"source_unchanged=true", b"v4_ack=true",
+    b"imported=1", b"native=1", b"source_unchanged=true",
 )
 ACCOUNT_CREATE_MIXED_FIELDS = (
     ACCOUNT_CREATE_MIGRATION, b"ready=2", b"committed=2", b"upgrade=2", b"rollback=2",
-    b"restored=2", b"previous_only_v3_ack=true", b"v3_ack=true", b"v4_ack=true", b"upgrade_v4_ack=true",
-    b"rollback_v3_ack=true", b"restored_v4_ack=true",
+    b"restored=2", b"previous_only_v3_ack=true", b"v3_ack=true",
 )
 
 
@@ -165,9 +163,12 @@ def invitation_fields(phase, schema=None):
             fields += (b"binding_certificate_version=" + BINDING_ACCOUNT_CERTIFICATE,)
         if schema >= OPERATION_EXECUTION:
             fields += OPERATION_UP
-        if schema == BINDING_EMPTY_ACCOUNT:
-            fields += (b"binding_empty_account_version=" + schema, *EMPTY_ACCOUNT_ACL)
-        return fields + (b"schema_version=" + schema, b"migrations=" + total, b"suite_migrations=" + span)
+        if schema >= BINDING_EMPTY_ACCOUNT:
+            fields += (b"binding_empty_account_version=" + BINDING_EMPTY_ACCOUNT, *EMPTY_ACCOUNT_ACL)
+        fields += (b"schema_version=" + schema, b"migrations=" + total, b"suite_migrations=" + span)
+        if schema == BINDING_PROJECT_PROJECTION:
+            fields += (b"binding_projection_version=" + BINDING_PROJECT_PROJECTION, *PROJECTION_ACL)
+        return fields
     if phase == INVITATION_DOWN_UP:
         total, _ = INVITATION_SCHEMAS[schema]
         counts = [str(count).encode() for count in range(198, int(total) + 1)]
@@ -181,12 +182,16 @@ def invitation_fields(phase, schema=None):
             fields += (b"binding_certificate_reverted=true", b"binding_certificate_restored=true")
         if schema >= OPERATION_EXECUTION:
             fields += OPERATION_DOWN
-        if schema == BINDING_EMPTY_ACCOUNT:
+        if schema >= BINDING_EMPTY_ACCOUNT:
             fields += EMPTY_ACCOUNT_DOWN_UP
-        return fields + (
+        fields += (
             b"schema_version=" + schema, b"migrations=" + b",".join(counts),
             b"down_migrations=" + b",".join(reversed(counts)),
         )
+        if schema == BINDING_PROJECT_PROJECTION:
+            fields += PROJECTION_DOWN_UP
+    if phase == RESTORED_HOME:
+        fields += (b"post_activation_reader=v5" if schema == BINDING_PROJECT_PROJECTION else b"post_activation_reader=v4",)
     return fields
 
 
@@ -251,8 +256,15 @@ def main():
         required = (*required, LIVE_WRITER)
     if action == "role-output-upgrade" and schema < INVITATION_ROLE_OUTPUT:
         raise SystemExit("The role output upgrade requires migration 20261228044311")
-    empty_account_acl = EMPTY_ACCOUNT_ACL if schema == BINDING_EMPTY_ACCOUNT else ()
-    empty_account_mixed = EMPTY_ACCOUNT_MIXED if schema == BINDING_EMPTY_ACCOUNT else ()
+    empty_account_acl = EMPTY_ACCOUNT_ACL if schema in (BINDING_EMPTY_ACCOUNT, BINDING_PROJECT_PROJECTION) else ()
+    projection_acl = PROJECTION_ACL if schema == BINDING_PROJECT_PROJECTION else ()
+    current_ack = b"v5_ack=true" if projection_acl else b"v4_ack=true"
+    mixed_ack = (current_ack, b"upgrade_" + current_ack, b"rollback_v3_ack=true", b"restored_" + current_ack)
+    empty_account_mixed = (
+        b"empty_account_previous_only_v3_ack=true", b"empty_account_upgrade_" + current_ack,
+        b"empty_account_rollback_v3_ack=true", b"empty_account_restored_" + current_ack,
+        b"empty_account_receipts_preserved=true",
+    ) if empty_account_acl else ()
     transitions = Counter((phase, method) for phase in required for method in expected_methods(profile, phase))
     seen = Counter()
     ordered = required if action in ("invitation-upgrade", "legacy-upgrade") else ()
@@ -292,14 +304,16 @@ def main():
                 expected_role = ROLE_OUTPUT_FIELDS + (b"schema_version=" + schema,)
                 if schema >= OPERATION_EXECUTION:
                     expected_role += OPERATION_DOWN
-                if schema == BINDING_EMPTY_ACCOUNT:
+                if schema >= BINDING_EMPTY_ACCOUNT:
                     expected_role += EMPTY_ACCOUNT_DOWN_UP
+                if schema == BINDING_PROJECT_PROJECTION:
+                    expected_role += PROJECTION_DOWN_UP
                 if Counter(fields) != Counter(expected_role):
                     unexpected += 1
                     continue
             if phase == ACCOUNT_CREATE_RESTORE and tuple(fields) != (
                     *ACCOUNT_CREATE_RESTORE_FIELDS[:2], b"schema_version=" + schema,
-                    *ACCOUNT_CREATE_RESTORE_FIELDS[2:], *empty_account_acl):
+                    *ACCOUNT_CREATE_RESTORE_FIELDS[2:], current_ack, *empty_account_acl, *projection_acl):
                 unexpected += 1
                 continue
             if action == "mixed-version":
@@ -311,7 +325,8 @@ def main():
                     continue
                 if phase == ACCOUNT_CREATE_MIXED and tuple(fields) != (
                         previous[0], ACCOUNT_CREATE_MIXED_FIELDS[0], b"schema_version=" + schema,
-                        *ACCOUNT_CREATE_MIXED_FIELDS[1:], *empty_account_acl, *empty_account_mixed):
+                        *ACCOUNT_CREATE_MIXED_FIELDS[1:], *mixed_ack, *empty_account_acl,
+                        *empty_account_mixed, *projection_acl):
                     unexpected += 1
                     continue
                 mixed_previous = previous[0]

@@ -22,9 +22,10 @@ package check
 //     файле; любое иное упоминание (установка, чтение, обрывок склейки) —
 //     находка с координатой. Склейка из нескольких литералов не прячет
 //     писателя: обрывок с именем колонки без снятия сам является находкой;
-//   - в миграциях — перенос и два доказанных чтения в отдельных Up.
+//   - в миграциях — перенос и три доказанных чтения в отдельных Up.
 //     Для Unblock проверяется точное тело декларации. Для подтверждения
-//     приглашения сверяется полная миграция с чтением старого образа строки.
+//     приглашения и для пересчёта сверяются обе полные миграции.
+//     Они читают прежний образ строки независимо друг от друга.
 //     Каждая миграция чтения называет колонку ровно один раз.
 //
 // Файлы проб не судятся: `*_test.go` и оснастка проб `internal/testsupport/`
@@ -129,14 +130,14 @@ func RecoveryPathMarkWriters(goFiles map[string]string, sqlFS fs.FS, decl Recove
 			if e.Name() == decl.MigrationFile {
 				transferPresent = true
 			}
-		} else if e.Name() != migrations.RegistryDeliveryFile && e.Name() != inviteConfirmationReadFile {
+		} else if e.Name() != migrations.RegistryDeliveryFile && e.Name() != inviteConfirmationReadFile && e.Name() != projectProjectionReadFile {
 			continue
 		}
 		switch {
 		case e.Name() == decl.MigrationFile:
 		case e.Name() == migrations.RegistryDeliveryFile && recoveryPathMarkRegistryRead(src, column):
 			c.SQLReaders = append(c.SQLReaders, e.Name())
-		case e.Name() == inviteConfirmationReadFile && recoveryPathMarkInviteRead(src, column):
+		case (e.Name() == inviteConfirmationReadFile || e.Name() == projectProjectionReadFile) && recoveryPathMarkInviteRead(e.Name(), src, column):
 			c.SQLReaders = append(c.SQLReaders, e.Name())
 		default:
 			c.Findings = append(c.Findings, fmt.Sprintf("%s: миграция должна назвать отметку только в переносе %s либо в единственном доказанном чтении Up", e.Name(), decl.MigrationFile))
@@ -158,11 +159,23 @@ func RecoveryPathMarkWriters(goFiles map[string]string, sqlFS fs.FS, decl Recove
 
 const inviteConfirmationReadFile = "20261228044320_binding_invite_confirmation_delta.sql"
 
-// The AFTER UPDATE capture reads the old transition row as JSON. An open
-// recovery path disqualifies the invitation delta. Pin both sections of the
-// reviewed migration, including the trigger definition and its source checks.
-func recoveryPathMarkInviteRead(src, column string) bool {
-	const digest = "5d6eaecbfe3666a4b6c5c938566c5ede489665ceb36440f5a0c9a6b70fa75dec"
+const projectProjectionReadFile = "20261228044338_binding_project_projection.sql"
+
+// The invitation trigger checks the old transition row. During a project
+// rebase the verifier separately checks the captured user. Both consume
+// a JSON value. Pin both entire migrations, including their Down sections.
+func recoveryPathMarkInviteRead(file, src, column string) bool {
+	var digest, row string
+	switch file {
+	case inviteConfirmationReadFile:
+		digest = "5d6eaecbfe3666a4b6c5c938566c5ede489665ceb36440f5a0c9a6b70fa75dec"
+		row = "before_user"
+	case projectProjectionReadFile:
+		digest = "20ae7fbd690c27e8028a01a1787ae910b35f9ddd17fa0a603c92158d5e7d0544"
+		row = "prior_user"
+	default:
+		return false
+	}
 	if fmt.Sprintf("%x", sha256.Sum256([]byte(src))) != digest || strings.Count(sqlFoldASCII(src), column) != 1 {
 		return false
 	}
@@ -171,7 +184,7 @@ func recoveryPathMarkInviteRead(src, column string) bool {
 		return false
 	}
 	up := src[offsets.UpBody:offsets.DownDirective]
-	return strings.Contains(up, "OR before_user->>'"+column+"' IS NOT NULL")
+	return strings.Contains(up, "OR "+row+"->>'"+column+"' IS NOT NULL")
 }
 
 // The exact owner-controlled reserve body first validates the held user and

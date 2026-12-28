@@ -26,10 +26,27 @@ CENSUS_FAILED = CENSUS + ": свёл не все — отказавшие пов
 PASS_FAILED = "сводящий проход по выдачам не исполнен — повторит следующий такт"
 SHARED_STARTUP = "подтверждён общий стартовый проход по выдачам"
 SWEEP_BINDING_FAILED = "reconcile sweep: reconcile binding failed"
+PREVIOUS_CENSUS_FAILED = "в унаследованном проходе по выдачам есть отказы"
+OBSERVED_CENSUS_FAILED = "в подтверждённом проходе по выдачам есть отказы"
+P8_FAILURE_KINDS = {
+    PASS_FAILED: "pass",
+    CENSUS_FAILED: "census",
+    PREVIOUS_CENSUS_FAILED: "previous_census",
+    OBSERVED_CENSUS_FAILED: "observed_census",
+}
+P8_FAILURE_REASONS = (
+    ("binding pass inventory changed", "pass_inventory_changed"),
+    ("binding census incomplete after publication", "census_incomplete_after_publication"),
+    ("binding pass report inconsistent", "pass_report_inconsistent"),
+)
+SQL_FAILURES = (
+    "SQLSTATE 54000", "SQLSTATE 40001", "SQLSTATE 40P01", "SQLSTATE 55P03",
+    "SQLSTATE 42501", "SQLSTATE 57014", "SQLSTATE 22023", "SQLSTATE 23505", "SQLSTATE 23514",
+)
 # Only fixed vocabulary from seed.BindingConflictStageName may enter CI output.
 CONFLICT_STAGES = (
     "snapshot_capture", "pre_admission_epoch", "rebase_publication_v1", "rebase_publication_v2",
-    "rebase_publication_v3", "rebase_publication_v4", "rebase_account_v1", "rebase_project_v1",
+    "rebase_publication_v3", "rebase_publication_v4", "rebase_publication_v5", "rebase_account_v1", "rebase_project_v1",
     "epoch_lock", "epoch_recheck", "empty_account_verify", "empty_account_receipt",
 )
 USER_REGISTERED = "iam.user.registered"
@@ -52,11 +69,11 @@ def timestamp(value):
         raise VerificationError("в свидетельстве отсутствует метка времени")
     try:
         parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
-    except ValueError:
+        if parsed.tzinfo is None:
+            raise VerificationError("в метке времени отсутствует часовой пояс")
+        return parsed.astimezone(timezone.utc)
+    except (ValueError, OverflowError):
         raise VerificationError("не удалось разобрать метку времени") from None
-    if parsed.tzinfo is None:
-        raise VerificationError("в метке времени отсутствует часовой пояс")
-    return parsed.astimezone(timezone.utc)
 
 
 @dataclass(frozen=True)
@@ -150,7 +167,7 @@ def reconciliation_events(log):
             continue
         try:
             row = json.loads(line)
-        except json.JSONDecodeError:
+        except (ValueError, RecursionError):
             continue
         if isinstance(row, dict) and row.get("component") in ("p8_backfill", "rsab_reconciler"):
             yield row
@@ -222,6 +239,99 @@ def check_startup_census(row, baseline, log):
     return True
 
 
+def failure_error_class(error):
+    if not isinstance(error, str):
+        return None
+    for kind in SQL_FAILURES:
+        if kind in error:
+            return kind
+    if error == "deadline" or "context deadline exceeded" in error:
+        return "deadline"
+    return None
+
+
+def failure_summary(row, *, include_error_class=True):
+    """Never publish identifiers, error text or arbitrary log attributes."""
+    fields = []
+    error = row.get("err")
+    if row["component"] == "p8_backfill":
+        message = row.get("msg")
+        event = P8_FAILURE_KINDS.get(message) if isinstance(message, str) else None
+        if event:
+            fields.append(f"event={event}")
+        if isinstance(error, str):
+            reason = next((kind for text, kind in P8_FAILURE_REASONS if text in error), None)
+            if reason:
+                fields.append(f"reason={reason}")
+    for name in ("trigger", "observer_trigger"):
+        trigger = row.get(name)
+        if trigger in ("periodic", "startup"):
+            fields.append(f"{name}={trigger}")
+    for name in ("bindings_examined", "bindings_reconciled", "bindings_failed", "bindings_deferred", "chunks"):
+        count = row.get(name)
+        if type(count) is int and 0 <= count <= 2**31 - 1:
+            fields.append(f"{name}={count}")
+    if include_error_class:
+        error_class = failure_error_class(error)
+        if error_class:
+            fields.append(error_class)
+    return f" ({', '.join(fields)})" if fields else ""
+
+
+def p8_failure(row):
+    error_class = failure_error_class(row.get("err"))
+    if error_class in ("SQLSTATE 54000", "SQLSTATE 40001"):
+        return f"проход p8_backfill завершился ошибкой {error_class}" + failure_summary(row, include_error_class=False)
+    return "в полном журнале API обнаружен неуспешный проход p8_backfill" + failure_summary(row)
+
+
+def classify_reconciliation_failure(row):
+    component, message = row["component"], row.get("msg")
+    if component == "p8_backfill" and isinstance(message, str) and message in P8_FAILURE_KINDS:
+        return P8_FAILURE_KINDS[message], p8_failure(row)
+    error_class = failure_error_class(row.get("err"))
+    if error_class == "SQLSTATE 54000":
+        return "resource_limit", "в журнале пересчёта привязок обнаружен SQLSTATE 54000"
+    if component == "rsab_reconciler" and message == "binding claim cleanup unconfirmed":
+        return "cleanup", "у rsab_reconciler не подтверждён откат попытки"
+    if component != "rsab_reconciler" or message != SWEEP_BINDING_FAILED:
+        return None
+    # The worker logs this only after a durable failed outcome.
+    if error_class == "SQLSTATE 40001":
+        kind, stage = row.get("work_kind"), row.get("conflict_stage")
+        failure = "обход rsab_reconciler завершился ошибкой SQLSTATE 40001"
+        if kind in ("p8", "sweep") and stage in CONFLICT_STAGES:
+            failure += f" (work_kind={kind}, conflict_stage={stage})"
+    else:
+        failure = "в полном журнале API обнаружен неуспешный обход rsab_reconciler" + failure_summary(row)
+    return f"sweep:{error_class or 'other'}", failure
+
+
+def check_reconciliation_failures(logs):
+    # Retain the first event of each kind per pod. Compare timestamps
+    # across pods when present and use a stable order for redacted events.
+    failures = {}
+    for log in logs:
+        seen = set()
+        for row in reconciliation_events(log):
+            classified = classify_reconciliation_failure(row)
+            if classified is None:
+                continue
+            kind, failure = classified
+            if kind in seen:
+                continue
+            seen.add(kind)
+            try:
+                observed = log_instant(row.get("time"))
+            except VerificationError:
+                observed = (datetime.max.replace(tzinfo=timezone.utc), 0)
+            candidate = (*observed, failure)
+            if kind not in failures or candidate < failures[kind]:
+                failures[kind] = candidate
+    if failures:
+        raise VerificationError(" | ".join(failures[kind][2] for kind in sorted(failures)))
+
+
 def check_replica_history(log, baseline):
     # A settled pass cannot establish that either worker succeeded under load.
     startup = False
@@ -239,36 +349,19 @@ def check_replica_history(log, baseline):
                 row.get("stage") == "effect_reservation" and row.get("sqlstate") == "55P03"):
             raise VerificationError("при резервировании разблокировки обнаружен SQLSTATE 55P03")
     for row in reconciliation_events(log):
-        component, message, error = row["component"], row.get("msg"), str(row.get("err", ""))
-        if "SQLSTATE 54000" in error:
-            raise VerificationError("в журнале пересчёта привязок обнаружен SQLSTATE 54000")
-        if component == "p8_backfill":
-            if message in (CENSUS_FAILED, PASS_FAILED) and "SQLSTATE 40001" in error:
-                raise VerificationError("проход p8_backfill завершился ошибкой SQLSTATE 40001")
-            # The census reports the cause of only the first failed binding.
-            if message in (CENSUS_FAILED, PASS_FAILED):
-                raise VerificationError("в полном журнале API обнаружен неуспешный проход p8_backfill")
-            if message == SHARED_STARTUP or (message == CENSUS and row.get("trigger") == "startup"):
-                startup |= check_startup_census(row, baseline, log)
-        elif message == "binding claim cleanup unconfirmed":
-            raise VerificationError("у rsab_reconciler не подтверждён откат попытки")
-        elif message == SWEEP_BINDING_FAILED:
-            # The worker logs this only after the queue confirms a failed
-            # outcome. Error details may be redacted or absent after cleanup.
-            if "SQLSTATE 40001" in error:
-                kind, stage = row.get("work_kind"), row.get("conflict_stage")
-                detail = ""
-                if kind in ("p8", "sweep") and stage in CONFLICT_STAGES:
-                    detail = f" (work_kind={kind}, conflict_stage={stage})"
-                raise VerificationError("обход rsab_reconciler завершился ошибкой SQLSTATE 40001" + detail)
-            raise VerificationError("в полном журнале API обнаружен неуспешный обход rsab_reconciler")
+        message = row.get("msg")
+        if row["component"] == "p8_backfill" and (
+                message == SHARED_STARTUP or (message == CENSUS and row.get("trigger") == "startup")):
+            startup |= check_startup_census(row, baseline, log)
     return startup
 
 
 def check_history(log, baseline, *, other_logs=()):
     startup = False
+    logs = (log, *other_logs)
+    check_reconciliation_failures(logs)
     # A boot record from one replica cannot authenticate another's event.
-    for replica_log in (log, *other_logs):
+    for replica_log in logs:
         startup |= check_replica_history(replica_log, baseline)
     if not startup:
         raise VerificationError("в полном журнале API отсутствует успешный начальный проход")
@@ -282,11 +375,14 @@ def verify_kind_census(evidence):
     observers = checked = 0
     published = set()
     startup = False
+    logs = []
     for rows in evidence[1:]:
         if not isinstance(rows, list) or any(not isinstance(row, dict) for row in rows):
             raise VerificationError("неверный формат событий реплики")
+        logs.append("\n".join(json.dumps(row, ensure_ascii=False) for row in rows))
+    check_reconciliation_failures(logs)
+    for log, rows in zip(logs, evidence[1:]):
         # A boot record in another pod cannot testify for this observer.
-        log = "\n".join(json.dumps(row, ensure_ascii=False) for row in rows)
         startup |= check_replica_history(log, baseline)
         for row in rows:
             if row.get("component") != "p8_backfill" or "bindings_examined" not in row:
@@ -354,13 +450,15 @@ def find_census(log, baseline):
         if row["component"] != "p8_backfill":
             continue
         message = row.get("msg")
+        if message in (PREVIOUS_CENSUS_FAILED, OBSERVED_CENSUS_FAILED):
+            raise VerificationError(p8_failure(row))
         if message not in (CENSUS, CENSUS_FAILED, PASS_FAILED):
             continue
         ended = timestamp(row.get("time"))
         if ended <= baseline.sampled_at or row.get("trigger") == "startup":
             continue
         if message == PASS_FAILED:
-            raise VerificationError("периодический проход отказал до начала обхода")
+            raise VerificationError(p8_failure(row))
         if row.get("trigger") != "periodic":
             raise VerificationError("в переписи отсутствует признак периодического прохода")
         started = timestamp(row.get("started_at"))
@@ -368,6 +466,8 @@ def find_census(log, baseline):
             continue
         if started > ended:
             raise VerificationError("перепись завершилась раньше начала обхода")
+        if message == CENSUS_FAILED:
+            raise VerificationError(p8_failure(row))
 
         counters = [row.get(key) for key in (
             "bindings_examined", "bindings_reconciled", "bindings_failed", "bindings_deferred", "chunks",
@@ -464,8 +564,8 @@ def early_history(work, api_pod, process, before):
                     if uids_by_pod.setdefault(pod, uid) != uid or pods_by_uid.setdefault(uid, pod) != pod:
                         raise VerificationError("идентификатор ранней реплики изменился")
             archived = archived_history(directory, one | three | five)
-            if directory == work:
-                check_history(archived[next(iter(one))], before)
+            if directory == work and not check_replica_history(archived[next(iter(one))], before):
+                raise VerificationError("в полном журнале API отсутствует успешный начальный проход")
             for pod, log in archived.items():
                 if pod in logs:
                     check_history_prefix(logs[pod], log)

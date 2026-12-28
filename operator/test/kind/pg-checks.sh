@@ -97,14 +97,48 @@ pg_verify_database() {
 # observer. Only the allowlisted fields reach the local verifier.
 pg_binding_pod_records() {
   kn --request-timeout=15s logs "$1" -c kaname --tail=-1 |
-    jq -Rc 'fromjson? | objects |
+    jq -Rc '
+      # Keep only fixed diagnostics at the shell boundary. A failed ACK
+      # often has the only typed cause of a subsequent P8 census failure.
+      def error_class:
+        if type!="string" then true
+        elif contains("SQLSTATE 54000") then "SQLSTATE 54000"
+        elif contains("SQLSTATE 40001") then "SQLSTATE 40001"
+        elif contains("SQLSTATE 40P01") then "SQLSTATE 40P01"
+        elif contains("SQLSTATE 55P03") then "SQLSTATE 55P03"
+        elif contains("SQLSTATE 42501") then "SQLSTATE 42501"
+        elif contains("SQLSTATE 57014") then "SQLSTATE 57014"
+        elif contains("SQLSTATE 22023") then "SQLSTATE 22023"
+        elif contains("SQLSTATE 23505") then "SQLSTATE 23505"
+        elif contains("SQLSTATE 23514") then "SQLSTATE 23514"
+        elif contains("context deadline exceeded") then "deadline"
+        else true end;
+      def p8_error_class:
+        . as $err |
+        (if type!="string" then null
+         elif contains("binding pass inventory changed") then "binding pass inventory changed"
+         elif contains("binding census incomplete after publication") then "binding census incomplete after publication"
+         elif contains("binding pass report inconsistent") then "binding pass report inconsistent"
+         else null end) as $reason |
+        ($err | error_class) as $class |
+        if $reason==null then $class
+        elif $class==true then $reason
+        else [$reason,$class] | join(" ") end;
+      fromjson? | objects |
       if .msg=="boot security posture" then {msg}
+      elif .component=="rsab_reconciler" and
+           (.msg | IN("reconcile sweep: reconcile binding failed","binding claim cleanup unconfirmed")) then
+        {component,msg,err:(.err | error_class),
+         work_kind:(.work_kind | if IN("sweep","p8") then . else null end),
+         conflict_stage:(.conflict_stage | if type=="string" and
+           test("\\A(snapshot_capture|pre_admission_epoch|rebase_publication_v[1-5]|rebase_(account|project)_v1|epoch_(lock|recheck)|empty_account_(verify|receipt))\\z")
+           then . else null end)}
       elif .component=="p8_backfill" then
         with_entries(select(.key | IN("component","msg","trigger","observer_trigger","level",
           "time","started_at","pass_id","startup_origin","bindings_fingerprint",
           "bindings_examined","bindings_reconciled","bindings_deferred","bindings_failed","chunks",
           "failed_bindings","err"))) |
-        if has("err") then .err=true else . end |
+        if has("err") then .err |= p8_error_class else . end |
         if .failed_bindings != null and .failed_bindings != [] then .failed_bindings=true else . end
       else empty end' | jq -cs .
 }

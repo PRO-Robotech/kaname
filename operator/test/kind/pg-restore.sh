@@ -578,8 +578,11 @@ pg_restore_verify_application() (
       printf 'Fresh-cluster logical restore role output catalog differs at schema %s\n' "$shared_schema" >&2
       return 1
     fi
-    if (( shared_schema == pg_invitation_empty_account )); then
+    if (( shared_schema >= pg_invitation_empty_account )); then
       pg_invitation_empty_account_catalog "$shared_schema" pg_invitation_restore_admin >/dev/null
+    fi
+    if (( shared_schema == pg_invitation_projection )); then
+      pg_invitation_projection_catalog "$shared_schema" pg_invitation_restore_admin >/dev/null
     fi
     if (( shared_schema >= pg_invitation_registration_siem )); then
       pg_invitation_operation_suffix_catalog_matches "$shared_schema" pg_invitation_restore_admin fresh
@@ -626,14 +629,15 @@ pg_restore_verify_application() (
   test "$(pg_response_triple_xmins pg_restore_sql "$run" "$database")" = "$response_xmins"
   pg_response_permissions pg_restore_sql "$database"
   if [[ $method == 'Fresh-cluster logical' ]]; then
+    local reader_map selector_addresses
+    reader_map=$(jq -cn --arg pod "$pod" --arg verifier "$project_verifier" '{($pod):$verifier}')
+    selector_addresses=$(jq -cn --arg run "$run" '["aa-"+$run+"-queue@kaname.example.test"]')
     pg_recovery_account_create_restore "$database" "$pod" "$work/pki-invitation-restore" "$run"
-    pg_project_readers pg_restore_sql "$database" "$(jq -cn --arg pod "$pod" '{($pod):"v4"}')" \
-      "$(jq -cn --arg run "$run" '["aa-"+$run+"-queue@kaname.example.test"]')" restore_c07
+    pg_project_readers pg_restore_sql "$database" "$reader_map" "$selector_addresses" restore_c07
     pg_invitation_restored_account "$pod" "$work/pki-invitation-restore" pg_invitation_restore_admin
     # I06 requires a new sweep after the activation. Neither the startup
     # census nor the generation already acknowledged for C07 can cover it.
-    pg_project_readers pg_restore_sql "$database" "$(jq -cn --arg pod "$pod" '{($pod):"v4"}')" \
-      "$(jq -cn --arg run "$run" '["aa-"+$run+"-queue@kaname.example.test"]')" restore_i06
+    pg_project_readers pg_restore_sql "$database" "$reader_map" "$selector_addresses" restore_i06
   fi
   kn delete "$resource" --timeout=2m
   pg_response_triple_recovered "$response_before" "$response_modified" pg_restore_sql "$run" "$database"
@@ -646,7 +650,7 @@ pg_restore_verify_application() (
   stamp "K07 Kind external signing restore revision=$revision method=${response_method// /-} active=1 retired=2 observed=1 preserved_observation=1 early_removal_rows=0 new_role_oids=$new_oids duration_s=$((SECONDS-signing_started))"
   if [[ $method == 'Fresh-cluster logical' ]]; then
     stamp "I05 Kind external invitation restore revision=$revision method=fresh-cluster-logical new_role_oids=true activation=true project_create=true source_unchanged=true role_output_acl=true"
-    stamp "I06 Kind restored account invitation revision=$revision method=fresh-cluster-logical imported_home=true active_membership=true private_project_denied=true confirmation_keys=7 root_steps=2 home_steps=1 birth_revision=10 local_xid=true post_activation_reader=v4"
+    stamp "I06 Kind restored account invitation revision=$revision method=fresh-cluster-logical imported_home=true active_membership=true private_project_denied=true confirmation_keys=7 root_steps=2 home_steps=1 birth_revision=10 local_xid=true post_activation_reader=$project_verifier"
     stamp "I06 Kind restored P8 revision=$revision method=fresh-cluster-logical $(jq -cS '
       {controls,converged,deferred,expected,failed,planned,witnessed}
     ' <<< "$restore_p8")"
@@ -660,6 +664,7 @@ pg_verify_restore() {
   local original suffix database run confirmation_catalog restored_confirmation_catalog invitation_database
   local shared_schema certificate_catalog restored_certificate_catalog source_role_outputs suffix_reference=''
   local source_empty_account_oids='' empty_account_fields=''
+  local project_verifier=v4 source_projection_oids='' projection_fields=''
   original=$(kn get kanameinstallation/kaname --ignore-not-found -o name)
   [[ -z $original ]]
   IFS= read -r run < "$work/pg-external-run"
@@ -670,8 +675,12 @@ pg_verify_restore() {
   confirmation_catalog=$(pg_invitation_confirmation_catalog "$shared_schema" pg_admin)
   certificate_catalog=$(pg_invitation_certificate_catalog "$shared_schema" pg_admin)
   source_role_outputs=$(pg_invitation_role_output_catalog pg_admin)
-  if (( shared_schema == pg_invitation_empty_account )); then
+  if (( shared_schema >= pg_invitation_empty_account )); then
     source_empty_account_oids=$(pg_invitation_empty_account_catalog "$shared_schema" pg_admin)
+  fi
+  if (( shared_schema == pg_invitation_projection )); then
+    source_projection_oids=$(pg_invitation_projection_catalog "$shared_schema" pg_admin)
+    project_verifier=v5
   fi
   pg_invitation_role_output_catalog_matches "$shared_schema" <<< "$source_role_outputs"
   if (( shared_schema >= pg_invitation_registration_siem )); then
@@ -689,6 +698,9 @@ pg_verify_restore() {
   if [[ -n $source_empty_account_oids ]]; then
     test "$(pg_invitation_empty_account_catalog "$shared_schema" pg_restore_sql kaname)" = "$source_empty_account_oids"
   fi
+  if [[ -n $source_projection_oids ]]; then
+    test "$(pg_invitation_projection_catalog "$shared_schema" pg_restore_sql kaname)" = "$source_projection_oids"
+  fi
   stamp 'Physical restore preserved PostgreSQL owners, grants, data, migration history and object identities'
   pg_restore_verify_application kaname Physical "kaname-recovery-$suffix"
 
@@ -704,6 +716,9 @@ pg_verify_restore() {
   pg_restore_assert_isolation "$database"
   if [[ -n $source_empty_account_oids ]]; then
     pg_invitation_empty_account_catalog "$shared_schema" pg_restore_sql "$database" >/dev/null
+  fi
+  if [[ -n $source_projection_oids ]]; then
+    pg_invitation_projection_catalog "$shared_schema" pg_restore_sql "$database" >/dev/null
   fi
   stamp 'Logical pg_dump/pg_restore preserved PostgreSQL owners, grants, data and migration history with new object identities'
   pg_restore_verify_application "$database" Logical "kaname-logical-recovery-$suffix"
@@ -734,6 +749,9 @@ pg_verify_restore() {
   if [[ -n $source_empty_account_oids ]]; then
     empty_account_fields=' binding_empty_account_acl=true'
   fi
+  if [[ -n $source_projection_oids ]]; then
+    projection_fields=' binding_projection_acl=true'
+  fi
   stamp 'All three restored installations started with the original wrapping keys and the retained source was unchanged'
-  stamp "C07 Kind external account create restore revision=$revision method=fresh-cluster-logical migration=20261228044317 schema_version=$shared_schema new_role_oids=true imported=1 native=1 source_unchanged=true v4_ack=true$empty_account_fields"
+  stamp "C07 Kind external account create restore revision=$revision method=fresh-cluster-logical migration=20261228044317 schema_version=$shared_schema new_role_oids=true imported=1 native=1 source_unchanged=true ${project_verifier}_ack=true$empty_account_fields$projection_fields"
 }

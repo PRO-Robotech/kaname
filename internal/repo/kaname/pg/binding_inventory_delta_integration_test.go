@@ -63,7 +63,7 @@ func (c *bindingRegistrationDeltaTrace) TraceQueryStart(ctx context.Context, con
 		c.rejectionABI.Store(2)
 	}
 	if strings.Contains(q.SQL, "FROM kaname.authority_binding_stage_capture_delta_v1(") ||
-		strings.Contains(q.SQL, "FROM kaname.authority_binding_stage_capture_scoped_delta_v1(") {
+		isVerificationCapture(q.SQL) {
 		c.censuses.Add(1)
 	}
 	if strings.Contains(q.SQL, "FROM kaname.authority_binding_stage_rebase_delta_v1(") ||

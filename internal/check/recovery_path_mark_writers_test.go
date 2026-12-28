@@ -139,13 +139,22 @@ func TestRecoveryPathMarkInjection_EveryDefectIsFound(t *testing.T) {
 
 func TestRecoveryPathMarkInvitationReadOnly(t *testing.T) {
 	t.Parallel()
-	const name = "20261228044320_binding_invite_confirmation_delta.sql"
+	checkInvitationMarkRead(t, "20261228044320_binding_invite_confirmation_delta.sql", "before_user")
+}
+
+func TestRecoveryPathMarkProjectProjectionReadOnly(t *testing.T) {
+	t.Parallel()
+	checkInvitationMarkRead(t, "20261228044338_binding_project_projection.sql", "prior_user")
+}
+
+func checkInvitationMarkRead(t *testing.T, name, row string) {
+	t.Helper()
 	body, err := migrations.FS.ReadFile(name)
 	if err != nil {
 		t.Fatal(err)
 	}
 	source := string(body)
-	const read = "OR before_user->>'recovery_path_opened_at' IS NOT NULL"
+	read := "OR " + row + "->>'recovery_path_opened_at' IS NOT NULL"
 	if strings.Count(source, read) != 1 {
 		t.Fatal("invitation capture must check the previous row once")
 	}
@@ -155,8 +164,9 @@ func TestRecoveryPathMarkInvitationReadOnly(t *testing.T) {
 	}{
 		{"reviewed", name, source, true},
 		{"unrelated migration", "20261227065901_unrelated.sql", source, false},
-		{"different row", name, strings.Replace(source, read, strings.Replace(read, "before_user", "after_user", 1), 1), false},
+		{"different row", name, strings.Replace(source, read, strings.Replace(read, row, "after_user", 1), 1), false},
 		{"different condition", name, strings.Replace(source, read, "OR false", 1), false},
+		{"unexpected write", name, source + "\nUPDATE kaname.users SET recovery_path_opened_at=NULL;\n", false},
 		{"extra reference", name, source + "\nSELECT recovery_path_opened_at FROM kaname.users;\n", false},
 		{"changed migration", name, source + "\nSELECT 1;\n", false},
 	} {

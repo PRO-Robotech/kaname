@@ -283,6 +283,7 @@ pg_verify_mixed_version() (
   local delivery_generation='' active_delivery='' first_current_revision recovery_before endpoint account_creates
   local previous_register current_register expected_readers selector_emails shared_schema certificate_catalog
   local empty_account_oids='' empty_account_fields='' account_grants account_binding
+  local project_verifier=v4 projection_oids='' projection_fields=''
   local account_run previous_account_ack upgrade_account_ack rollback_account_ack restored_account_ack
   local init_holder auth_holder next_holder first_initializer next_key managed=false
   local artifact="${RUNNER_TEMP:?}/kaname-previous-product"
@@ -323,8 +324,12 @@ pg_verify_mixed_version() (
   pg_active_register_fixtures "$run"
   pg_mixed_account_create_boundary "$shared_schema" >/dev/null
   certificate_catalog=$(pg_invitation_certificate_catalog "$shared_schema" pg_admin)
-  if (( shared_schema == pg_invitation_empty_account )); then
+  if (( shared_schema >= pg_invitation_empty_account )); then
     empty_account_oids=$(pg_invitation_empty_account_catalog "$shared_schema" pg_admin)
+  fi
+  if (( shared_schema == pg_invitation_projection )); then
+    projection_oids=$(pg_invitation_projection_catalog "$shared_schema" pg_admin)
+    project_verifier=v5
   fi
   pg_mixed_single_revision_reader "$uid" "$previous_image" "$previous_sha" "$previous_id" v3 "$run" previous_only
   if [[ -n $empty_account_oids ]]; then
@@ -407,13 +412,17 @@ pg_verify_mixed_version() (
   stamp "K07 Kind cnpg signing compatible revision=$revision previous=$previous_sha ready=2 active=1 guard=enabled issuance_http=200 peer_verification_http=200 early_removal_rows=0 migrations=20261228044118,20261228044119 duration_s=$((SECONDS-signing_start))"
   stamp "R07 Kind compatible response review revision=$revision previous=$previous_sha migration=20261228044118 ready=2 runtime_sessions=2"
   account_creates=$(pg_mixed_account_create_pair "$signing_previous" "$signing_current" "$run" "$shared_schema")
-  expected_readers=$(jq -cn --arg old "$signing_previous" --arg new "$signing_current" '{($old):"v3",($new):"v4"}')
+  expected_readers=$(jq -cn --arg old "$signing_previous" --arg new "$signing_current" \
+    --arg verifier "$project_verifier" '{($old):"v3",($new):$verifier}')
   selector_emails=$(jq -cn --arg a "$previous_register" --arg b "$current_register" '
     [($a,$b) as $run | ("queue","expiry") as $purpose | "aa-"+$run+"-"+$purpose+"@kaname.example.test"]')
   pg_mixed_endpoint "$signing_previous"
   pg_mixed_endpoint "$signing_current"
   test "$(pg_mixed_database_identity)" = "$before"
   pg_project_readers pg_admin '' "$expected_readers" "$selector_emails" mixed
+  if [[ -n $projection_oids ]]; then
+    test "$(pg_invitation_projection_catalog "$shared_schema" pg_admin)" = "$projection_oids"
+  fi
   pg_mixed_endpoint "$signing_previous"
   pg_mixed_endpoint "$signing_current"
   test "$(pg_mixed_database_identity)" = "$before"
@@ -432,7 +441,7 @@ pg_verify_mixed_version() (
   pg_mixed_rollout "$uid" "$product_image" "$revision" "$current_id"
   pg_wait 75 'the previous API pods to shut down after upgrade' pg_mixed_image_retired "$uid" "$previous_image"
   pg_mixed_account_create_preserved "$account_creates"
-  pg_mixed_single_revision_reader "$uid" "$product_image" "$revision" "$current_id" v4 "$previous_register" upgrade
+  pg_mixed_single_revision_reader "$uid" "$product_image" "$revision" "$current_id" "$project_verifier" "$previous_register" upgrade
   if [[ -n $empty_account_oids ]]; then
     upgrade_account_ack=$(pg_mixed_account_binding_read "$uid" "$product_image" "$revision" \
       "$current_id" "$account_binding" "$(jq -er '.generation' <<< "$previous_account_ack")" upgrade)
@@ -491,7 +500,7 @@ pg_verify_mixed_version() (
   pg_mixed_rollout "$uid" "$product_image" "$revision" "$current_id"
   pg_wait 75 'the previous API pods to shut down after restoration' pg_mixed_image_retired "$uid" "$previous_image"
   pg_mixed_account_create_preserved "$account_creates"
-  pg_mixed_single_revision_reader "$uid" "$product_image" "$revision" "$current_id" v4 "$previous_register" restored
+  pg_mixed_single_revision_reader "$uid" "$product_image" "$revision" "$current_id" "$project_verifier" "$previous_register" restored
   if [[ -n $empty_account_oids ]]; then
     restored_account_ack=$(pg_mixed_account_binding_read "$uid" "$product_image" "$revision" \
       "$current_id" "$account_binding" "$(jq -er '.generation' <<< "$rollback_account_ack")" restored)
@@ -513,8 +522,12 @@ pg_verify_mixed_version() (
   test "$(pg_invitation_certificate_catalog "$shared_schema" pg_admin)" = "$certificate_catalog"
   if [[ -n $empty_account_oids ]]; then
     test "$(pg_invitation_empty_account_catalog "$shared_schema" pg_admin)" = "$empty_account_oids"
-    empty_account_fields=' binding_empty_account_acl=true empty_account_previous_only_v3_ack=true empty_account_upgrade_v4_ack=true'
-    empty_account_fields+=' empty_account_rollback_v3_ack=true empty_account_restored_v4_ack=true empty_account_receipts_preserved=true'
+    empty_account_fields=" binding_empty_account_acl=true empty_account_previous_only_v3_ack=true empty_account_upgrade_${project_verifier}_ack=true"
+    empty_account_fields+=" empty_account_rollback_v3_ack=true empty_account_restored_${project_verifier}_ack=true empty_account_receipts_preserved=true"
   fi
-  stamp "C08 Kind cnpg mixed Account.Create revision=$revision previous=$previous_sha migration=20261228044317 schema_version=$shared_schema ready=2 committed=2 upgrade=2 rollback=2 restored=2 previous_only_v3_ack=true v3_ack=true v4_ack=true upgrade_v4_ack=true rollback_v3_ack=true restored_v4_ack=true$empty_account_fields"
+  if [[ -n $projection_oids ]]; then
+    test "$(pg_invitation_projection_catalog "$shared_schema" pg_admin)" = "$projection_oids"
+    projection_fields=' binding_projection_acl=true'
+  fi
+  stamp "C08 Kind cnpg mixed Account.Create revision=$revision previous=$previous_sha migration=20261228044317 schema_version=$shared_schema ready=2 committed=2 upgrade=2 rollback=2 restored=2 previous_only_v3_ack=true v3_ack=true ${project_verifier}_ack=true upgrade_${project_verifier}_ack=true rollback_v3_ack=true restored_${project_verifier}_ack=true$empty_account_fields$projection_fields"
 )

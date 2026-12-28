@@ -42,8 +42,11 @@ pg_role_output_observe_up() {
     head_certificate=$(pg_invitation_certificate_catalog_at_head "$schema" \
       "${transition_certificate:-$transition_certificate_previous}" pg_invitation_admin) || return
   fi
-  if (( schema == pg_invitation_empty_account )); then
+  if (( schema >= pg_invitation_empty_account )); then
     pg_invitation_empty_account_catalog "$schema" pg_invitation_admin >/dev/null || return
+  fi
+  if (( schema == pg_invitation_projection )); then
+    pg_invitation_projection_catalog "$schema" pg_invitation_admin >/dev/null || return
   fi
   if (( schema >= pg_invitation_operation )); then
     if [[ -z $suffix_reference ]]; then
@@ -160,6 +163,7 @@ pg_verify_role_output_upgrade() (
   local first_confirmation first_certificate_198 first_certificate_199 first_head_certificate
   local operation_protocol='' head_certificate='' suffix_reference=''
   local first_empty_account_oids='' empty_account_fields=''
+  local first_projection_oids='' projection_fields=''
   local old_id new_id mixed_old mixed_new old_peer new_peer old_process new_process old_port new_port
   local rollback_image=$product_image rollback_sha=$revision rollback_image_id operation_down_fields=''
   local original_email original_resource pod port
@@ -264,8 +268,11 @@ pg_verify_role_output_upgrade() (
   first_certificate_198=$transition_certificate_previous
   first_certificate_199=$transition_certificate
   first_head_certificate=$head_certificate
-  if (( schema == pg_invitation_empty_account )); then
+  if (( schema >= pg_invitation_empty_account )); then
     first_empty_account_oids=$(pg_invitation_empty_account_catalog "$schema" pg_invitation_admin)
+  fi
+  if (( schema == pg_invitation_projection )); then
+    first_projection_oids=$(pg_invitation_projection_catalog "$schema" pg_invitation_admin)
   fi
   new_id=$(kn get "kanameinstallation/$pg_invitation_name" -o 'jsonpath={.status.image}')
   [[ -n $old_id && -n $new_id && $old_id != "$new_id" ]]
@@ -279,6 +286,9 @@ pg_verify_role_output_upgrade() (
     pg_wait 90 'the candidate initializer held for rollback' pg_invitation_initializer "$product_image" "$pg_lock_key" false
   fi
   pg_role_output_down_bindings "$versions" "$latest_history" "$registration" "$carrier" "$reapplied_catalog"
+  if [[ -n $first_projection_oids ]]; then
+    pg_invitation_projection_catalog "$pg_invitation_role_output" pg_invitation_admin >/dev/null
+  fi
   if (( schema >= pg_invitation_operation )); then
     test "$rollback_image" = "$(pg_operation_previous_image)"
     operation_down_fields=" operation_previous=$rollback_sha operation_down_ready=503 operation_down_live=200 operation_down_worker=down operation_down_endpoints=0 operation_return_ready=2"
@@ -350,13 +360,19 @@ pg_verify_role_output_upgrade() (
     test "$(pg_invitation_operation_protocol false)" = "$operation_protocol"
     pg_role_output_installation_preserved "$latest_history" "$reapplied_catalog" false
   fi
-  if (( schema == pg_invitation_empty_account )); then
+  if (( schema >= pg_invitation_empty_account )); then
     local restored_empty_account_oids
     restored_empty_account_oids=$(pg_invitation_empty_account_catalog "$schema" pg_invitation_admin)
     pg_invitation_empty_account_recreated "$first_empty_account_oids" "$restored_empty_account_oids"
     empty_account_fields=' binding_empty_account_removed=true binding_empty_account_restored=true'
   fi
+  if [[ -n $first_projection_oids ]]; then
+    local restored_projection_oids
+    restored_projection_oids=$(pg_invitation_projection_catalog "$schema" pg_invitation_admin)
+    pg_invitation_projection_recreated "$first_projection_oids" "$restored_projection_oids"
+    projection_fields=' binding_projection_removed=true binding_projection_restored=true'
+  fi
   assert_no_installation_jobs "$invitation_uid"
   kn delete "kanameinstallation/$pg_invitation_name" --timeout=2m >/dev/null
-  stamp "I04 Kind cnpg role output rollout revision=$revision previous=$old_sha schema_version=$schema transition=202,203,202,203 pre_commit_ready=200 canceled_ready=200 committed_ready=503 committed_live=200 committed_endpoint=false restored_ready=200 same_process=true mixed_ready=2 busy=55P03 role_create=true role_update=true peer_read=true catalog_ledger_debt_preserved=true$operation_down_fields$empty_account_fields"
+  stamp "I04 Kind cnpg role output rollout revision=$revision previous=$old_sha schema_version=$schema transition=202,203,202,203 pre_commit_ready=200 canceled_ready=200 committed_ready=503 committed_live=200 committed_endpoint=false restored_ready=200 same_process=true mixed_ready=2 busy=55P03 role_create=true role_update=true peer_read=true catalog_ledger_debt_preserved=true$operation_down_fields$empty_account_fields$projection_fields"
 )

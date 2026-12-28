@@ -445,7 +445,7 @@ class BindingCohortTest(unittest.TestCase):
             # An AA-11 account cohort must still reject a global terminal ACK.
             cohort.attempt_timing(attempt, defaultdict(list), Counter(), Counter(), measured=True)
 
-        for version in ("v2", "v3", "v4"):
+        for version in ("v2", "v3", "v4", "v5"):
             validate("global", version)
             with self.subTest(version=version), self.assertRaisesRegex(ValueError, "invalid project verifier"):
                 validate("global", version, guard=False)
@@ -454,7 +454,8 @@ class BindingCohortTest(unittest.TestCase):
             attempt.update(path="global", project_verifier=version)
             with self.assertRaisesRegex(ValueError, "owner ACK has no terminal accounts apply"):
                 cohort.comparison(inputs, trial.validate_trial_diagnostics)
-        for path, version in (("accounts", "v3"), ("accounts", "v4"), ("global", "v1"), ("global", "v5"),
+        for path, version in (("accounts", "v3"), ("accounts", "v4"), ("accounts", "v5"),
+                              ("global", "v1"), ("global", "v6"),
                               ("global", None), ("global", 4), ("global", {}), ("global", "unknown")):
             with self.subTest(path=path, version=version), self.assertRaisesRegex(ValueError, "invalid project verifier"):
                 validate(path, version)

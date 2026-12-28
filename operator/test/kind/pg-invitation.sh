@@ -12,6 +12,10 @@ readonly pg_invitation_binding_confirmation=20261228044320 pg_invitation_binding
 readonly pg_invitation_operation=20261228044326
 readonly pg_invitation_registration_siem=20261228044329 pg_invitation_provider_replacement=20261228044332
 readonly pg_invitation_empty_account=20261228044335
+readonly pg_invitation_projection=20261228044338
+readonly pg_invitation_projection_capture_body=00afeabddea32dfcaa470d836d015a875c8a434aea99653c378e08b2bb6baf17
+readonly pg_invitation_projection_rebase_body=ac3fc4bff58677fb7901fb078634d50ff703b03daa32b891d0115d5435c5b8f5
+readonly pg_invitation_projection_proof_body=a58fee558a4f52a5b355fa38fae6aee59224eb16a25f7292ebea73b0d6ee3090
 readonly pg_invitation_empty_account_verify_signature='kaname.authority_binding_verify_empty_account_v1(text,text[],jsonb,bigint,uuid,boolean,integer,integer)'
 readonly pg_invitation_empty_account_finalize_signature='kaname.authority_binding_finalize_empty_account_v1(text,text[],jsonb,bigint,uuid,integer,integer)'
 readonly pg_invitation_empty_account_verify_body=dde8c16252d47e1f2ef822256bdaaf8937c1b7a976ee38b900eaa5aa49bf74a9
@@ -64,11 +68,13 @@ pg_invitation_verify_versions() {
   local operation="$binding_certificate"$'\n'"$pg_invitation_operation"
   local registration_siem="$operation"$'\n'"$pg_invitation_registration_siem"
   local provider_replacement="$registration_siem"$'\n'"$pg_invitation_provider_replacement"
+  local empty_account="$provider_replacement"$'\n'"$pg_invitation_empty_account"
   [[ $tail == "$expected" || $tail == "$retained" || $tail == "$role_outputs" ||
     $tail == "$binding_full" || $tail == "$binding_account" ||
     $tail == "$binding_confirmation" || $tail == "$binding_certificate" ||
     $tail == "$operation" || $tail == "$registration_siem" ||
-    $tail == "$provider_replacement" || $tail == "$provider_replacement"$'\n'"$pg_invitation_empty_account" ]] || return
+    $tail == "$provider_replacement" || $tail == "$empty_account" ||
+    $tail == "$empty_account"$'\n'"$pg_invitation_projection" ]] || return
   [[ $versions =~ ^[1-9][0-9]*($'\n'[1-9][0-9]*)*$ &&
      $(sort -nu <<< "$versions") == "$versions" &&
      $(sed -n '167p' <<< "$versions") == 20261228044050 ]]
@@ -82,7 +88,7 @@ pg_invitation_shared_schema() {
   head=${versions##*$'\n'}
   case "$head" in
     "$pg_invitation_binding_certificate"|"$pg_invitation_operation"|"$pg_invitation_registration_siem"|\
-    "$pg_invitation_provider_replacement"|"$pg_invitation_empty_account") printf '%s\n' "$head" ;;
+    "$pg_invitation_provider_replacement"|"$pg_invitation_empty_account"|"$pg_invitation_projection") printf '%s\n' "$head" ;;
     *) return 1 ;;
   esac
 }
@@ -258,6 +264,66 @@ pg_invitation_empty_account_recreated() {
   [[ ${before%,*} != "${after%,*}" && ${before#*,} != "${after#*,}" ]]
 }
 
+# Resolve each signature locally. Restore changes role and function OIDs.
+# Only the two outer readers have a public entry, the proof is owner-only.
+pg_invitation_projection_catalog() {
+  local version=$1 runner=$2 observed capture rebase proof
+  shift 2
+  if (( version < pg_invitation_projection )); then
+    observed=$("$runner" "$@" "
+      SELECT count(*)=0 FROM pg_proc
+      WHERE pronamespace='kaname'::regnamespace
+        AND proname IN ('authority_binding_stage_capture_scoped_delta_v2',
+                        'authority_binding_stage_rebase_publication_v5','_authority_binding_confirm_projection_v1');") || return
+    [[ $observed == t ]]
+    return
+  fi
+  observed=$("$runner" "$@" "
+    WITH expected(pos,signature,body,ret) AS (VALUES
+      (1,'kaname.authority_binding_stage_capture_scoped_delta_v2(jsonb,text[],jsonb,integer,integer)',
+       '$pg_invitation_projection_capture_body','TABLE(logical_rows integer, logical_reads integer, delta_ready boolean, projection_ready boolean)'),
+      (2,'kaname.authority_binding_stage_rebase_publication_v5(text,text[],jsonb,bigint,uuid,integer,integer)',
+       '$pg_invitation_projection_rebase_body','TABLE(epochs jsonb, logical_rows integer, logical_reads integer)'),
+      (3,'kaname._authority_binding_confirm_projection_v1(text,jsonb,integer,integer)',
+       '$pg_invitation_projection_proof_body','TABLE(logical_rows integer, logical_reads integer)')
+    )
+    SELECT string_agg(p.oid::text,',' ORDER BY e.pos)
+    FROM expected e JOIN pg_proc p ON p.oid=to_regprocedure(e.signature)
+    JOIN pg_roles owner ON owner.oid=p.proowner AND owner.rolname='kaname_migrator'
+    JOIN pg_language l ON l.oid=p.prolang AND l.lanname='plpgsql'
+    WHERE (SELECT count(*)=1 FROM pg_proc q
+           WHERE q.pronamespace=p.pronamespace AND q.proname=p.proname)
+      AND p.prokind='f' AND p.provolatile::text=CASE WHEN e.pos=3 THEN 's' ELSE 'v' END
+      AND p.prosecdef=(e.pos<>3) AND NOT (p.proisstrict OR p.proleakproof) AND p.proparallel='u'
+      AND p.proconfig=ARRAY['search_path=pg_catalog, pg_temp'] AND pg_get_function_result(p.oid)=e.ret
+      AND encode(sha256(convert_to(p.prosrc,'UTF8')),'hex')=e.body
+      AND (SELECT count(*) FILTER (WHERE a.grantee=0)=CASE WHEN e.pos=3 THEN 0 ELSE 1 END
+               AND count(*) FILTER (WHERE a.grantee=owner.oid)=1
+               AND bool_and(a.grantor=owner.oid AND a.grantee IN (0,owner.oid)
+                 AND a.privilege_type='EXECUTE' AND NOT a.is_grantable)
+           FROM aclexplode(coalesce(p.proacl,acldefault('f',owner.oid))) AS a)
+      AND has_function_privilege(owner.rolname,p.oid,'EXECUTE')
+      AND (SELECT count(*)=2 AND bool_and(has_function_privilege(r.rolname,p.oid,'EXECUTE')=(e.pos<>3)
+               AND NOT has_function_privilege(r.rolname,p.oid,'EXECUTE WITH GRANT OPTION'))
+           FROM pg_roles r WHERE r.rolname IN ('kaname_runtime','kaname_role_writer'))
+    HAVING count(*)=3;") || return
+  [[ $observed =~ ^[1-9][0-9]*,[1-9][0-9]*,[1-9][0-9]*$ ]] || return 1
+  IFS=, read -r capture rebase proof <<< "$observed"
+  [[ $capture != "$rebase" && $capture != "$proof" && $rebase != "$proof" ]] || return 1
+  printf '%s\n' "$observed"
+}
+
+pg_invitation_projection_recreated() {
+  local before=$1 after=$2 oid
+  [[ $before =~ ^[1-9][0-9]*,[1-9][0-9]*,[1-9][0-9]*$ &&
+     $after =~ ^[1-9][0-9]*,[1-9][0-9]*,[1-9][0-9]*$ ]] || return 1
+  local -a new_oids
+  IFS=, read -ra new_oids <<< "$after"
+  for oid in "${new_oids[@]}"; do
+    [[ ,$before, != *",$oid,"* ]] || return 1
+  done
+}
+
 pg_invitation_role_output_catalog() {
   pg_invitation_routine_catalog "p.proname IN ('_authority_role_gen1_outputs_v1','_authority_output_guards_v1')" "$@"
 }
@@ -423,7 +489,7 @@ pg_invitation_certificate_catalog_matches() {
   case "$phase" in
     "$pg_invitation_binding_confirmation") phase=206 ;;
     "$pg_invitation_binding_certificate") phase=207 ;;
-    "$pg_invitation_operation"|"$pg_invitation_registration_siem"|"$pg_invitation_provider_replacement"|"$pg_invitation_empty_account") phase=208 ;;
+    "$pg_invitation_operation"|"$pg_invitation_registration_siem"|"$pg_invitation_provider_replacement"|"$pg_invitation_empty_account"|"$pg_invitation_projection") phase=208 ;;
     *) return 1 ;;
   esac
   jq -ceS --argjson phase "$phase" '
@@ -482,7 +548,7 @@ pg_invitation_role_output_catalog_matches() {
       return ;;
     "$pg_invitation_role_output"|"$pg_invitation_binding_full"|"$pg_invitation_binding_account"|\
     "$pg_invitation_binding_confirmation"|"$pg_invitation_binding_certificate"|"$pg_invitation_operation") ;;
-    "$pg_invitation_registration_siem"|"$pg_invitation_provider_replacement"|"$pg_invitation_empty_account") guard=$pg_invitation_siem_guard_body ;;
+    "$pg_invitation_registration_siem"|"$pg_invitation_provider_replacement"|"$pg_invitation_empty_account"|"$pg_invitation_projection") guard=$pg_invitation_siem_guard_body ;;
     *) return 1 ;;
   esac
   jq -e --arg guard "$guard" 'keys == ["_authority_output_guards_v1","_authority_role_gen1_outputs_v1"] and
@@ -918,8 +984,9 @@ pg_invitation_down_busy() {
   local statement_end='\\n([^"\\]|\\.)*": ERROR: '
   local failure="[$]delivery_authority[$]${statement_end}rollback authority protocol is busy"
   # Only the root-barrier refusal can satisfy the forced witness.
-  if [[ $migration == "${pg_invitation_empty_account}_binding_empty_account" ]]; then
-    # The 211-only Down takes AUTH without draining the dependency tables.
+  if [[ $migration == "${pg_invitation_empty_account}_binding_empty_account" ||
+        $migration == "${pg_invitation_projection}_binding_project_projection" ]]; then
+    # These catalog-only Down migrations take AUTH without draining the dependency tables.
     # After the forced witness, a ledger or an operation lock can still race.
     local diagnostic
     diagnostic=$(grep '^Error: ' "$1") || return 1
@@ -980,7 +1047,7 @@ pg_invitation_report_down_failure() {
       "$pg_invitation_before"|"$pg_invitation_after"|"$pg_invitation_registration"|"$pg_invitation_carrier"|"$pg_invitation_retention"|"$pg_invitation_role_output"|\
       "$pg_invitation_binding_full"|"$pg_invitation_binding_account"|"$pg_invitation_binding_confirmation"|\
       "$pg_invitation_binding_certificate"|"$pg_invitation_operation"|"$pg_invitation_registration_siem"|\
-      "$pg_invitation_provider_replacement"|"$pg_invitation_empty_account") ;;
+      "$pg_invitation_provider_replacement"|"$pg_invitation_empty_account"|"$pg_invitation_projection") ;;
       *) return 1 ;;
     esac
   done
@@ -1030,8 +1097,11 @@ pg_invitation_down_step() {
   local migration=$1 target=$2 history=$3 registration=$4 carrier=$5
   local busy_target=${6:-$2} retention_state=${7:-absent} role_outputs=${8:-} binding_confirmation=${9:-}
   local certificate=${10:-} combined_target=${11:-} status version=${migration%%_*} review=''
-  local binding_catalog='' empty_account_oids='' forced_deadline observed budget
-  if (( version == pg_invitation_empty_account )); then
+  local binding_catalog='' empty_account_oids='' projection_oids='' forced_deadline observed budget
+  if (( version == pg_invitation_projection )); then
+    projection_oids=$(pg_invitation_projection_catalog "$version" pg_invitation_admin) || return
+  fi
+  if (( version >= pg_invitation_empty_account )); then
     empty_account_oids=$(pg_invitation_empty_account_catalog "$version" pg_invitation_admin) || return
   fi
   if (( version >= pg_invitation_operation )); then
@@ -1093,8 +1163,11 @@ pg_invitation_down_step() {
     pg_invitation_report_down_failure "$version" "$busy_target" forced binding_state_unverified
     return 1
   fi
+  if [[ -n $projection_oids ]]; then
+    test "$(invitation_sql_deadline=$forced_deadline pg_invitation_projection_catalog "$version" pg_invitation_admin)" = "$projection_oids" || return
+  fi
   if [[ -n $empty_account_oids ]]; then
-    test "$(pg_invitation_empty_account_catalog "$version" pg_invitation_admin)" = "$empty_account_oids" || return
+    test "$(invitation_sql_deadline=$forced_deadline pg_invitation_empty_account_catalog "$version" pg_invitation_admin)" = "$empty_account_oids" || return
   fi
   pg_invitation_release busy || return
 
@@ -1108,7 +1181,10 @@ pg_invitation_down_step() {
         pg_invitation_report_down_failure "$version" "$target" released binding_state_unverified
         return 1
       fi
-      if [[ -n $empty_account_oids ]]; then
+      if [[ -n $projection_oids ]]; then
+        invitation_sql_deadline=$deadline pg_invitation_projection_catalog "$target" pg_invitation_admin >/dev/null || return
+        test "$(invitation_sql_deadline=$deadline pg_invitation_empty_account_catalog "$target" pg_invitation_admin)" = "$empty_account_oids" || return
+      elif [[ -n $empty_account_oids ]]; then
         invitation_sql_deadline=$deadline pg_invitation_empty_account_catalog "$target" pg_invitation_admin >/dev/null || return
       fi
       pg_invitation_initializer "${rollback_image:-$product_image}" "$pg_lock_key" false &&
@@ -1133,6 +1209,8 @@ pg_invitation_down_step() {
       { [[ -n $binding_catalog ]] &&
         { ! observed=$(invitation_sql_deadline=$deadline pg_invitation_binding_catalog "$version" pg_invitation_admin) ||
           [[ $observed != "$binding_catalog" ]]; }; } ||
+      { [[ -n $projection_oids ]] &&
+        ! test "$(invitation_sql_deadline=$deadline pg_invitation_projection_catalog "$version" pg_invitation_admin)" = "$projection_oids"; } ||
       { [[ -n $empty_account_oids ]] &&
         ! test "$(invitation_sql_deadline=$deadline pg_invitation_empty_account_catalog "$version" pg_invitation_admin)" = "$empty_account_oids"; } ||
       ! invitation_sql_deadline=$deadline pg_invitation_lock_state init "$pg_lock_key" "$pg_lock_namespace" true; then
@@ -1168,6 +1246,9 @@ pg_invitation_down_suffix() {
     busy_target=$target
     combined_target=''
     case "$version" in
+      "$pg_invitation_projection")
+        migration=binding_project_projection
+        combined_target=$operation_busy_target ;;
       "$pg_invitation_empty_account")
         migration=binding_empty_account
         combined_target=$operation_busy_target ;;
@@ -2126,12 +2207,18 @@ pg_verify_invitation_upgrade() (
   pg_wait 25 'the current process serving after full Up' pg_invitation_probe "$new_pod" "$new_process" "$new_port" 200
   pg_invitation_journey "$new_pod" "$new_pod" "$invitation_dir/pki" pg_invitation_admin "$retention_before_down"
   pg_invitation_preserved "$current_history" "$current_catalog" "$current_registration" "$current_carrier" "$retention_before_down" "$current_role_outputs" "$operation_review"
-  if (( current_schema == pg_invitation_empty_account )); then
+  if (( current_schema >= pg_invitation_empty_account )); then
     empty_account_oids=$(pg_invitation_empty_account_catalog "$current_schema" pg_invitation_admin)
     pg_invitation_empty_account_catalog "$current_schema" pg_admin >/dev/null
     empty_account_up_fields=" binding_empty_account_version=$pg_invitation_empty_account binding_empty_account_acl=true"
   fi
-  stamp "I04 Kind cnpg invitation rollout revision=$revision previous=$old_sha migrations=$current_count suite_migrations=$suite_count invitation_version=$pg_invitation_after registration_version=$pg_invitation_registration carrier_version=$pg_invitation_carrier$retention_version_field$role_output_version_field$binding_confirmation_version_field$binding_certificate_version_field schema_version=$current_schema old_ready=503 old_live=200 old_endpoint=false new_ready=200 activation=true project_create=true$operation_up_fields$empty_account_up_fields"
+  local projection_oids='' projection_up_fields='' projection_down_fields=''
+  if (( current_schema == pg_invitation_projection )); then
+    projection_oids=$(pg_invitation_projection_catalog "$current_schema" pg_invitation_admin)
+    pg_invitation_projection_catalog "$current_schema" pg_admin >/dev/null
+    projection_up_fields=" binding_projection_version=$current_schema binding_projection_acl=true"
+  fi
+  stamp "I04 Kind cnpg invitation rollout revision=$revision previous=$old_sha migrations=$current_count suite_migrations=$suite_count invitation_version=$pg_invitation_after registration_version=$pg_invitation_registration carrier_version=$pg_invitation_carrier$retention_version_field$role_output_version_field$binding_confirmation_version_field$binding_certificate_version_field schema_version=$current_schema old_ready=503 old_live=200 old_endpoint=false new_ready=200 activation=true project_create=true$operation_up_fields$empty_account_up_fields$projection_up_fields"
 
   pg_invitation_lock_start init "$pg_lock_key" "$pg_lock_namespace"
   pg_wait 20 'the INIT barrier for Down' pg_invitation_lock_state init "$pg_lock_key" "$pg_lock_namespace" true
@@ -2308,7 +2395,7 @@ pg_verify_invitation_upgrade() (
   if (( current_schema >= pg_invitation_binding_certificate )); then
     binding_certificate_restored_field=' binding_certificate_reverted=true binding_certificate_restored=true'
   fi
-  if (( current_schema == pg_invitation_empty_account )); then
+  if (( current_schema >= pg_invitation_empty_account )); then
     local reapplied_empty_account_oids
     reapplied_empty_account_oids=$(pg_invitation_empty_account_catalog "$current_schema" pg_invitation_admin)
     pg_invitation_empty_account_recreated "$empty_account_oids" "$reapplied_empty_account_oids"
@@ -2319,5 +2406,11 @@ pg_verify_invitation_upgrade() (
   test "$(pg_invitation_identity)" = "$identity"
   assert_no_installation_jobs "$invitation_uid"
   kn delete "kanameinstallation/$pg_invitation_name" --timeout=2m >/dev/null
-  stamp "I04 Kind cnpg invitation down-up revision=$revision previous=$old_sha migrations=$rollback_counts down_migrations=$down_counts schema_version=$current_schema registration_removed=true carrier_restored=true$retention_restored_field$role_output_restored_field$binding_confirmation_restored_field$binding_certificate_restored_field intermediate_ready=200 busy=55P03 guarded_init=true old_ready=200 old_live=200 new_ready=200 mixed_activation=true project_create=true catalog_ledger_debt_preserved=true$operation_down_fields$empty_account_down_fields"
+  if (( current_schema == pg_invitation_projection )); then
+    local reapplied_projection_oids
+    reapplied_projection_oids=$(pg_invitation_projection_catalog "$current_schema" pg_invitation_admin)
+    pg_invitation_projection_recreated "$projection_oids" "$reapplied_projection_oids"
+    projection_down_fields=' binding_projection_removed=true binding_projection_restored=true'
+  fi
+  stamp "I04 Kind cnpg invitation down-up revision=$revision previous=$old_sha migrations=$rollback_counts down_migrations=$down_counts schema_version=$current_schema registration_removed=true carrier_restored=true$retention_restored_field$role_output_restored_field$binding_confirmation_restored_field$binding_certificate_restored_field intermediate_ready=200 busy=55P03 guarded_init=true old_ready=200 old_live=200 new_ready=200 mixed_activation=true project_create=true catalog_ledger_debt_preserved=true$operation_down_fields$empty_account_down_fields$projection_down_fields"
 )

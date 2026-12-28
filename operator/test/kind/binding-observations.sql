@@ -45,7 +45,7 @@ WITH period AS (
              AND apply_phases ?& ARRAY['receipt_ns','commit_ns'] AND NOT apply_phases ? 'rollback_ns'
              AND apply_phases->'execute_commands_ns'='0'::jsonb) IS TRUE)
         AND (NOT entry ? 'project_verifier' OR (
-             path='global' AND entry->'project_verifier' IN ('"v2"'::jsonb,'"v3"'::jsonb,'"v4"'::jsonb)
+             path='global' AND entry->'project_verifier' IN ('"v2"'::jsonb,'"v3"'::jsonb,'"v4"'::jsonb,'"v5"'::jsonb)
              AND staged ? 'epoch_guard_ns') IS TRUE)
         AND elapsed BETWEEN 1 AND 9223372036854775807 AND elapsed=trunc(elapsed)
         AND (NOT entry ? 'conflict' OR conflict IN ('scope','clock','snapshot','40001','40P01'))

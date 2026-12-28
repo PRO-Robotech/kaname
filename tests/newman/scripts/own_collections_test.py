@@ -469,6 +469,7 @@ def test_active_active_keeps_one_build_and_six_kind_scenarios(own_job):
         "TestRecoveryPathMarkInjection_EveryDefectIsFound",
         "TestRecoveryPathMarkInjection_RegistryReadOnly",
         "TestRecoveryPathMarkInvitationReadOnly",
+        "TestRecoveryPathMarkProjectProjectionReadOnly",
         "TestLoginVerifierStaysInside"]
     cases = {}
     for line in unblock["run"].replace("\\\n", " ").splitlines():
@@ -623,6 +624,22 @@ def test_active_active_keeps_one_build_and_six_kind_scenarios(own_job):
         "binding-empty-account-round-trips/target-211-to-210",
         "binding-empty-account-round-trips/grouped-211-to-208",
         "binding-empty-account-round-trips/grouped-211-to-188",
+        "sealed-source-blocks-every-down/binding-project-projection",
+        "execution-debt-blocks-every-down/binding-project-projection",
+        "down-first/plain-212-to-211",
+        "down-first/plain-212-to-211/admission-first",
+        "down-first/grouped-212-to-208",
+        "down-first/grouped-212-to-208/admission-first",
+        "binding-project-projection-round-trips",
+        "binding-project-projection-round-trips/authority",
+        "binding-project-projection-round-trips/authority/one-step",
+        "binding-project-projection-round-trips/authority/grouped",
+        "binding-project-projection-round-trips/plain-212-to-211",
+        "binding-project-projection-round-trips/target-212-to-211",
+        "binding-project-projection-round-trips/grouped-212-to-210",
+        "binding-project-projection-round-trips/grouped-212-to-208",
+        "binding-project-projection-round-trips/grouped-212-to-188",
+        "binding-project-projection-round-trips/independent-binding-readers",
         "execution-debt-blocks-every-down/prior",
         "execution-debt-blocks-every-down/owned",
         "execution-debt-blocks-every-down/committed",
@@ -905,6 +922,14 @@ def test_active_active_keeps_one_build_and_six_kind_scenarios(own_job):
     assert 'echo "${cadence[*]}"' in cadence
     assert './internal/apps/kaname/seed -run "^($seed_pattern)$"' in cadence
     assert 'for name in "${cadence[@]}"' in cadence and '--- PASS: $name (' in cadence
+    assert '--- PASS: TestBindingSharedStartupObservation/$branch (' in cadence
+    for case in ("failed-observer-bounded-counters", "failed-report-handoff/observer",
+                 "failed-report-handoff/publisher", "failed-report-handoff/joins_periodic"):
+        assert case in cadence
+    for case in ("schedule_error", "read_error", "publish_error", "malformed_failed_report",
+                 "cancelled_after_report", "current_failed_report", "periodic_observer",
+                 "successor_schedule_error", "successor_publish_error", "origin_changed_again"):
+        assert "failed-report-limits/" + case in cadence
     assert "if grep -Fq -- '--- SKIP:'" in cadence
     pg_cases = postgres["run"].split("cases=(", 1)[1].split(")", 1)[0].split()
     assert "TestBindingOriginalProjectPopulation" in pg_cases
@@ -941,7 +966,8 @@ def test_active_active_keeps_one_build_and_six_kind_scenarios(own_job):
     assert "python3 -B -m unittest discover -s tests/newman/scripts -p pg_recovery_account_create_test.py" in postgres["run"]
     assert "--- PASS: TestBindingOriginalProjectPopulation/$pass (" in postgres["run"]
     for name in ("TestActiveActiveInventoryCoversRuntimeWiring", "TestBindingCompletionCoversOnlyCommittedRange",
-                 "TestBindingStartupSharesRecentCensus", "TestBindingLocalEpochAcceptsRegistrationAtFirstLock",
+                 "TestBindingStartupSharesRecentCensus", "TestBindingFailedOriginHandoff",
+                 "TestBindingLocalEpochAcceptsRegistrationAtFirstLock",
                  "TestBindingLocalEpochDowngradeRebaseBetweenSnapshotAndApply",
                  "TestBindingLocalEpochDowngradeBetweenSnapshotAndApply", "TestBindingLocalEpochRestagesOrdinaryPermissionChange",
                  "TestBindingLocalEpochAllowsIndependentRegistrationBeforeApply", "TestBindingLocalEpochProtectsAbsentRegistrationDependency",
@@ -1102,7 +1128,20 @@ def test_active_active_keeps_one_build_and_six_kind_scenarios(own_job):
     assert steps.index(evidence) < steps.index(presentation) < steps.index(report)
 
 
+BINDING_PROJECTION_CASES = {
+    "TestBindingProjectionCapability": "previous complete partial_projection missing_invite changed_invite missing_creation",
+    "TestBindingProjectionCaptureAndReplay": "previous narrow_project attested_project account inconsistent_attestation",
+    "TestBindingProjectionBudget": "exact one-row-short one-read-short projection-one-row-short projection-one-read-short",
+    "TestBindingProjectionLease": "expired_at_commit takeover_before_rebase intersecting_project",
+    "TestBindingProjectionRollback": "before-capture before-writer",
+    "TestBindingProjectRejectedProjection": (
+        "v4_conflicts v4_conflicts/first v4_conflicts/steady v5_continues v5_continues/first v5_continues/steady "
+        "v5_continues/existing_foreign_verification v5_continues/binding_subject_verification"),
+}
+
+
 BINDING_VERIFICATION_CASES = {
+    **BINDING_PROJECTION_CASES,
     "TestBindingProjectInviteConfirmationV3": "fresh_registration_and_confirmation invite_activation",
     "TestBindingIndependentEmailVerificationDuringSweep": "previous local global project",
     "TestBindingVerificationRefusesIntersectingDependencies": (
@@ -1608,6 +1647,12 @@ def test_binding_verification_wiring_rejects_disabled_checks(own_job, mutation):
     ("missing-target", "TestBindingAccountCreateMigrationRoundTrip"),
     ("missing", "TestBindingProjectPublicationWitnessByWriterContract/full"),
     ("missing", "TestBindingFullPublicationRefusesIntersectingDependencies/shared_group"),
+    *(("missing", name) for parent, children in BINDING_PROJECTION_CASES.items()
+      for name in (parent, *(f"{parent}/{child}" for child in children.split()))),
+    ("nested-skip", "TestBindingProjectRejectedProjection/v5_continues/steady"),
+    ("nested-skip", "TestBindingProjectionBudget/projection-one-read-short"),
+    ("wrong-log", "TestBindingProjectRejectedProjection/v4_conflicts/first"),
+    ("wrong-log", "TestBindingProjectionRollback/before-writer"),
 ])
 def test_binding_verification_step_requires_real_pass_lines(own_job, tmp_path, verdict, test_name):
     step = required_binding_verification_step(own_job)
@@ -1617,6 +1662,9 @@ def test_binding_verification_step_requires_real_pass_lines(own_job, tmp_path, v
     left, right = sorted(groups, key=lambda cases: "TestBindingVerificationSharedBudget" in cases)
     assert "TestBindingVerificationWitnessUpdateShape" in left
     assert "TestBindingProjectAccountCreateKeepsIndependentSweep" in left
+    assert set(left) & BINDING_PROJECTION_CASES.keys() == {
+        "TestBindingProjectRejectedProjection", "TestBindingProjectionCapability",
+    }
     if verdict == "go-failed":
         statuses = "7 and 0" if test_name in left else "0 and 7"
         assert f"exit codes {statuses}" in result.stdout
@@ -1651,6 +1699,8 @@ def test_binding_verification_step_requires_real_pass_lines(own_job, tmp_path, v
     ("missing", "TestBindingStageSessionCleanup/cancel-during-reset"),
     ("missing", "TestBindingStageSessionCleanup/queued-empty"),
     ("wrong-log", "TestBindingStageSessionCleanup/queued-missing"),
+    ("missing", "TestBindingFailedOriginHandoff"),
+    ("wrong-log", "TestBindingFailedOriginHandoff"),
     ("missing", "TestBindingPassDiagnosticsMatchPublishedAcknowledgement"),
     ("missing", "TestBindingRegistrationCommitObserver/session-subtransaction"),
     ("missing", "TestBindingRegistrationCommitObserver/selector-role"),
@@ -1705,6 +1755,7 @@ def test_active_active_pg_waits_for_both_databases(own_job, tmp_path, verdict, t
     assert "TestBindingAccountCertificateMigration" in schema
     assert "TestBindingAccountCertificateReadiness" in schema
     assert "TestBindingAccountCertificateCensus" in schema
+    assert "TestBindingFailedOriginHandoff" in runtime
     assert "TestBindingWorkersActiveActive" in runtime
     if verdict == "go-failed":
         statuses = "7 and 0" if test_name in schema else "0 and 7"
@@ -1976,6 +2027,32 @@ def test_kind_requires_each_checked_transition_once(profile, action, required, t
             assert not check(full_report.replace(field, f"{field} {field}"))
         for replacement in ("binding_empty_account_acl=false", f"{required_acl} {required_acl}"):
             assert not check(full_report.replace(required_acl, replacement))
+
+        projection_acl = "binding_projection_acl=true"
+        projection_report = full_report.replace("schema_version=20261228044335", "schema_version=20261228044338")
+        projection_report = projection_report.replace("v4_ack=true", "v5_ack=true")
+        projection_report = projection_report.replace("post_activation_reader=v4", "post_activation_reader=v5")
+        projection_report = projection_report.rstrip("\n") + f" {projection_acl}\n"
+        assert not check(projection_report)
+        with manifest.open("a") as tree:
+            tree.write(f"100644 blob {'b' * 40}\t20261228044338_binding_project_projection.sql\n")
+        assert check(projection_report)
+        assert not check(full_report)
+        reader_proofs = ("post_activation_reader=v5",) if profile == "external" else (
+            "v3_ack=true", "previous_only_v3_ack=true", "upgrade_v5_ack=true",
+            "rollback_v3_ack=true", "restored_v5_ack=true",
+        )
+        empty_proofs = tuple(field.replace("v4_ack=true", "v5_ack=true") for field in mixed)
+        for field in (required_acl, projection_acl, "v5_ack=true", *reader_proofs, *empty_proofs):
+            token = f" {field}"
+            assert token in projection_report
+            for replacement in ("", f"{token}{token}", f" {field.partition('=')[0]}=false"):
+                assert not check(projection_report.replace(token, replacement, 1))
+            if "v5" in field:
+                old_token = token.replace("v5", "v4")
+                assert not check(projection_report.replace(token, old_token, 1))
+                assert not check(projection_report.replace(token, token + old_token, 1))
+
 
 def test_every_kind_job_compares_image_ids_with_the_same_docker_store(own_job):
     # Docker can report a config digest on one runner and a manifest list on another.

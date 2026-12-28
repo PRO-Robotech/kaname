@@ -227,6 +227,9 @@ expect_failure pg_mixed_review_pair 11111111-1111-1111-1111-111111111111 2222222
   next_native=true
   pg_admin() {
     case "$1" in
+      *'version_id=20261228044317'*'count(*)=212 AND max(version_id)=20261228044338'*'version_id=20261228044320'*'version_id=20261228044323'*'publication_v2'*'publication_v3'*'publication_v4'*'publication_v5'*)
+        printf '%s\n' "$schema_result" ;;
+      *'publication_v5'*) return 1 ;;
       *'version_id=20261228044317'*'count(*)=207 AND max(version_id)=20261228044323'*'version_id=20261228044320'*'version_id=20261228044323'*'publication_v2'*'publication_v3'*'publication_v4'*|\
       *'version_id=20261228044317'*'count(*)=208 AND max(version_id)=20261228044326'*'version_id=20261228044320'*'version_id=20261228044323'*'publication_v2'*'publication_v3'*'publication_v4'*|\
       *'version_id=20261228044317'*'count(*)=209 AND max(version_id)=20261228044329'*'version_id=20261228044320'*'version_id=20261228044323'*'publication_v2'*'publication_v3'*'publication_v4'*|\
@@ -263,7 +266,7 @@ expect_failure pg_mixed_review_pair 11111111-1111-1111-1111-111111111111 2222222
   expect_failure pg_mixed_account_create_pair previous previous "$run" "$schema"
   expect_failure pg_mixed_account_create_pair current previous "$run" "$schema"
   expect_failure pg_mixed_account_create_boundary 20261228044320
-  for supported in 20261228044326 20261228044329 20261228044332 20261228044335; do
+  for supported in 20261228044326 20261228044329 20261228044332 20261228044335 20261228044338; do
     test "$(pg_mixed_account_create_boundary "$supported")" = "$schema_result"
   done
   expect_failure pg_mixed_account_create_boundary 20261228044336
@@ -306,22 +309,44 @@ printf '%s\n' "$GITHUB_SHA" "$TEST_PREVIOUS_SHA" "$TEST_IMAGE_ID" > "$artifact/p
 (
   export KANAME_PREVIOUS_PRODUCT_SHA=$TEST_PREVIOUS_SHA
   export RUNNER_TEMP="$temp/reader"
+  export test_reader_schema=212
+  export test_reader_fixtures=$fixtures
   mkdir -p "$RUNNER_TEMP"
   git() {
     case "$*" in
       '-C .kind-previous-product rev-parse HEAD') printf '%s\n' "$KANAME_PREVIOUS_PRODUCT_SHA" ;;
       '-C .kind-previous-product status --porcelain') return 0 ;;
-      "-C .kind-previous-product ls-tree $KANAME_PREVIOUS_PRODUCT_SHA:internal/migrations")
-        command git ls-tree "$GITHUB_SHA:internal/migrations" ;;
+      "-C .kind-previous-product ls-tree $KANAME_PREVIOUS_PRODUCT_SHA:internal/migrations"|\
+      "-C . ls-tree $GITHUB_SHA:internal/migrations")
+        if [[ $test_reader_schema == 212 ]]; then
+          command git ls-tree "$GITHUB_SHA:internal/migrations"
+        else
+          command git ls-tree "$GITHUB_SHA:internal/migrations" |
+            sed '/20261228044338_binding_project_projection[.]sql$/d'
+        fi ;;
       "-C .kind-previous-product ls-tree -r $KANAME_PREVIOUS_PRODUCT_SHA -- cmd/kaname internal")
         printf '100644 blob %s\tcmd/kaname/previous.go\n' "$KANAME_PREVIOUS_PRODUCT_SHA" ;;
       *) command git "$@" ;;
     esac
   }
   go() {
-    [[ $1 == -C && $2 == .kind-previous-product && $3 == test &&
-       $KANAME_REQUIRE_INTEGRATION == 1 && $GOWORK == off &&
-       $* == *' -json -run ^Test(BindingDeltaCapabilityBudget|BindingInviteConfirmationMigrationErrors)$ ./internal/repo/kaname/pg' ]] || return 72
+    local pattern='BindingDeltaCapabilityBudget|BindingInviteConfirmationMigrationErrors'
+    [[ $# -ge 10 && $1 == -C && $2 == .kind-previous-product && $3 == test &&
+       $4 == -mod=readonly && $5 == -count=1 && $6 == -timeout=6m && $7 == -json &&
+       $KANAME_REQUIRE_INTEGRATION == 1 && $GOWORK == off ]] || return 72
+    shift 7
+    if [[ $test_reader_schema == 212 ]]; then
+      [[ $# == 5 && $1 == -overlay && -f $2 && $KANAME_C08_PROJECT_FIXTURES == "$test_reader_fixtures" ]] || return 72
+      jq -e --arg target "$PWD/.kind-previous-product/internal/repo/kaname/pg/binding_project_v3_kind_ack_overlay_test.go" \
+        --arg source "$test_reader_fixtures/testdata/pg-project-v3-kind-ack_test.go" \
+        '. == {Replace:{($target):$source}}' "$2" >/dev/null || return 72
+      [[ -r $test_reader_fixtures/testdata/pg-project-v3-kind-ack_test.go ]] || return 72
+      shift 2
+      pattern+='|BindingProjectV3KindAck'
+    else
+      [[ -z $KANAME_C08_PROJECT_FIXTURES ]] || return 72
+    fi
+    [[ $# == 3 && $1 == -run && $2 == "^Test($pattern)$" && $3 == ./internal/repo/kaname/pg ]] || return 72
     printf '%s' "$test_reader_stream"
     return "$test_go_exit"
   }
@@ -335,14 +360,21 @@ printf '%s\n' "$GITHUB_SHA" "$TEST_PREVIOUS_SHA" "$TEST_IMAGE_ID" > "$artifact/p
   }
   export -f go git docker
   reader_result=$(printf '%s\n' TestBindingDeltaCapabilityBudget{,/project{,/exact,/one_row_short},/account{,/exact,/one_row_short}} \
-    TestBindingInviteConfirmationMigrationErrors{,/missing-internal-function,/execute-revoked} '' |
+    TestBindingInviteConfirmationMigrationErrors{,/missing-internal-function,/execute-revoked} \
+    TestBindingProjectV3KindAck{,/selector,/p8} '' |
     jq -Rc '{Package:"github.com/PRO-Robotech/kaname/internal/repo/kaname/pg",Action:"pass"} + if length>0 then {Test:.} else {} end')
   check_reader() {
     local want=$1 reason=$2 status=0
     export test_reader_stream=$3 test_go_exit=${4:-0}
+    : > "$RUNNER_TEMP/builds"
     bash "$fixtures/previous-image.sh" build > "$RUNNER_TEMP/log" 2>&1 || status=$?
     [[ $status == "$want" && $(<"$RUNNER_TEMP/log") == "C08 previous reader exit=$test_go_exit result=$reason" ]]
-    [[ $(<"$RUNNER_TEMP/builds") == built ]]
+    if [[ $want == 0 ]]; then
+      [[ $(<"$RUNNER_TEMP/builds") == built ]]
+    else
+      [[ ! -s $RUNNER_TEMP/builds ]]
+    fi
+    ! compgen -G "$RUNNER_TEMP/kaname-previous-reader.*" >/dev/null
   }
   check_reader 0 pass "$reader_result"
   check_reader 1 empty ''
@@ -353,6 +385,12 @@ printf '%s\n' "$GITHUB_SHA" "$TEST_PREVIOUS_SHA" "$TEST_IMAGE_ID" > "$artifact/p
   check_reader 1 package "${reader_result/kaname\/pg/kaname\/other}"
   check_reader 1 package_result "$(sed '$d' <<< "$reader_result")"
   check_reader 1 pass "$reader_result" 17
+  check_reader 1 missing/TestBindingProjectV3KindAck/selector "$(sed '/KindAck\/selector/d' <<< "$reader_result")"
+  check_reader 1 missing/TestBindingProjectV3KindAck/p8 "$(sed '/KindAck\/p8/d' <<< "$reader_result")"
+  check_reader 1 skip/TestBindingProjectV3KindAck/p8 "$(sed '/KindAck\/p8/s/"pass"/"skip"/' <<< "$reader_result")"
+  test_reader_schema=211
+  check_reader 0 pass "$(sed '/TestBindingProjectV3KindAck/d' <<< "$reader_result")"
+  check_reader 1 extra "$reader_result"
 )
 
 docker() {
@@ -488,6 +526,32 @@ scenario=mixed group=1 ordinal=4 generation=4 source=selector verifier=v3 result
     expect_failure pg_project_readers pg_restore_sql restored '{"current":"v4"}' "$restored" restore_c07
   done
   requests=$single_request
+  v5_current=${v4_current/v4/v5}
+  (
+    mixed_v35='{"previous":"v3","current":"v5"}'
+    accepted_v35="[$v5_current,$v3_previous,$v5_current,$v3_previous]"
+    requests=$mixed_request
+    report=$accepted_v35
+    pg_project_readers pg_admin '' "$mixed_v35" "$addresses" mixed
+    expect_failure pg_project_readers pg_admin '' "$mixed" "$addresses" mixed
+    expect_failure pg_project_readers pg_admin '' '{"previous":"v4","current":"v5"}' "$addresses" mixed
+    expect_failure pg_project_readers pg_admin '' '{"previous":"v2","current":"v5"}' "$addresses" mixed
+    swapped="[${v5_current/current/previous},${v3_previous/previous/current},$v5_current,$v3_previous]"
+    for report in "$accepted_v34" "$swapped" "${accepted_v35/v3/v5}" "${accepted_v35//selector/p8}"; do
+      expect_failure pg_project_readers pg_admin '' "$mixed_v35" "$addresses" mixed
+    done
+
+    requests=$single_request
+    report="[$v5_current]"
+    for restore_phase in restore_c07 restore_i06; do
+      pg_project_readers pg_restore_sql restored '{"current":"v5"}' "$restored" "$restore_phase"
+      expect_failure pg_project_readers pg_restore_sql restored '{"current":"v4"}' "$restored" "$restore_phase"
+    done
+    report="[$v4_current]"
+    expect_failure pg_project_readers pg_restore_sql restored '{"current":"v5"}' "$restored" restore_i06
+    report="[${v5_current/selector/p8}]"
+    expect_failure pg_project_readers pg_restore_sql restored '{"current":"v5"}' "$restored" restore_i06
+  )
 
   (
     # Exercise the deadline without sleeping. Both responses are valid and
@@ -600,13 +664,18 @@ Project ACK group=1 submitted_elapsed_ns=73000000000 observed_elapsed_ns=7500000
   pg_mixed_single_revision_reader fixture kaname:current revision image-id v4 0123456789ab upgrade
   test "$scenario" = cnpg
   expect_failure pg_mixed_single_revision_reader fixture kaname:current revision image-id v3 0123456789ab upgrade
+  expect_failure pg_mixed_single_revision_reader fixture kaname:current revision image-id v5 0123456789ab upgrade
+  report="[${v5_current/current/peer}]"
+  pg_mixed_single_revision_reader fixture kaname:current revision image-id v5 0123456789ab upgrade
+  pg_mixed_single_revision_reader fixture kaname:current revision image-id v5 0123456789ab restored
+  expect_failure pg_mixed_single_revision_reader fixture kaname:current revision image-id v4 0123456789ab restored
   report="[${v4_current/current/retired}]"
   expect_failure pg_mixed_single_revision_reader fixture kaname:current revision image-id v4 0123456789ab upgrade
   endpoints=$(jq -c '.items[0].endpoints[1].conditions.ready=false' <<< "$endpoints")
   report="[$v4_current]"
   expect_failure pg_mixed_single_revision_reader fixture kaname:current revision image-id v4 0123456789ab upgrade
 )
-printf 'Project queue ACK controls passed for v2/v3, v3/v4, rollout and restore\n'
+printf 'Project queue ACK controls passed for v2/v3, v3/v4, v3/v5, rollout and restore\n'
 
 (
   run=0123456789ab

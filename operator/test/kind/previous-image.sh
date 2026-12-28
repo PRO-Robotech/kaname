@@ -102,7 +102,8 @@ verify_invitation_suffix() {
     NR==209 && $2!="20261228044329_registration_siem.sql" {exit 1}
     NR==210 && $2!="20261228044332_provider_replacement_order.sql" {exit 1}
     NR==211 && $2!="20261228044335_binding_empty_account.sql" {exit 1}
-    END {if (NR<201 || NR>211) exit 1}
+    NR==212 && $2!="20261228044338_binding_project_projection.sql" {exit 1}
+    END {if (NR<201 || NR>212) exit 1}
   ' "$1"
 }
 
@@ -118,13 +119,15 @@ invitation_migration_head() {
 # Exercise the pinned reader itself before trusting the mixed-version result.
 # A successful Go invocation with an empty or skipped selection is insufficient.
 previous_reader_result() {
-  jq -sr '
+  jq -sr --argjson project_v3 "$1" '
     [ "TestBindingDeltaCapabilityBudget", "TestBindingDeltaCapabilityBudget/project",
       "TestBindingDeltaCapabilityBudget/project/exact", "TestBindingDeltaCapabilityBudget/project/one_row_short",
       "TestBindingDeltaCapabilityBudget/account", "TestBindingDeltaCapabilityBudget/account/exact",
       "TestBindingDeltaCapabilityBudget/account/one_row_short", "TestBindingInviteConfirmationMigrationErrors",
       "TestBindingInviteConfirmationMigrationErrors/missing-internal-function",
-      "TestBindingInviteConfirmationMigrationErrors/execute-revoked" ] as $required
+      "TestBindingInviteConfirmationMigrationErrors/execute-revoked" ] +
+    (if $project_v3 then ["TestBindingProjectV3KindAck",
+      "TestBindingProjectV3KindAck/selector", "TestBindingProjectV3KindAck/p8"] else [] end) as $required
     | [.[] | select(.Action=="pass" and .Test!=null) | .Test] as $seen
     | [.[] | select(.Action=="fail" or .Action=="skip") | .Test] as $rejected
     | if length==0 then "empty"
@@ -139,17 +142,35 @@ previous_reader_result() {
   '
 }
 
-verify_previous_reader() {
-  local previous=$1 result status=0
+verify_previous_reader() (
+  local previous=$1 manifest=$2 result status=0 project_v3=false fixture_dir='' overlay='' checkout target
+  local pattern='BindingDeltaCapabilityBudget|BindingInviteConfirmationMigrationErrors'
+  local -a options=()
+  if [[ $(wc -l < "$manifest") == 212 ]] && verify_invitation_suffix "$manifest"; then
+    project_v3=true
+    pattern+='|BindingProjectV3KindAck'
+    fixture_dir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd) || return
+    checkout=$previous
+    if [[ $checkout != /* ]]; then checkout="$PWD/$checkout"; fi
+    target="$checkout/internal/repo/kaname/pg/binding_project_v3_kind_ack_overlay_test.go"
+    [[ ! -e $target && ! -L $target && -r $fixture_dir/testdata/pg-project-v3-kind-ack_test.go ]] || return 1
+    # Compile one extra test into the verified previous tree. The product code,
+    # embedded migrations and previous tests all come from that checkout.
+    overlay=$(mktemp "${RUNNER_TEMP:?}/kaname-previous-reader.XXXXXXXX") || return
+    trap 'rm -f -- "$overlay"' EXIT
+    jq -n --arg target "$target" --arg source "$fixture_dir/testdata/pg-project-v3-kind-ack_test.go" \
+      '{Replace:{($target):$source}}' > "$overlay" || return
+    options=(-overlay "$overlay")
+  fi
   # Preserve the producer failure even if its last complete line was a pass.
   # Print only the fixed test names and outcome, never raw database messages.
-  result=$(KANAME_REQUIRE_INTEGRATION=1 GOWORK=off go -C "$previous" test -mod=readonly -count=1 -timeout=6m -json \
-      -run '^Test(BindingDeltaCapabilityBudget|BindingInviteConfirmationMigrationErrors)$' ./internal/repo/kaname/pg |
-      previous_reader_result) || status=$?
+  result=$(KANAME_REQUIRE_INTEGRATION=1 KANAME_C08_PROJECT_FIXTURES="$fixture_dir" GOWORK=off \
+      go -C "$previous" test -mod=readonly -count=1 -timeout=6m -json "${options[@]}" \
+      -run "^Test($pattern)$" ./internal/repo/kaname/pg | previous_reader_result "$project_v3") || status=$?
   printf 'C08 previous reader exit=%d result=%s\n' "$status" "${result:-invalid}" >&2
   [[ $status == 0 && $result == pass ]] || return 1
   test -z "$(git -C "$previous" status --porcelain)" || return 1
-}
+)
 
 build_previous() {
   local previous=$1 previous_sha=$2 image="kaname:$2" id
@@ -159,7 +180,7 @@ build_previous() {
   mkdir -p "$artifact"
   verify_migration_pair "$previous" "$previous_sha" "$artifact/previous-migrations.txt" "$artifact/migrations.txt"
   if [[ $mode == compatible ]]; then
-    verify_previous_reader "$previous" || return 1
+    verify_previous_reader "$previous" "$artifact/previous-migrations.txt" || return 1
   fi
   docker build --platform linux/amd64 -f "$previous/Dockerfile" --tag "$image" \
     --build-arg "OCI_IMAGE_REVISION=$previous_sha" \

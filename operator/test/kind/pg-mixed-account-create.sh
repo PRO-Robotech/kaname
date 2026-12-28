@@ -7,13 +7,18 @@
 source "$fixtures/pg-recovery-account-create.sh"
 
 pg_mixed_account_create_boundary() {
-  local schema=$1 count
+  local schema=$1 count projection_acl=''
   case "$schema" in
     20261228044323) count=207 ;;
     20261228044326) count=208 ;;
     20261228044329) count=209 ;;
     20261228044332) count=210 ;;
     20261228044335) count=211 ;;
+    20261228044338)
+      count=212
+      projection_acl="AND has_function_privilege('kaname_runtime',to_regprocedure(
+        'kaname.authority_binding_stage_rebase_publication_v5(text,text[],jsonb,bigint,uuid,integer,integer)'), 'EXECUTE')"
+      ;;
     *) return 1 ;;
   esac
   pg_admin "SELECT pg_current_snapshot()::text
@@ -26,7 +31,8 @@ pg_mixed_account_create_boundary() {
       AND has_function_privilege('kaname_runtime',to_regprocedure(
         'kaname.authority_binding_stage_rebase_publication_v3(text,text[],jsonb,bigint,uuid,integer,integer)'), 'EXECUTE')
       AND has_function_privilege('kaname_runtime',to_regprocedure(
-        'kaname.authority_binding_stage_rebase_publication_v4(text,text[],jsonb,bigint,uuid,integer,integer)'), 'EXECUTE');" |
+        'kaname.authority_binding_stage_rebase_publication_v4(text,text[],jsonb,bigint,uuid,integer,integer)'), 'EXECUTE')
+      $projection_acl;" |
     awk '/^[0-9]+:[0-9]+:([0-9]+(,[0-9]+)*)?$/ { snapshot=$0; n++ }
       END { if (n != 1) exit 1; print snapshot }'
 }

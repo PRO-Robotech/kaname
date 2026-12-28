@@ -504,7 +504,7 @@ def attempt_timing(attempt, metrics, paths, conflicts, *, measured):
     path, elapsed = attempt["path"], attempt["elapsed_ns"]
     require(path in PATHS and natural(elapsed, 1), "invalid processing path or time")
     if "project_verifier" in attempt:
-        require(attempt["project_verifier"] in ("v2", "v3", "v4") and path == "global"
+        require(attempt["project_verifier"] in ("v2", "v3", "v4", "v5") and path == "global"
                 and type(attempt.get("staged")) is dict and "epoch_guard_ns" in attempt["staged"],
                 "invalid project verifier observation")
     if "empty_account" in attempt:
