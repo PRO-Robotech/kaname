@@ -158,6 +158,22 @@ done
 review_run=123456789abc
 (
   run=$review_run
+  fail=false
+  pg_legacy_admin() {
+    [[ $fail == false && $1 == *"WHERE singleton AND response_review_pending"* &&
+       $1 == *"INSERT INTO kaname.operations"* && $1 == *"op_kind_review_${run}_closed"* &&
+       $1 == *"now(),now(),true,"* && $1 == *"EXCEPTION WHEN SQLSTATE '55000'"* &&
+       $1 == *"IS DISTINCT FROM 'operation_admission_closed' THEN RAISE;"* &&
+       $1 == *"IF EXISTS (SELECT FROM ONLY kaname.operations WHERE id="* ]]
+  }
+  pg_legacy_check_closed_admission
+  fail=true
+  expect_failure pg_legacy_check_closed_admission
+  fail=false run=invalid
+  expect_failure pg_legacy_check_closed_admission
+)
+(
+  run=$review_run
   legacy_primary=kaname-legacy-pg-1
   pg_legacy_admin() {
     [[ $1 == *"INSERT INTO kaname.operations"* && $1 == *"('post'),('neighbor')"* &&

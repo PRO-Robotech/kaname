@@ -1,0 +1,107 @@
+schema_version: 1
+kind: acceptance_review
+subject:
+  repository: PRO-Robotech/kaname
+  path: docs/engineering/acceptance/active-active-signing-retirement.md
+  sha256: f0e37f2b1e3df844c2ab08c9cb634ebaad1f2f463d5073ae8156d7eab73078ea
+  revision: 5
+  static_status: DRAFT
+  static_status_note: >-
+    Вердикт относится к точному отпечатку текста требований.
+  base_commit: eed159d0ca2d8439446ddec412d9c051cce9e534
+  content_commit: 48a7041fa78b13f7b4a4faaa5c70449e215bd28e
+  branch: '1282'
+  task: 'kaname#1282'
+  round: 5
+  round_scope: >-
+    Независимое повторное ревью редакции.
+    K06, совместимость с R06 и сохранность K01/K07 и прежних условий.
+  predecessor_record: >-
+    docs/changes/kn-1282/reviews/acceptance/d45c52e78217e14d0a7845e5123e8d1b00b9d843c9a360fb285547bf0505dc25.yaml
+  predecessor_commit: eed159d0ca2d8439446ddec412d9c051cce9e534
+  fingerprint_predicate: >-
+    Байты файла и blob content_commit имеют указанный SHA-256.
+    SHA-256 blob base_commit соответствует предыдущей записи
+    CHANGES_REQUESTED.
+  measurement_revisions: >-
+    Манифест проверен на 48a7041fa78b13f7b4a4faaa5c70449e215bd28e.
+    Живой префикс 188 закреплён в ee5ff5e20d58bc59f865fbad6b7edfc0ec01cf4c.
+    Манифест совместимого образа 4745cd1ac842e85e1e5576caed56810406849fcf
+    совпадает с целевым каталогом из 210 миграций.
+
+verdict: APPROVED
+verdict_note: >-
+  K06 задаёт два Down со схемы 196 и сохраняет отдельные опыты R06
+  со схемы 195. Проверка ключей охватывает оба диапазона, а для
+  группового Down действуют правила снятия ограждения доставки.
+publication_mode: >-
+  Локальная запись рецензента. Внешнее событие имеет статус not_performed.
+reviewer_role: acceptance-reviewer
+reviewer: независимый агент Codex
+reviewed_at: '2026-12-28T11:38:38+03:00'
+
+blocking: []
+
+closed_from_previous:
+  - id: K4-B1
+    result: closed
+    predicate: >-
+      active-active-signing-retirement.md:95,164–180. Одношаговый Down
+      20261228044119 → 20261228044118 и групповой Down
+      20261228044119 → 20261228044111 начинаются на шаге защиты ключей.
+      Для группы применяются S23/S29. R06 с шага 195 отдельно проверяет
+      цели 194 и 188. Перед DDL сохраняются остановка всех поколений,
+      проверка каждого RETIRED, 55000 с причиной по ключам при отсутствии
+      отметки или действующем сроке и 55P03 при занятой таблице.
+      Сохраняются атомарность, независимая историческая фикстура
+      положительного исхода, пауза владельца и повторный Up.
+  - id: K3-B1
+    result: closed
+    predicate: >-
+      K01:90 задаёт 20261228044118 → 20261228044119. K07:123–151
+      различает исторический SQL, живой переход 188 → 210 из S21 и
+      совместимую пару одинаковых манифестов 210. Обе защитные миграции
+      и актуальный журнал общей БД подлежат независимой сверке.
+  - id: K3-N1
+    result: retained
+    predicate: >-
+      Строки 140–147 раздельно определяют наблюдение исходного RETIRED,
+      переход ACTIVE, отсутствие раннего снятия и реальную выдачу с
+      проверкой соседом. Квитанция K07 предшествует R01.
+
+non_blocking: []
+
+checks:
+  - id: rollback_ranges
+    result: pass_document_boundaries
+    evidence: >-
+      По манифесту Git шаг 196 — signing_retirement_observation.
+      196 → 195 снимает один шаг, 196 → 188 снимает восемь шагов, включая
+      delivery_fence. Оба диапазона включают защиту ключей; оба диапазона
+      R06 со схемы 195 сохраняют собственный предмет проверки.
+      delivery_rollback.go:224–244,545–568 подтверждает соответствие
+      проверок снимаемым шагам и отдельное подтверждение остановки доставки.
+  - id: lifecycle_bounds
+    result: retained
+    evidence: >-
+      Сохранены 105 минут по часам primary и возможность более длинного
+      срока, две минуты на штатный раунд, три секунды на выдачу,
+      запрет раннего наблюдения до допуска и проверка отдельной репликой.
+      Условия штатных и отрицательных исходов заданы независимо.
+  - id: receipt_report_controls
+    result: pass_synthetic_inputs
+    evidence: >-
+      Для 48a7041 парсер принял полную пару K07 → R01 с точным исходным
+      SHA. Семь отдельных повреждений отклонены с ожидаемой причиной,
+      включая порядок, пропуск каждой квитанции, дубль, счётчик,
+      исторический исходный и неверный целевой SHA.
+  - id: implementation_execution
+    result: not_executed
+    evidence: >-
+      Ревью требований и статических исходников. PostgreSQL, Kind и CI
+      в этом круге не запускались.
+
+event_body: acceptance-reviewer · APPROVED · f0e37f2b1e3df844c2ab08c9cb634ebaad1f2f463d5073ae8156d7eab73078ea
+event:
+  status: not_performed
+  published: false

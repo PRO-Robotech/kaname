@@ -87,6 +87,34 @@ pg_legacy_stage_responses() {
     FROM (VALUES ('post'),('neighbor')) AS pending(stage);" 2>/dev/null
 }
 
+pg_legacy_check_closed_admission() {
+  [[ $run =~ ^[a-f0-9]{12}$ ]] || return 1
+  local id="op_kind_review_${run}_closed"
+  # A previous row may still receive the old response UPDATE. A new row
+  # must be rejected even when the caller declares it complete at birth.
+  pg_legacy_admin "DO \$check\$
+    DECLARE failed_constraint text;
+    BEGIN
+      IF NOT EXISTS (SELECT FROM ONLY kaname.delivery_protocol
+                     WHERE singleton AND response_review_pending) THEN
+        RAISE EXCEPTION 'expected response review pending';
+      END IF;
+      BEGIN
+        INSERT INTO kaname.operations
+          (id,description,created_at,modified_at,done,response_type,response_data)
+        VALUES ('$id','synthetic kind response',now(),now(),true,
+                '$pg_response_type',decode('$pg_response_staged','hex'));
+        RAISE EXCEPTION 'completed operation unexpectedly admitted';
+      EXCEPTION WHEN SQLSTATE '55000' THEN
+        GET STACKED DIAGNOSTICS failed_constraint = CONSTRAINT_NAME;
+        IF failed_constraint IS DISTINCT FROM 'operation_admission_closed' THEN RAISE; END IF;
+      END;
+      IF EXISTS (SELECT FROM ONLY kaname.operations WHERE id='$id') THEN
+        RAISE EXCEPTION 'unexpected operation after closed admission';
+      END IF;
+    END \$check\$;" 2>/dev/null
+}
+
 pg_legacy_review_lock() {
   local stage=$1 id="op_kind_review_${run}_$1" age="-235 seconds" seed
   [[ $run =~ ^[a-f0-9]{12}$ && $stage =~ ^(pre|post|repeat)$ ]] || return 1
@@ -736,6 +764,10 @@ pg_verify_legacy_upgrade() (
   pg_signing_probe observe pg_legacy_admin "$signing_pending" ''
   pg_signing_probe remove pg_legacy_admin "$signing_pending" ''
   test "$(pg_signing_snapshot pg_legacy_admin "$signing_old,$signing_pending")" = "$signing_before"
+  if ! pg_legacy_check_closed_admission; then
+    printf 'Legacy response handoff could not verify closed admission of a new completed operation\n' >&2
+    return 1
+  fi
   pg_legacy_review_lock post
   pg_wait 10 'the held legacy response after committed DDL' pg_legacy_review_held RowShareLock
   pg_wait 68 'the original legacy UPDATE after committed DDL' pg_legacy_review_update_waiting

@@ -613,79 +613,80 @@ func TestOperationRecovery_LostCommitReply(t *testing.T) {
 			afterCommit: `DELETE FROM ONLY kaname.operations WHERE id=$1`, missing: true},
 		{name: "verification-unavailable", metadata: block, stored: interrupted, code: codes.Internal, message: interruptedMessage, unavailable: true},
 	} {
-		t.Log(tc.name)
-		id := "aa-recovery-lost-commit-" + tc.name
-		insertOperationRecovery(t, ctx, owner, id, tc.metadata)
-		expireOperationRecovery(t, ctx, owner, id, tc.effect)
+		t.Run(tc.name, func(t *testing.T) {
+			id := "aa-recovery-lost-commit-" + tc.name
+			insertOperationRecovery(t, ctx, owner, id, tc.metadata)
+			expireOperationRecovery(t, ctx, owner, id, tc.effect)
 
-		cfg := runtime.Config()
-		cfg.ConnConfig.DefaultQueryExecMode = pgx.QueryExecModeExec
-		dial := cfg.ConnConfig.DialFunc
-		release := make(chan struct{})
-		releaseReply := sync.OnceFunc(func() { close(release) })
-		defer releaseReply()
-		var drop, blockDial atomic.Bool
-		var dials, commits atomic.Int32
-		cfg.ConnConfig.DialFunc = func(ctx context.Context, network, address string) (net.Conn, error) {
-			dials.Add(1)
-			if blockDial.Load() {
-				return nil, fmt.Errorf("synthetic confirmation connection failure")
+			cfg := runtime.Config()
+			cfg.ConnConfig.DefaultQueryExecMode = pgx.QueryExecModeExec
+			dial := cfg.ConnConfig.DialFunc
+			release := make(chan struct{})
+			releaseReply := sync.OnceFunc(func() { close(release) })
+			defer releaseReply()
+			var drop, blockDial atomic.Bool
+			var dials, commits atomic.Int32
+			cfg.ConnConfig.DialFunc = func(ctx context.Context, network, address string) (net.Conn, error) {
+				dials.Add(1)
+				if blockDial.Load() {
+					return nil, fmt.Errorf("synthetic confirmation connection failure")
+				}
+				conn, err := dial(ctx, network, address)
+				if err != nil {
+					return nil, err
+				}
+				return secretSweepLostReplyConn{Conn: conn, drop: &drop, release: release}, nil
 			}
-			conn, err := dial(ctx, network, address)
-			if err != nil {
-				return nil, err
-			}
-			return secretSweepLostReplyConn{Conn: conn, drop: &drop, release: release}, nil
-		}
-		cfg.ConnConfig.Tracer = secretSweepTraceFunc(func(_ context.Context, data pgx.TraceQueryStartData) {
-			if strings.EqualFold(data.SQL, "commit") && commits.Add(1) == 1 {
-				drop.Store(true)
-			}
-		})
-		a := openSecretSweepReplica(t, cfg)
-		first := startOperationRecovery(ctx, operationRecoveryRepo(t, a))
-		done := tc.stored.Outcome != pg.OperationRecoveryReview
-		require.Eventually(t, func() bool {
-			var committed bool
-			err := owner.QueryRow(ctx, `SELECT done=$2 AND coalesce(execution_review,'')=$3 AND coalesce(error_code,0)=$4
+			cfg.ConnConfig.Tracer = secretSweepTraceFunc(func(_ context.Context, data pgx.TraceQueryStartData) {
+				if strings.EqualFold(data.SQL, "commit") && commits.Add(1) == 1 {
+					drop.Store(true)
+				}
+			})
+			a := openSecretSweepReplica(t, cfg)
+			first := startOperationRecovery(ctx, operationRecoveryRepo(t, a))
+			done := tc.stored.Outcome != pg.OperationRecoveryReview
+			require.Eventually(t, func() bool {
+				var committed bool
+				err := owner.QueryRow(ctx, `SELECT done=$2 AND coalesce(execution_review,'')=$3 AND coalesce(error_code,0)=$4
 				FROM ONLY kaname.operations WHERE id=$1`, id, done, tc.stored.ReviewReason, int32(tc.code)).Scan(&committed)
-			return err == nil && committed
-		}, 6*time.Second, 10*time.Millisecond, tc.name)
-		checkOperationRecoveryRow(t, ctx, owner, id, done, tc.stored.ReviewReason, tc.code, tc.message)
-		if tc.afterCommit != "" {
-			tag, err := owner.Exec(ctx, tc.afterCommit, id)
-			require.NoError(t, err, tc.name)
-			require.EqualValues(t, 1, tag.RowsAffected(), tc.name)
-		}
-		var version string
-		if !tc.missing {
-			require.NoError(t, owner.QueryRow(ctx, `SELECT xmin::text FROM ONLY kaname.operations WHERE id=$1`, id).Scan(&version))
-		}
-		blockDial.Store(tc.unavailable)
-		releaseReply()
-		finished := waitOperationRecovery(t, ctx, first)
-		if tc.afterCommit != "" || tc.unavailable {
-			require.ErrorIs(t, finished.err, pg.ErrOperationRecoveryCommitUnconfirmed, tc.name)
-			require.NotErrorIs(t, finished.err, pg.ErrOperationRecoveryRow, tc.name)
-			require.Zero(t, finished.result, tc.name)
-		} else {
-			require.NoError(t, finished.err, tc.name)
-			require.Equal(t, tc.stored, finished.result, tc.name)
-		}
-		require.GreaterOrEqual(t, dials.Load(), int32(2), tc.name)
-		require.EqualValues(t, 1, commits.Load(), tc.name)
-		require.Zero(t, a.Stat().AcquiredConns(), tc.name)
-		blockDial.Store(false)
-		require.NoError(t, a.Ping(ctx), tc.name)
-		checkOperationRecovery(t, ctx, operationRecoveryRepo(t, runtime), pg.OperationRecoveryResult{})
-		var finalVersion string
-		err := owner.QueryRow(ctx, `SELECT xmin::text FROM ONLY kaname.operations WHERE id=$1`, id).Scan(&finalVersion)
-		if tc.missing {
-			require.ErrorIs(t, err, pgx.ErrNoRows, tc.name)
-		} else {
-			require.NoError(t, err, tc.name)
-			require.Equal(t, version, finalVersion, tc.name)
-		}
-		a.Close()
+				return err == nil && committed
+			}, 6*time.Second, 10*time.Millisecond, tc.name)
+			checkOperationRecoveryRow(t, ctx, owner, id, done, tc.stored.ReviewReason, tc.code, tc.message)
+			if tc.afterCommit != "" {
+				tag, err := owner.Exec(ctx, tc.afterCommit, id)
+				require.NoError(t, err, tc.name)
+				require.EqualValues(t, 1, tag.RowsAffected(), tc.name)
+			}
+			var version string
+			if !tc.missing {
+				require.NoError(t, owner.QueryRow(ctx, `SELECT xmin::text FROM ONLY kaname.operations WHERE id=$1`, id).Scan(&version))
+			}
+			blockDial.Store(tc.unavailable)
+			releaseReply()
+			finished := waitOperationRecovery(t, ctx, first)
+			if tc.afterCommit != "" || tc.unavailable {
+				require.ErrorIs(t, finished.err, pg.ErrOperationRecoveryCommitUnconfirmed, tc.name)
+				require.NotErrorIs(t, finished.err, pg.ErrOperationRecoveryRow, tc.name)
+				require.Zero(t, finished.result, tc.name)
+			} else {
+				require.NoError(t, finished.err, tc.name)
+				require.Equal(t, tc.stored, finished.result, tc.name)
+			}
+			require.GreaterOrEqual(t, dials.Load(), int32(2), tc.name)
+			require.EqualValues(t, 1, commits.Load(), tc.name)
+			require.Zero(t, a.Stat().AcquiredConns(), tc.name)
+			blockDial.Store(false)
+			require.NoError(t, a.Ping(ctx), tc.name)
+			checkOperationRecovery(t, ctx, operationRecoveryRepo(t, runtime), pg.OperationRecoveryResult{})
+			var finalVersion string
+			err := owner.QueryRow(ctx, `SELECT xmin::text FROM ONLY kaname.operations WHERE id=$1`, id).Scan(&finalVersion)
+			if tc.missing {
+				require.ErrorIs(t, err, pgx.ErrNoRows, tc.name)
+			} else {
+				require.NoError(t, err, tc.name)
+				require.Equal(t, version, finalVersion, tc.name)
+			}
+			a.Close()
+		})
 	}
 }

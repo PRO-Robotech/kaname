@@ -2272,6 +2272,9 @@ jobs:
                                binding-suffix/unapplied-predecessor
                                binding-suffix/late-refusal-keeps-both-migrations
                                sealed-source-blocks-every-down
+                               down-first
+                               down-first/grouped
+                               down-first/plain
                                execution-debt-blocks-every-down/prior
                                execution-debt-blocks-every-down/owned
                                execution-debt-blocks-every-down/committed)

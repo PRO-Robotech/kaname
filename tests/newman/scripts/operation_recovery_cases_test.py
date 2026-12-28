@@ -58,6 +58,7 @@ class OperationRecoveryCasesTest(unittest.TestCase):
             self.assertTrue(entry and keys)
             self.assertFalse(entry & keys)
         for package, name in (
+            ("cmd/kaname", "TestOperationExecutionInternalListenerReadOnly"),
             ("cmd/migrator", "TestOperationTransferInterruptedSource"),
             (CHECK["PG_PACKAGE"], "TestOperationExecutionMigrationRoundTrip"),
             (CHECK["PG_PACKAGE"], "TestOperationLegacyRecoveryOracle"),
@@ -96,6 +97,28 @@ class OperationRecoveryCasesTest(unittest.TestCase):
         for name, stream in bad_runs.items():
             with self.subTest(name=name), self.assertRaises(VerificationError):
                 VERIFY(stream, TESTS)
+
+    def test_lost_reply_requires_each_commit_outcome(self):
+        parent = "TestOperationRecovery_LostCommitReply"
+        package = CHECK["PG_PACKAGE"]
+        full_name = f"{CHECK['MODULE']}/{package}"
+        required = CHECK["KEYS"][package][parent]
+        cases = ("interrupted", "applied", "partial", "review", "another-write-of-the-same-result",
+                 "another-primary-epoch", "missing", "verification-unavailable")
+        self.assertCountEqual(required, cases)
+
+        def verify_without(omitted):
+            stream = [event("start", package=full_name), event("run", parent, package=full_name)]
+            for case in cases:
+                if case != omitted:
+                    stream.extend(event(action, f"{parent}/{case}", package=full_name) for action in ("run", "pass"))
+            stream.extend((event("pass", parent, package=full_name), event("pass", package=full_name)))
+            return VERIFY(stream, {package: {parent: required}})
+
+        self.assertEqual(verify_without(None), 1 + len(cases))
+        for case in cases:
+            with self.subTest(omitted=case), self.assertRaises(VerificationError):
+                verify_without(case)
 
     def test_failure_omits_raw_output(self):
         stream = [*complete_run()[:7], event("fail", NEGATIVE)]

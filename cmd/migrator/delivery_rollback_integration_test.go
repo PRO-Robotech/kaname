@@ -1511,6 +1511,20 @@ SET retirement_seen_at=clock_timestamp() WHERE kid='rollback-key'`))
 		}
 		require.EqualValues(t, 1, exec("UPDATE ONLY kaname.delivery_protocol SET operation_seal=NULL WHERE singleton AND operation_seal IS NOT NULL"))
 	})
+	t.Run("down-first", func(t *testing.T) {
+		require.EqualValues(t, 1, exec(`UPDATE ONLY kaname.delivery_protocol
+SET response_review_pending=false, operation_approved_epoch=operation_epoch
+WHERE singleton AND operation_attachment=repeat('a',64)`))
+		defer exec(`UPDATE ONLY kaname.delivery_protocol
+SET response_review_pending=true, operation_approved_epoch=NULL WHERE singleton`)
+		testDeliveryRollbackDownFirst(t, adminDSN, *ownerURL, func(t *testing.T) func() {
+			before, catalog := snapshot(), reviewSnapshot()
+			return func() {
+				require.Equal(t, before, snapshot(), "failed Down changed the schema or delivery mode")
+				require.Equal(t, catalog, reviewSnapshot(), "failed Down changed the ledger, catalog, or existing results")
+			}
+		})
+	})
 	t.Run("execution-debt-blocks-every-down", func(t *testing.T) {
 		const id = "rollback-execution"
 		const admission = "INSERT INTO kaname.operations (id,description) VALUES ('" + id + "','synthetic pending')"

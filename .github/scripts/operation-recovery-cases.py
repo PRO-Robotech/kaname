@@ -101,6 +101,7 @@ ENTRY = {
             "pending_approval", "closed_source", "different_instance", "different_timeline", "managed_read_handoff",
         ),
         "TestCatalogPublicationOperationReceiptSurvivesCommitReplyLoss": (),
+        "TestOperationExecutionInternalListenerReadOnly": (),
         "TestOperationExecutionInventory": (),
         "TestOperationExecutionInventoryRejectsMissingAndExtraWiring": """
             provider_binding_without_its_receipt provider_revoke_loses_receipt
@@ -367,7 +368,10 @@ KEYS = {
             "localized", "legacy", "conflict", "fatal", "missing", "driver-rollback", "lost-reply",
         ),
         "TestOperationRecovery_LegacyCreationWitness": (),
-        "TestOperationRecovery_LostCommitReply": (),
+        "TestOperationRecovery_LostCommitReply": (
+            "interrupted", "applied", "partial", "review", "another-write-of-the-same-result",
+            "another-primary-epoch", "missing", "verification-unavailable",
+        ),
         "TestOperationRecovery_OutcomeAndQueueProgress": (
             "applied", "cutoff", "bad-cutoff", "missing-target", "jti-only", "unknown-field", "unreviewed-url",
         ),

@@ -1,0 +1,107 @@
+schema_version: 1
+kind: acceptance_review
+subject:
+  repository: PRO-Robotech/kaname
+  path: docs/engineering/acceptance/active-active-response-cleanup.md
+  sha256: 53abf7ca8ccb7ec5ab5069af909f52287c330007b7b81ac610fe557a7f97d568
+  revision: 6
+  static_status: DRAFT
+  static_status_note: >-
+    Вердикт относится к точному отпечатку текста требований.
+  base_commit: eed159d0ca2d8439446ddec412d9c051cce9e534
+  content_commit: 48a7041fa78b13f7b4a4faaa5c70449e215bd28e
+  branch: '1282'
+  task: 'kaname#1282'
+  round: 6
+  round_scope: >-
+    Независимое повторное ревью редакции.
+    R06, передача права из R01/R07 и сохранность сценариев предыдущих кругов.
+  predecessor_record: >-
+    docs/changes/kn-1282/reviews/acceptance/dbf4e003a9b4bd2a8b2a38aabfad80f50a87ccd4b260ec2ae387bf35fbff9f60.yaml
+  predecessor_commit: eed159d0ca2d8439446ddec412d9c051cce9e534
+  fingerprint_predicate: >-
+    Байты файла и blob content_commit имеют указанный SHA-256.
+    SHA-256 blob base_commit соответствует предыдущей записи
+    CHANGES_REQUESTED.
+  measurement_revisions: >-
+    Манифест проверен на 48a7041fa78b13f7b4a4faaa5c70449e215bd28e.
+    Живой префикс 188 закреплён в ee5ff5e20d58bc59f865fbad6b7edfc0ec01cf4c.
+    Манифест совместимого образа 4745cd1ac842e85e1e5576caed56810406849fcf
+    совпадает с целевым каталогом из 210 миграций.
+
+verdict: APPROVED
+verdict_note: >-
+  R06 определяет отдельные одношаговый и групповой Down. Правила
+  остановки и подтверждения владельца связаны с S23/S29, правила
+  передачи допуска с S22. S26 закреплён за посевом и полным Up.
+publication_mode: >-
+  Локальная запись рецензента. Внешнее событие имеет статус not_performed.
+reviewer_role: acceptance-reviewer
+reviewer: независимый агент Codex
+reviewed_at: '2026-12-28T11:38:38+03:00'
+
+blocking: []
+
+closed_from_previous:
+  - id: R5-B1
+    result: closed
+    predicate: >-
+      active-active-response-cleanup.md:155,174–184,222–241,253–255.
+      R06 отдельно задаёт 20261228044118 → 20261228044117 и
+      20261228044118 → 20261228044111. Для группового Down действуют S23/S29
+      с остановкой всех поколений, сверкой приёмников и подтверждением
+      владельца. Остались проверки 55P03 при занятости, 55000 с причиной
+      по долгу, откат после первого DDL, целостность журнала, отметок,
+      ACL и повторный Up. R01/R07 используют S22 для свежего допуска.
+      Посев и полный Up с незавершённой работой отнесены к S26.
+  - id: R4-B1
+    result: closed
+    predicate: >-
+      Строки 107–126,150,174–184,256–266 связывают узкий Up/Down с
+      194 и 195, а совместимую пару с полным каталогом 210. Неизменность
+      манифеста триггеров относится к 194 ↔ 195. Шаг 208 требует отдельной
+      проверки состава и возврата прежнего манифеста при откате.
+  - id: R4-B2
+    result: retained
+    predicate: >-
+      Строки 268–291 сохраняют pre до DDL, post под барьером с исходным
+      возрастом 235 секунд и neighbor в возрасте 25 часов за пределом
+      старой выборки. Сохранены два реальных UPDATE, три отметки,
+      неизменность при повторе и проверка отказа 55000
+      operation_admission_closed для вставки с done=true после шага 208.
+
+non_blocking:
+  - id: R5-N1
+    kind: OBSERVATION
+    note: >-
+      В R03 пропуск решения 2 удобно назвать явно при отчёте о третьем
+      проходе. Пункты 4–5, R03 и R05 уже отличают неразбираемые байты от
+      ошибки БД и требуют возвращать исправленную запись в обработку.
+
+checks:
+  - id: rollback_ranges
+    result: pass_document_boundaries
+    evidence: >-
+      Манифест HEAD сохраняет на 188 исходную регистрацию, на 193
+      delivery_fence, на 194 recovery_address_generation, на 195
+      operation_response_review и на 196 signing_retirement_observation.
+      R06 195 → 194 снимает только шаг очистки, а 195 → 188 снимает семь
+      шагов, включая ограждение доставки. Проверка K06 запускается
+      отдельно со схемы 196. PostgreSQL-документ сохранил одобренный отпечаток.
+  - id: receipt_report_controls
+    result: pass_synthetic_inputs
+    evidence: >-
+      Для 48a7041 парсер принял полную пару K07 → R01 с точным исходным
+      SHA. Семь отдельных повреждений отклонены с ожидаемой причиной,
+      включая порядок, пропуск каждой квитанции, дубль, счётчик,
+      исторический исходный и неверный целевой SHA.
+  - id: implementation_execution
+    result: not_executed
+    evidence: >-
+      Ревью требований и статических исходников. PostgreSQL, Kind и CI
+      в этом круге не запускались.
+
+event_body: acceptance-reviewer · APPROVED · 53abf7ca8ccb7ec5ab5069af909f52287c330007b7b81ac610fe557a7f97d568
+event:
+  status: not_performed
+  published: false
