@@ -337,7 +337,7 @@ func testBindingProjectInviteActivationIntervals(t *testing.T) {
 	testProjectInviteEdges(t)
 
 	var independentTarget, homeTarget bindingPublicationTarget
-	var invitationHome domain.Account
+	var invitationHome, controlHome, importedHome domain.Account
 	var owner string
 	w, seat := projectBirthFixture(t, func(r protocolRig) {
 		independentTarget = seedBindingPublicationTarget(t, r, r.a, "invite_confirmation", "project")
@@ -347,14 +347,16 @@ func testBindingProjectInviteActivationIntervals(t *testing.T) {
 		// The home dependency uses the same owner binding and structural facts
 		// as Account.Create, so the inviter exercises the public authorization.
 		invitationHome, _ = sevenCRUDSeedAccount(t, r, "invite-confirmation-home")
+		controlHome, _ = sevenCRUDSeedAccount(t, r, "invite-control-home")
 		homeTarget = seedBindingPublicationTarget(t, r, string(invitationHome.ID), "invite_home_dependency", "project")
 		// Model a pre-existing epoch imported from a database whose transaction
 		// counter was ahead of this cluster. Only the fixture's generation is
 		// set before activation. The confirmation, history and both snapshots
 		// must be produced by the real local transactions.
+		importedHome, _ = sevenCRUDSeedAccount(t, r, "invite-imported-home")
 		tag, err := r.admin.Exec(r.ctx, `UPDATE ONLY kaname.authority_binding_epoch
 			SET generation=(pg_snapshot_xmax(pg_current_snapshot())::text::numeric+100000)::text
-			WHERE scope=$1`, invitationHome.ID)
+			WHERE scope=$1`, importedHome.ID)
 		require.NoError(t, err)
 		require.EqualValues(t, 1, tag.RowsAffected())
 	})
@@ -384,7 +386,12 @@ func testBindingProjectInviteActivationIntervals(t *testing.T) {
 			f.r, f.ctx = r, r.ctx
 			target := independentTarget
 			actor, home := inviterID, independentHome
-			if name == "home_dependency" || name == "foreign_home_generation" {
+			switch name {
+			case "foreign_home_generation":
+				actor, home = importedHome.OwnerUserID, importedHome.ID
+			case "home_dependency_control":
+				actor, home = controlHome.OwnerUserID, controlHome.ID
+			case "home_dependency":
 				actor, home = invitationHome.OwnerUserID, invitationHome.ID
 			}
 			if scenario == "home_dependency" {
@@ -436,7 +443,16 @@ func testBindingProjectInviteActivationIntervals(t *testing.T) {
 				sourceAndAnchorKeys, subjectKeys := projectBindingDependencyKeys(t, r, input)
 				dependencies = append(sourceAndAnchorKeys, subjectKeys...)
 				require.Contains(t, dependencies, string(invitationHome.ID))
-				require.NotContains(t, dependencies, string(independentHome))
+				require.NotContains(t, dependencies, string(controlHome.ID))
+				require.NotContains(t, dependencies, string(importedHome.ID))
+				// Only the intersection changes. Neither participant of this
+				// pair carries the imported epoch from foreign_home_generation.
+				var localHomes int
+				require.NoError(t, r.admin.QueryRow(r.ctx, `SELECT count(*)
+					FROM ONLY kaname.authority_binding_epoch
+					WHERE scope IN ($1,$2) AND generation::xid8 < pg_snapshot_xmax(pg_current_snapshot())`,
+					invitationHome.ID, controlHome.ID).Scan(&localHomes))
+				require.Equal(t, 2, localHomes)
 			}
 
 			before := readProjectInviteConfirmationEpochs(t, r)
