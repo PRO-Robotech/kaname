@@ -76,7 +76,10 @@ func (tr *verificationIntervalTrace) TraceQueryStart(ctx context.Context, _ *pgx
 		tr.localVectors = append(tr.localVectors, q.Args[1].([]byte))
 	case strings.Contains(q.SQL, verificationGlobalLock):
 		tr.globalLocks++
-	case strings.Contains(q.SQL, "SET applied_generation="):
+	// Count the statement attempting the receipt on both paths. The
+	// account finalizer issues its UPDATE inside PostgreSQL, outside the
+	// client tracer. verificationFinishClaim checks the committed effect.
+	case strings.Contains(q.SQL, "SET applied_generation="), strings.Contains(q.SQL, emptyAccountFinalize):
 		tr.applies++
 	}
 	if tr.next < len(tr.pauses) && strings.Contains(q.SQL, tr.pauses[tr.next]) {
