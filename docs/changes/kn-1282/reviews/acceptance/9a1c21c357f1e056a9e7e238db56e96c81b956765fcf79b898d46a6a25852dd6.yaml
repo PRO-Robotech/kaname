@@ -1,0 +1,49 @@
+schema_version: 1
+kind: acceptance_review
+subject:
+  repository: PRO-Robotech/kaname
+  path: docs/engineering/acceptance/active-active-binding-invite-confirmation.md
+  sha256: 9a1c21c357f1e056a9e7e238db56e96c81b956765fcf79b898d46a6a25852dd6
+  revision: 4
+  static_status: DRAFT
+  base_commit: 8f78531398304f5c37c610d183a4413f4f664999
+  branch: '1282'
+  task: PRO-Robotech/kaname#1287
+  round: 4
+  predecessor_record: docs/changes/kn-1282/reviews/acceptance/517a52d7006b05fa52333cbab741fda685cd295f6eb6efb8c3d8a2029e096817.yaml
+  round_scope: >-
+    Проверка требований к подтверждению приглашения, в том числе R2-B1,
+    R2-B2, точных решений для входящей связи и всех имён пар I05 и I07.
+  fingerprint_predicate: >-
+    Рецензент проверил отпечаток рабочего файла в изолированной копии ветки 1282.
+    Вердикт относится только к этой редакции требований.
+
+verdict: CHANGES_REQUESTED
+reviewer_role: acceptance-reviewer
+reviewer: aa76_accept_invite
+reviewed_at: '2026-12-28T06:32:00+03:00'
+verdict_note: >-
+  R2-B1 и R2-B2 устранены. Для сети определены производитель, запрос,
+  границы наблюдения и решения. Все семь пар получили разные имена
+  для каждой стороны и обязательную проверку четырнадцати исходов.
+blocking:
+  - id: R4-B1
+    finding: >-
+      В трёх парах I05 отсутствует явное требование завершить продолжение
+      в контроле и проверить права, единственный отказ и аудит на каждой
+      стороне. При восстановлении необходимо указать конкретный запрос
+      приглашённого к своему новому проекту.
+summary:
+  blocking: 1
+  runtime_executed: 0
+  scope: >-
+    Статическая проверка требований. Реализацию, стендовые проверки
+    и результаты CI оценивают отдельно.
+publication_mode: Локальная запись независимого вердикта агента.
+attribution:
+  reviewer_kind: codex_agent
+  assigned_agent: aa76_accept_invite
+  publishing_actor: null
+event:
+  status: not_performed
+  published: false

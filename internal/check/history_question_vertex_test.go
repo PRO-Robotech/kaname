@@ -306,6 +306,9 @@ func vertexLedger() map[string]vertexWaiver {
 		"scripts/hooks/prepush-rule.sh#cat-file": {Calls: 1,
 			Why: "резолв прежней вершины удалённой ветки (`remote_sha`), чтобы вычесть её из " +
 				"диапазона: предпосылка отрицания, а не вопрос о вхождении"},
+		".github/scripts/binding-partial-report.py#rev-parse": {Calls: 1,
+			Why: "отчёт о незавершённом замере сверяет HEAD исполняемой рабочей копии с GITHUB_SHA. " +
+				"Это проверка происхождения артефакта. При запуске в ветке origin/main указывает на другое дерево"},
 		".github/scripts/stand-own.sh#rev-parse": {Calls: 1,
 			Why: "резолв головы рабочей копии (`HEAD^{commit}`), которую раннер отдаёт в pod " +
 				"потоком `git archive`: pod исполняет ровно закоммиченное отправителем, и ствол " +
