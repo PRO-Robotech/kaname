@@ -93,37 +93,68 @@ pg_verify_database() {
 
 # Ready does not cover background reconciliation. Inspect the census of the
 # current API revision across replicas. Never print raw application logs.
+# Preserve pod boundaries and the distinction between a publisher and an
+# observer. Only the allowlisted fields reach the local verifier.
+pg_binding_pod_records() {
+  kn --request-timeout=15s logs "$1" -c kaname --tail=-1 |
+    jq -Rc 'fromjson? | objects |
+      if .msg=="boot security posture" then {msg}
+      elif .component=="p8_backfill" then
+        with_entries(select(.key | IN("component","msg","trigger","observer_trigger","level",
+          "time","started_at","pass_id","startup_origin","bindings_fingerprint",
+          "bindings_examined","bindings_reconciled","bindings_deferred","bindings_failed","chunks",
+          "failed_bindings","err"))) |
+        if has("err") then .err=true else . end |
+        if .failed_bindings != null and .failed_bindings != [] then .failed_bindings=true else . end
+      else empty end' | jq -cs .
+}
+
 pg_binding_census() {
   local uid=$1 pods pod
   pods=$(api_pods_for_current_revision "$uid" | jq -er --argjson replicas "$api_replicas" '
     .items | select(length == $replicas and all(.[];
       any(.status.containerStatuses[]?; .name=="kaname" and .ready))) | .[].metadata.name') || return
   for pod in $pods; do
-    kn --request-timeout=15s logs "$pod" -c kaname --tail=-1 |
-      jq -Rc 'fromjson? | select(.component=="p8_backfill" and has("bindings_examined")) |
-        {level,bindings_examined,bindings_reconciled,bindings_deferred,bindings_failed,chunks}' || return
+    pg_binding_pod_records "$pod" || return
   done
 }
 
-pg_verify_binding_convergence() {
-  local uid=$1 censuses deadline=$((SECONDS + 360))
+pg_binding_verify_records() {
+  local records=$1 sql=$2 query snapshot
+  shift 2
+  query=$(cat "$repo/.github/scripts/stand-binding-snapshot.sql") || return 1
+  snapshot=$("$sql" "$@" "$query") || return 1
+  [[ -n $snapshot ]] || return 1
+  printf '%s\n' "$snapshot" "$records" | jq -sc . |
+    python3 -B "$repo/.github/scripts/stand-binding-convergence.py" --kind-census
+}
+
+# A replacement may first finish an inherited pass on its predecessor's
+# behalf. Wait for its own startup witness. Broken evidence fails immediately.
+pg_wait_binding_census() {
+  local collector=$1 target=$2 records summary status deadline=$((SECONDS + 360))
+  shift 2
   while ((SECONDS < deadline)); do
-    censuses=$(pg_binding_census "$uid")
-    if [[ -n $censuses ]]; then
-      if ! jq -se 'all(.[];
-        .level=="INFO" and .bindings_examined>0 and .chunks>0 and
-        .bindings_reconciled==.bindings_examined and .bindings_deferred==0 and .bindings_failed==0
-      )' <<< "$censuses" >/dev/null; then
-        printf 'PostgreSQL binding reconciliation failed: %s\n' "$censuses" >&2
-        return 1
+    records=$("$collector" "$target") || return 1
+    if jq -se 'any(.[][]; .component=="p8_backfill")' <<< "$records" >/dev/null; then
+      if summary=$(pg_binding_verify_records "$records" "$@"); then
+        printf '%s\n' "$summary"
+        return 0
+      else
+        status=$?
+        if ((status != 75)); then return "$status"; fi
       fi
-      stamp "Verified PostgreSQL binding reconciliation: $(jq -sc . <<< "$censuses")"
-      return 0
     fi
     sleep 5
   done
-  echo 'No binding reconciliation census from the current Kaname replicas' >&2
+  echo 'No verified initial binding census from the current Kaname replicas' >&2
   return 1
+}
+
+pg_verify_binding_convergence() {
+  local summary
+  summary=$(pg_wait_binding_census pg_binding_census "$1" pg_admin) || return 1
+  stamp "Verified PostgreSQL binding reconciliation: $summary"
 }
 
 # Reuse the exact read-only volumes and ServiceAccount of the current API.

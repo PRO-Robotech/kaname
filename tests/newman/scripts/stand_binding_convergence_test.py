@@ -263,6 +263,114 @@ class CensusTests(unittest.TestCase):
                     gate.find_census(census(**overrides) + "\n" + census(), BASELINE)
 
 
+class OperatorCensusTests(unittest.TestCase):
+    # Exercise the shell collectors used on installation and on the restored
+    # database. These are the two observed rollout shapes, including the one
+    # where neither current pod was the original publisher.
+    SCRIPT = r"""
+set -euo pipefail
+repo=$PWD
+fixtures=$repo/operator/test/kind
+source "$fixtures/pg-checks.sh"
+source "$fixtures/pg-restore.sh"
+api_replicas=2
+stamp() { printf '%s\n' "$1"; }
+sleep() {
+  [[ -n $LATER ]] || exit 91
+  FIRST+=$'\n'"$LATER"
+  LATER=
+  printf 'waiting for startup\n' >&2
+}
+api_pods_for_current_revision() {
+  test "$1" = fixture
+  jq -nc '{items:[("one","two") as $name | {metadata:{name:$name},
+    status:{containerStatuses:[{name:"kaname",ready:true}]}}]}'
+}
+kn() {
+  case "$*" in
+    '--request-timeout=15s logs one -c kaname --tail=-1') printf '%s\n' "$FIRST" ;;
+    '--request-timeout=15s logs two -c kaname --tail=-1') printf '%s\n' "$SECOND" ;;
+    *) return 92 ;;
+  esac
+}
+check_query() {
+  test "$1" = "$(cat "$repo/.github/scripts/stand-binding-snapshot.sql")" || return 93
+  printf '%s\n' "$REPORT"
+  return "$SQL_STATUS"
+}
+case "$MODE" in
+  install)
+    pg_admin() { check_query "$1"; }
+    pg_verify_binding_convergence fixture ;;
+  restore)
+    pg_restore_sql() { test "$1" = restored || return 94; check_query "$2"; }
+    pg_wait_binding_census pg_binding_pod_records one pg_restore_sql restored ;;
+esac
+"""
+
+    def collect(self, first, second="", *, mode="install", reports=(STARTUP_REPORT,), status=0, later=""):
+        result = subprocess.run(
+            ["bash", "-c", self.SCRIPT], cwd=ROOT, text=True, capture_output=True, timeout=10,
+            env={**os.environ, "FIRST": first, "SECOND": second, "MODE": mode, "LATER": later,
+                 "REPORT": snapshot_value(startup_reports=reports), "SQL_STATUS": str(status)},
+        )
+        self.assertNotIn("PRIVATE-FIXTURE", result.stdout + result.stderr)
+        self.assertNotIn(STARTUP_REPORT["pass_id"], result.stdout + result.stderr)
+        self.assertNotIn(result.returncode, (91, 92, 93, 94), result.stderr)
+        return result
+
+    def test_current_publisher_and_observer_or_two_observers(self):
+        shared = BOOT + "\n" + shared_startup(extra="PRIVATE-FIXTURE")
+        for first, second, published, observers in (
+                (STARTUP_LOG, shared, 1, 1), (shared, STARTUP_LOG, 1, 1), (shared, shared, 0, 2)):
+            with self.subTest(published=published, observers=observers):
+                result = self.collect(first, second)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                summary = json.loads(result.stdout.partition(": ")[2])
+                self.assertEqual(summary, {"published": published, "shared_startup": observers,
+                                           "published_bindings": published * STARTUP_REPORT["size"]})
+
+    def test_restore_uses_the_target_database(self):
+        shared = BOOT + "\n" + shared_startup()
+        result = self.collect(shared, mode="restore")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(json.loads(result.stdout)["shared_startup"], 1)
+        for options in (dict(reports=()), dict(status=42)):
+            self.assertNotEqual(self.collect(shared, mode="restore", **options).returncode, 0)
+
+    def test_wait_for_local_startup_after_finishing_inherited_work(self):
+        for mode in ("install", "restore"):
+            previous = "11234567-0123-4567-89ab-0123456789ab"
+            for row in (startup_census(startup_origin="", pass_id=previous), census(pass_id=previous), ""):
+                with self.subTest(mode=mode, row=row[:20]):
+                    result = self.collect(BOOT + "\n" + row, BOOT, mode=mode, later=shared_startup())
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    self.assertEqual(result.stderr.count("waiting for startup"), 1)
+            for row in (shared_startup(chunks=1), startup_census(bindings_failed=1),
+                        shared_startup(startup_origin="c" * 63)):
+                result = self.collect(BOOT + "\n" + row, BOOT, mode=mode, later=shared_startup())
+                self.assertNotEqual(result.returncode, 0)
+                self.assertNotIn("waiting for startup", result.stderr)
+
+    def test_one_valid_replica_cannot_hide_an_invalid_observation(self):
+        for row in (shared_startup(chunks=None), shared_startup(chunks=1), shared_startup(bindings_failed=1),
+                    shared_startup(startup_origin="d" * 64), shared_startup(observer_trigger="periodic"),
+                    startup_census(chunks=0), startup_census(chunks=None), census(chunks=0),
+                    census(bindings_deferred=1), census(bindings_examined=0), census(bindings_reconciled=False),
+                    census(msg=gate.CENSUS_FAILED, err="PRIVATE-FIXTURE")):
+            with self.subTest(row=json.loads(row).get("msg")):
+                self.assertNotEqual(self.collect(STARTUP_LOG, BOOT + "\n" + row).returncode, 0)
+        self.assertNotEqual(self.collect(STARTUP_LOG, shared_startup()).returncode, 0)
+        self.assertNotEqual(self.collect(STARTUP_LOG, STARTUP_LOG).returncode, 0)
+        self.assertNotEqual(self.collect(STARTUP_LOG, BOOT + "\n" + census()).returncode, 0)
+        periodic = census(pass_id="21234567-0123-4567-89ab-0123456789ab")
+        self.assertEqual(self.collect(STARTUP_LOG, BOOT + "\n" + periodic).returncode, 0)
+        self.assertNotEqual(self.collect(STARTUP_LOG + "\n" + periodic, BOOT + "\n" + periodic).returncode, 0)
+        self.assertNotEqual(self.collect(STARTUP_LOG, BOOT, status=42).returncode, 0)
+        self.assertNotEqual(self.collect(BOOT + "\n" + shared_startup(), BOOT, reports=()).returncode, 0)
+        self.assertNotEqual(self.collect(STARTUP_LOG, BOOT, status=75).returncode, 0)
+
+
 class StandTests(unittest.TestCase):
     def run_gate(self, returns, history_only=False):
         with patch.object(gate, "kubectl", side_effect=returns) as runner, patch.object(gate.time, "sleep"):

@@ -99,7 +99,12 @@ def snapshot(context, pg_pod):
         "env", "PGOPTIONS=-c default_transaction_read_only=on -c statement_timeout=10000",
         "psql", "-Xw", "-U", "postgres", "-d", "kaname", "-At", "-v", "ON_ERROR_STOP=1", sql=SNAPSHOT_SQL,
     )
-    row = parse_object(raw, "снимок активных выдач CNPG")
+    return parse_snapshot(parse_object(raw, "снимок активных выдач CNPG"))
+
+
+def parse_snapshot(row):
+    if not isinstance(row, dict):
+        raise VerificationError("отсутствует снимок PostgreSQL")
     active, fingerprint = row.get("active"), row.get("fingerprint")
     if type(active) is not int or active < 0 or not isinstance(fingerprint, str) or not FINGERPRINT.fullmatch(fingerprint):
         raise VerificationError("снимок CNPG не содержит корректной переписи выдач")
@@ -257,6 +262,44 @@ def check_history(log, baseline, *, other_logs=()):
         startup |= check_replica_history(replica_log, baseline)
     if not startup:
         raise VerificationError("в полном журнале API отсутствует успешный начальный проход")
+
+
+def verify_kind_census(evidence):
+    """Validate each current pod against a database snapshot taken after its log."""
+    if not isinstance(evidence, list) or len(evidence) < 2:
+        raise VerificationError("отсутствует снимок или журналы реплик")
+    baseline = parse_snapshot(evidence[0])
+    observers = checked = 0
+    published = set()
+    startup = False
+    for rows in evidence[1:]:
+        if not isinstance(rows, list) or any(not isinstance(row, dict) for row in rows):
+            raise VerificationError("неверный формат событий реплики")
+        # A boot record in another pod cannot testify for this observer.
+        log = "\n".join(json.dumps(row, ensure_ascii=False) for row in rows)
+        startup |= check_replica_history(log, baseline)
+        for row in rows:
+            if row.get("component") != "p8_backfill" or "bindings_examined" not in row:
+                continue
+            if row.get("msg") == SHARED_STARTUP:
+                # check_replica_history verified the original census and every ACK.
+                observers += 1
+                continue
+            counts = [row.get(key) for key in ("bindings_examined", "bindings_reconciled",
+                                               "bindings_deferred", "bindings_failed", "chunks")]
+            pass_id = row.get("pass_id")
+            if (row.get("msg") != CENSUS or row.get("level") != "INFO" or "err" in row
+                    or not isinstance(pass_id, str) or not UUID.fullmatch(pass_id) or pass_id in published
+                    or row.get("trigger") not in ("startup", "periodic")
+                    or row.get("failed_bindings") not in (None, [])
+                    or not all(type(n) is int for n in counts)
+                    or counts[0] <= 0 or counts[0] != counts[1] or counts[2] or counts[3] or counts[4] <= 0):
+                raise VerificationError("ошибка в опубликованной переписи выдач")
+            published.add(pass_id)
+            checked += counts[0]
+    if not startup:
+        return None  # An inherited pass can precede this process’s initial census.
+    return {"published": len(published), "shared_startup": observers, "published_bindings": checked}
 
 
 def registration_overlap_counts(log):
@@ -479,6 +522,16 @@ def verify(context, api_pod, pg_pod, history_only=False, history_work=None):
 
 
 def main():
+    if sys.argv[1:] == ["--kind-census"]:
+        try:
+            summary = verify_kind_census(json.load(sys.stdin))
+            if summary is None:
+                return 75  # EX_TEMPFAIL only while waiting for a startup observation.
+            print(json.dumps(summary, separators=(",", ":")))
+        except (VerificationError, json.JSONDecodeError) as error:
+            print(f"Проверка истории пересчёта не прошла. {error}", file=sys.stderr)
+            return 1
+        return 0
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--context", required=True)
     parser.add_argument("--api-pod", required=True)

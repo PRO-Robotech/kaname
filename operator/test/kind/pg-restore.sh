@@ -403,12 +403,6 @@ print("Restored user signed in and listed their current session over mTLS; anony
 PYTHON
 }
 
-pg_restore_binding_census() {
-  local pod=$1
-  kn --request-timeout=15s logs "$pod" -c kaname --tail=-1 |
-    jq -eRc 'fromjson? | objects | select(.component == "p8_backfill" and has("bindings_examined")) |
-      {level,bindings_examined,bindings_reconciled,bindings_deferred,bindings_failed,chunks}'
-}
 
 pg_restore_p8_sql() {
   local database=$1 action=$2 sql
@@ -440,7 +434,7 @@ pg_invitation_restore_admin() {
 
 pg_restore_verify_application() (
   local database=$1 method=$2 name=$3 resource="kanameinstallation/$3" require_expired=${4:-false}
-  local current uid generated pod censuses run expected_recovery
+  local current uid generated pod summary run expected_recovery
   local response_before response_xmins response_modified response_method
   local signing_before signing_pending signing_since signing_started=$SECONDS
   local new_oids=false restore_p8_observed=false restore_p8
@@ -558,15 +552,8 @@ pg_restore_verify_application() (
   fi
   pg_wait 180 "$method restore reconciliation and binding expiry" pg_active_recovered pg_restore_sql "$database"
   stamp "$method restore recovered abandoned application work, acknowledged the original delivery and revoked the expired grant exactly once"
-  censuses=$(pg_wait 360 "$method restore binding reconciliation" pg_restore_binding_census "$pod")
-  if ! jq -se 'length > 0 and all(.[];
-    .level == "INFO" and .bindings_examined > 0 and .chunks > 0 and
-    .bindings_reconciled == .bindings_examined and .bindings_deferred == 0 and .bindings_failed == 0
-  )' <<< "$censuses" >/dev/null; then
-    printf '%s restore binding reconciliation failed: %s\n' "$method" "$censuses" >&2
-    return 1
-  fi
-  stamp "$method restore binding reconciliation: $(jq -sc . <<< "$censuses")"
+  summary=$(pg_wait_binding_census pg_binding_pod_records "$pod" pg_restore_sql "$database") || return 1
+  stamp "$method restore binding reconciliation: $summary"
   if [[ $method == 'Fresh-cluster logical' ]]; then
     restore_p8=$(pg_wait 360 'the independently observed logical restore P8' pg_restore_p8_ready "$database")
     if ! jq -e '
