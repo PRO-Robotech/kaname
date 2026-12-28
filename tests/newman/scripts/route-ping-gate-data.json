@@ -24,7 +24,7 @@
     "iam-system-class-subjects": "def08091c7ad3d8c10afc273d58f9d27e262ad7cdb9ba05f46b2338859e0628d",
     "iam-user": "2571681263d55fd651010129128ecc4720903661c27694ee5a3e21513860e311",
     "iam-whoami": "3a6a33046174d9d3e79e11d93ba9be21084eec459f47e65b5f6d55f1f3410b35",
-    "kaname-access-keys": "0ff2b11587513704a32a5fa235fb1ab3cca4a7a7c661781b0066378b2e593726",
+    "kaname-access-keys": "2783ad9bff9f49377c0695f30b485ba50c94dece8dc201e1804ec6dd3a109e6d",
     "kaname-cluster-admins": "bef3297a82b8cd30329532a22d0d3f7274c432ba9fa9e58e62007fd405d69f18",
     "kaname-own-rest-front": "e2957d2b168d022d8e4ee19d6fe8186a6f9c23696b4d2389baf208175f3cc4dd",
     "kaname-recovery-lane": "2287f91f77907b64e5455ab0ff942dfb6bc6954a557f9dd52a36ccae8bda6d92"
@@ -34,7 +34,7 @@
     "module": "github.com/PRO-Robotech/corelib@v1.17.0"
   },
   "gatewaySources": {
-    "cmd/kaname/serve.go": "fc2fac0c962476f7024b6b2dc7e03959764b7cf18fd73dccc7a8adcb50170133",
+    "cmd/kaname/serve.go": "78480aaf99a21a74a809f281a7ecb195d5d7c6f1c5bb0f8085547f4d8a2504ff",
     "go.mod": "1196ad17a07c3f7fc61bd29a4fdb97490edaeaf31eb2131a9fe879e01812b57c",
     "go.sum": "19ab1732c89b37ad7832559c3fe0cacdf4d184bfb64476665b3502756f021aaf",
     "internal/restfront/front.go": "b8b82c9b4309f94e77aa3f8f0b7bdb850fbc7252a230302940048a5c4b741b0b",

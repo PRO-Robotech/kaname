@@ -221,7 +221,7 @@
       "note": "IBT-04/05 проверяют согласованность двух публичных поверхностей и жизненного цикла. IBT-13 читает JSON /me. В IBT-10 остаётся единственная проверка анонимного /me с HTTP 401 и кодом 16. Для отзыва Go проверяет записанное время и точность до секунд. Newman читает опубликованную операцию и сравнивает JSON createdAt и revokedAt. Go — internal/apps/kaname/api/user_tokens/revoke_response_whole_seconds_test.go:22, internal/apps/kaname/api/authorize/whoami_test.go:259, internal/apps/kaname/api/authorize/whoami_test.go:249."
     },
     "kaname-access-keys.postman_collection.json": {
-      "sha256": "0ff2b11587513704a32a5fa235fb1ab3cca4a7a7c661781b0066378b2e593726",
+      "sha256": "2783ad9bff9f49377c0695f30b485ba50c94dece8dc201e1804ec6dd3a109e6d",
       "note": "Группы регистрации, входа, повышения уровня, сброса и восстановления имеют общие данные и разные публичные последствия. KN747-15/16 и SUA начинают с подготовительных папок. CLEANUP завершает сценарии той же группы. Изолированное удаление таких папок меняет начальное состояние последующих вызовов. F13-21 наблюдает результат до и после публичного отзыва для разных способов входа. Пробы Go отдельно проверяют состояние хранилища и границы транзакции. Для KN747, SUA и LMR на стенде сопоставляются формы ответа, изменения уровня и наблюдаемый результат следующего обращения. Сохранены пять папок с вызовами #655. Go — internal/handler/loginlanehttp/access_key_revoke_ends_sessions_integration_test.go:145, internal/handler/loginlanehttp/access_key_revoke_ends_sessions_integration_test.go:233, internal/handler/loginlanehttp/level_two_enrollment_integration_test.go:227, internal/handler/loginlanehttp/step_up_any_method_ceremony_integration_test.go:130, internal/handler/loginlanehttp/access_keys_reset_integration_test.go:401, internal/handler/loginlanehttp/access_keys_reset_integration_test.go:582."
     },
     "kaname-address-verification.postman_collection.json": {
@@ -306,13 +306,13 @@
     },
     "account_create_operation": {
       "test": "internal/repo/kaname/pg/account_creation_enrolled_integration_test.go::TestAccountCreationEnrolledPublicOperation",
-      "sha256": "142c3b47677ed7b5d1f4e6cfd85265a13afb1a0ba09cbfedc9a56dacf4c66663",
-      "declaration_line": 28
+      "sha256": "3dd10a365c5ec99c5a91a89f27dc9d2ab4577591765edb736faa318a3cb43060",
+      "declaration_line": 29
     },
     "group_repeat_operation": {
       "test": "internal/repo/kaname/pg/group_membership_participant_integration_test.go::TestGroupMembershipParticipantActualWorkersPreparedAndStrict",
-      "sha256": "699b6de75d3986501aceb1eaab4d7dbfe9f59d0d109391d3b95443a5e62499f9",
-      "declaration_line": 55
+      "sha256": "b4c90a9158496f8f8138f9fc4f338eea51a87ddb490d7a71b1a227a9f3e37501",
+      "declaration_line": 56
     },
     "sa_create_operation": {
       "test": "internal/repo/kaname/pg/authority_seven_crud_public_usecases_integration_test.go::TestFullSevenCRUDServiceAccountCreatePublic",
@@ -612,7 +612,7 @@
             "pm.test('operation done', () => pm.expect(j.done, JSON.stringify(j)).to.eql(true));",
             "pm.test('error code 6 (ALREADY_EXISTS)', () => pm.expect(j.error && j.error.code, JSON.stringify(j)).to.eql(6));"
           ],
-          "go": {"account_create_operation": [201, 202, 204, 205, 207]},
+          "go": {"account_create_operation": [205, 206, 208, 209, 211]},
           "note": "Повтор Create с тем же именем завершается отдельной операцией с кодом AlreadyExists."
         },
         {
@@ -623,7 +623,7 @@
             "pm.expect(j.error.message || '').to.eql('');",
             "pm.expect(j.error.details || []).to.eql([]);"
           ],
-          "go": {"account_create_operation": [205, 206, 207, 208, 209]},
+          "go": {"account_create_operation": [209, 210, 211, 212, 213]},
           "note": "Go сверяет сохранённый текст с точным именем и отсутствие побочного изменения. Публичный ответ возвращает автору код без имени другого аккаунта."
         }
       ]
@@ -641,7 +641,7 @@
             "pm.test('operation done', () => pm.expect(j.done, JSON.stringify(j)).to.eql(true));",
             "pm.expect(j.error && j.error.code, JSON.stringify(j)).to.be.oneOf([undefined, null, 0]);"
           ],
-          "go": {"group_repeat_operation": [109, 110, 112, 114, 115, 116, 117]},
+          "go": {"group_repeat_operation": [112, 113, 115, 117, 118, 120, 121]},
           "note": "Повтор AddMember с тем же пользователем проходит до конца собственной операции без ошибки."
         },
         {
@@ -649,7 +649,7 @@
           "request": "IAM-GRP-AM-IDEMPOTENT-DUP :: dup-add-leaves-one-row",
           "result": "same_service_property",
           "newman": ["pm.expect(mine.length, JSON.stringify(ms)).to.eql(1);"],
-          "go": {"group_repeat_operation": [120, 122, 123, 124, 125, 126, 127]},
+          "go": {"group_repeat_operation": [124, 126, 127, 128, 129, 130, 131]},
           "note": "После повтора проверены отсутствие следующей страницы, единственный участник, его тип и ID."
         }
       ]
