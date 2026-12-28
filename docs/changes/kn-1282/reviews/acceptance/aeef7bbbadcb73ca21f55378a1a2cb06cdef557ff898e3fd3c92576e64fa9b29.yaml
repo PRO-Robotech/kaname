@@ -1,0 +1,162 @@
+schema_version: 1
+kind: acceptance_review
+subject:
+  repository: PRO-Robotech/kaname
+  path: docs/engineering/acceptance/active-active-postgresql.md
+  sha256: aeef7bbbadcb73ca21f55378a1a2cb06cdef557ff898e3fd3c92576e64fa9b29
+  revision: 8
+  static_status: DRAFT
+  static_status_note: >-
+    Вердикт относится к отпечатку редакции требований.
+  base_commit: df040c5b5d607d6cb10297a15373f2ea6595eb0e
+  content_commit: 29b9e7090a881bc28618ab3f61afcfad8cb07466
+  branch: '1282'
+  task: 'kaname#1282'
+  round: 8
+  round_scope: >-
+    Независимая проверка редакции 8 по kaname#1282 и kaname#1262.
+    Проверены П2, П6, S12б–S12в, S20–S21, S23а, S26, S29
+    и границы каталога PostgreSQL.
+  predecessor_record: >-
+    docs/changes/kn-1282/reviews/acceptance/d58c62f3e71e9f668a53edb75ed5aac4775018225f59aad9580165838317794d.yaml
+  predecessor_commit: df040c5b5d607d6cb10297a15373f2ea6595eb0e
+  predecessor_record_commit: 48a7041fa78b13f7b4a4faaa5c70449e215bd28e
+  fingerprint_predicate: >-
+    Рабочие байты и blob content_commit дали subject.sha256.
+    Байты base_commit совпадают с текстом предыдущего вердикта
+    APPROVED на eed159d0ca2d8439446ddec412d9c051cce9e534.
+  measurement_revisions: >-
+    Проверены 29b9e7090a881bc28618ab3f61afcfad8cb07466 и его родитель
+    df040c5b5d607d6cb10297a15373f2ea6595eb0e. Каталоги сверены с
+    65c18ba7c992a0bae87bc41403d55eb74e9bbc00,
+    a8482f530907ef251a040f3f2dc2097423ad44ef,
+    ee5ff5e20d58bc59f865fbad6b7edfc0ec01cf4c,
+    4745cd1ac842e85e1e5576caed56810406849fcf,
+    df3d43f0a98ce3d0c2fc2e863f9fed68b43223b4
+    и 42b23e35a86ea86b594431ea9619ac19914ece1f.
+    Для исторических писателей проверены каталоги
+    11f85319450cc1cf8231a2a40008a89f33550221
+    и 0f3e9ec062e88d8aca7f5b27f970369ae2452835.
+
+verdict: CHANGES_REQUESTED
+verdict_note: >-
+  S26 пропускает обязательное обновление заполненной базы с вершины main.
+  S23а допускает закрытие одношагового цикла без обязательной совместной
+  проверки допущенного писателя AUTH и открытого читателя RR.
+publication_mode: >-
+  Локальная запись рецензента. Внешнее событие имеет статус not_performed.
+reviewer_role: acceptance-reviewer
+reviewer: независимый агент Codex
+reviewed_at: '2026-12-29T02:39:58+03:00'
+
+blocking:
+  - id: R8-B1
+    kind: CONTRACT
+    claim: >-
+      S26 описывает заполненную исходную базу только от общего предка.
+      Для вершины main тоже требуется заполненный исходный экземпляр.
+    predicate: >-
+      active-active-postgresql.md:389 и agent.md:62–69.
+      TestActiveActiveUpgradeFromCommonAncestor в
+      active_active_upgrade_integration_test.go:54–126 сравнивает обе
+      заполненные базы с чистой. verify-active-active-upgrade.sh:31–48
+      требует отдельные отчёты для 65c18ba/158 и a8482f5/166.
+      Оба префикса точно совпадают с путями и blob миграций каталога 212.
+    consequence: >-
+      По тексту S26 можно зачесть опыт, который проверил 54 миграции от
+      общего предка и пропустил отдельное обновление через 46 миграций
+      поверх уже применённой схемы main.
+    fix: >-
+      Зафиксировать оба начальных SHA и счётчика, конечную версию
+      20261228044338 и сравнение с одной чистой установкой для каждой
+      заполненной базы. Для обеих потребовать повтор Up, сохранение
+      владельцев, ACL и исходных фактов, продолжение прежней работы
+      и сверку чтения до и после отзыва.
+  - id: R8-B2
+    kind: REPRODUCIBILITY
+    claim: >-
+      S23а требует работающих читателей, а проверки писателя описывает
+      отдельно для Down. Обязательная совместная проба с писателем
+      и открытым снимком RR не задана для каждого направления 211 ↔ 212.
+    predicate: >-
+      active-active-postgresql.md:368–382 и agent.md:98–102.
+      Шаг 20261228044338 берёт AUTH и проверяет владельца схемы
+      в обоих направлениях. Проверка independent-binding-readers в
+      delivery_rollback_integration_test.go:1880–1900 удерживает ACCESS
+      SHARE на таблицах через открытое соединение. Один такой прогон
+      не наблюдает завершение снимка RR между чтениями зависимостей
+      при одновременно допущенном писателе.
+    consequence: >-
+      Испытание с одними читателями засчитывается по буквальному
+      сценарию даже при пропуске порядка ожидания писателя и влияния
+      перехода на незавершённый снимок.
+    fix: >-
+      Для 211 → 212 и 212 → 211 отдельно удержать допущенного писателя
+      AUTH и приостановить RR между чтениями зависимостей. Сверить
+      ожидание миграции и состояние схемы и журнала до фиксации,
+      ограниченный отказ при занятости, завершение RR и успешный
+      переход после освобождения писателя. Проверить определения,
+      владельцев, ACL, историю и квитанции на обеих границах.
+      Сохранить проверки 55P03, 55000 и атомарного группового Down.
+
+closed_from_previous:
+  - id: R6-B1
+    result: retained
+    predicate: >-
+      S21 и живой S29 используют ee5ff5e20 с точным префиксом 188.
+      Конечная граница переведена на 212. Исторические клиенты
+      11f85319 и 0f3e9ec0 остаются источниками отдельных SQL-проб.
+  - id: R6-B2
+    result: retained
+    predicate: >-
+      Действующие границы снятия аудита 20261228044114 и ограждения
+      20261228044116 → 20261228044115 сохранены.
+  - id: R4-B2
+    result: retained
+    predicate: >-
+      S28 сохраняет обе проверки пригодности адресата, правило Р2
+      kaname#458, срок от приёма и парные проверки HTTP, кода и письма.
+
+non_blocking: []
+
+checks:
+  - id: migration_lineage
+    result: pass
+    evidence: >-
+      Сверены 212 миграций и исторические 27 соответствий имён и blob.
+      Каталоги рабочих источников образуют префиксы 158, 166, 188,
+      210 и 211. Каталоги base_commit и content_commit одинаковы
+      и содержат 212 SQL. Продуктовый Go-код читателя v3
+      совпадает между df3d43f0 и df040c5b. Границы 198, 208, 210,
+      211 и 212 соответствуют каталогу.
+  - id: projection_requirements
+    result: specified
+    evidence: >-
+      П2 и S12б–S12в задают границы разрешённой проекции, строгие
+      зависимости, первое и следующее поколения, контроли бюджета и
+      потери аренды, исчезновение функций при Down и результат по правам.
+      S20 и S20а задают читателя и квитанции для смешанного состава
+      и восстановленного аккаунта.
+  - id: upgrade_report_controls
+    result: checked_on_synthetic_input
+    evidence: >-
+      В дереве content_commit предыдущий invitation suffix отвергает
+      212 до чтения двух синтетических отчётов. Для проверки границ
+      использована незаписанная версия previous-image.sh из
+      fix100 на df040c5b5d607d6cb10297a15373f2ea6595eb0e с SHA-256
+      7dc0eae52a54b346efb3bf607fb421bd2810607da164db201ec7b073d78c63a2.
+      verify-active-active-upgrade.sh имел SHA-256
+      bc0f92c2b5d7dca2c48ba64d4b131153f07efa55ba2a6dfe6861a7e01bcc5bef.
+      Пара 158 и 166 принята. Пропуск 166 и различный размер
+      конечного каталога отвергнуты. Вход сформирован синтетически.
+  - id: implementation_execution
+    result: not_executed
+    evidence: >-
+      Выполнены локальные проверки документа, исходников, дерева Git
+      и синтетического текстового отчёта. PostgreSQL, Kind и CI
+      в этом круге не запускались.
+
+event_body: acceptance-reviewer · CHANGES_REQUESTED · aeef7bbbadcb73ca21f55378a1a2cb06cdef557ff898e3fd3c92576e64fa9b29
+event:
+  status: not_performed
+  published: false
