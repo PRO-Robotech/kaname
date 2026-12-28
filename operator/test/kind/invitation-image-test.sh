@@ -125,6 +125,31 @@ for mode in invitation role-output; do
   done
 done
 
+cp "$temp/operation" "$temp/new-suffix"
+printf '100644 blob %040d\t20261228044329_registration_siem.sql\n' 8 >> "$temp/new-suffix"
+printf '100644 blob %040d\t20261228044332_provider_replacement_order.sql\n' 9 >> "$temp/new-suffix"
+sed '209d' "$temp/new-suffix" > "$temp/skipped-siem"
+sed '209s/registration_siem/other/' "$temp/new-suffix" > "$temp/renamed-siem"
+sed '210s/provider_replacement_order/other/' "$temp/new-suffix" > "$temp/renamed-provider"
+sed '210s/blob [0-9a-f]*/blob 123/' "$temp/new-suffix" > "$temp/malformed-provider"
+for mode in invitation role-output operation; do
+  case "$mode" in
+    invitation) predecessor="$temp/old" ;;
+    role-output) predecessor="$temp/retention" ;;
+    operation) predecessor="$temp/binding-certificate" ;;
+  esac
+  compare_migrations "$predecessor" "$temp/new-suffix"
+  for bad in skipped-siem renamed-siem renamed-provider malformed-provider; do
+    reject_pair "$predecessor" "$temp/$bad" "$mode-$bad"
+  done
+done
+
+mode=compatible
+compare_migrations "$temp/new-suffix" "$temp/new-suffix"
+reject_pair "$temp/operation" "$temp/new-suffix" mixed-old-schema
+sed '210s/blob [0-9a-f]*/blob 0000000000000000000000000000000000000000/' "$temp/new-suffix" > "$temp/mixed-provider-drift"
+reject_pair "$temp/mixed-provider-drift" "$temp/new-suffix" mixed-provider-content-drift
+
 write_s26_report() {
   printf '    active_active_upgrade_integration_test.go:117: PostgreSQL 16.14: S26 from %s (%s installed), %s migrations from %s through %s, %s final schema entries\n' "$@"
 }
@@ -136,58 +161,58 @@ reject_upgrade() {
   fi
 }
 
-operation=$(cat "$temp/operation")
-write_s26_report 65c18ba 158 50 20261223170000 20261228044326 931 > "$temp/report-158"
-write_s26_report a8482f5 166 42 20261228044050 20261228044326 931 > "$temp/report-166"
+release=$(cat "$temp/current")
+write_s26_report 65c18ba 158 52 20261223170000 20261228044332 931 > "$temp/report-158"
+write_s26_report a8482f5 166 44 20261228044050 20261228044332 931 > "$temp/report-166"
 cat "$temp/report-158" "$temp/report-166" > "$temp/paired.log"
 cp "$temp/paired.log" "$temp/log"
-verify_active_active_upgrade "$temp/log" "$operation"
+verify_active_active_upgrade "$temp/log" "$release"
 
-for invalid in carrier retention role-output binding-full binding-account binding-confirmation binding-certificate \
+for invalid in operation carrier retention role-output binding-full binding-account binding-confirmation binding-certificate \
   skipped-carrier skipped-retention skipped-role-output skipped-binding-account skipped-binding-confirmation \
   skipped-binding-certificate wrong-certificate-version unexpected-later; do
   reject_upgrade "$(cat "$temp/$invalid")" "manifest-$invalid"
 done
 # Keep the total size fixed while changing each baseline boundary in isolation.
-for boundary in 158 159 166 167 199 208; do
-  manifest=$(sed "${boundary}s/_[a-z_]*\.sql/_wrong.sql/" "$temp/operation")
+for boundary in 158 159 166 167 199 208 209 210; do
+  manifest=$(sed "${boundary}s/_[a-z_]*\.sql/_wrong.sql/" "$temp/current")
   reject_upgrade "$manifest" "manifest-boundary-$boundary"
 done
 # Preserve the version sequence and all boundary entries while changing an
 # interior entry before baseline 158 or between the two baselines.
 for interior in 80 162; do
-  manifest=$(sed "${interior}s/blob [0-9a-f]*/blob 0000000000000000000000000000000000000000/" "$temp/operation")
+  manifest=$(sed "${interior}s/blob [0-9a-f]*/blob 0000000000000000000000000000000000000000/" "$temp/current")
   reject_upgrade "$manifest" "manifest-content-$interior"
-  manifest=$(sed "${interior}s/_.*\.sql$/_wrong.sql/" "$temp/operation")
+  manifest=$(sed "${interior}s/_.*\.sql$/_wrong.sql/" "$temp/current")
   reject_upgrade "$manifest" "manifest-filename-$interior"
 done
 
 cp "$temp/report-158" "$temp/log"
-reject_upgrade "$operation" missing-report-166
+reject_upgrade "$release" missing-report-166
 cp "$temp/report-166" "$temp/log"
-reject_upgrade "$operation" missing-report-158
+reject_upgrade "$release" missing-report-158
 cat "$temp/report-166" "$temp/report-158" > "$temp/log"
-reject_upgrade "$operation" reversed-reports
+reject_upgrade "$release" reversed-reports
 for baseline in 158 166; do
   cat "$temp/paired.log" "$temp/report-$baseline" > "$temp/log"
-  reject_upgrade "$operation" "duplicate-report-$baseline"
+  reject_upgrade "$release" "duplicate-report-$baseline"
 done
 printf '    active_active_upgrade_integration_test.go:114: PostgreSQL 16.14: 42 migrations from 20261228044050 through 20261228044326, 931 final schema entries\n' > "$temp/stale.log"
 cp "$temp/stale.log" "$temp/log"
-reject_upgrade "$operation" obsolete-evidence
+reject_upgrade "$release" obsolete-evidence
 cat "$temp/paired.log" "$temp/stale.log" > "$temp/log"
-reject_upgrade "$operation" stale-and-current-observations
+reject_upgrade "$release" stale-and-current-observations
 
 for change in \
   '1s/65c18ba/a8482f5/' '2s/a8482f5/65c18ba/' \
   '1s/(158 installed)/(166 installed)/' '2s/(166 installed)/(158 installed)/' \
-  '1s/50 migrations/49 migrations/' '2s/42 migrations/41 migrations/' \
+  '1s/52 migrations/50 migrations/' '2s/44 migrations/42 migrations/' \
   '1s/from 20261223170000/from 20261228044050/' '2s/from 20261228044050/from 20261223170000/' \
-  '1s/through 20261228044326/through 20261228044323/' '2s/through 20261228044326/through 20261228044323/' \
+  '1s/through 20261228044332/through 20261228044326/' '2s/through 20261228044332/through 20261228044326/' \
   '1s/931 final/0 final/' '2s/931 final/0 final/' '2s/931 final/932 final/' \
   '1s/PostgreSQL 16.14/PostgreSQL 15.14/' '2s/PostgreSQL 16.14/PostgreSQL 16.15/'; do
   sed "$change" "$temp/paired.log" > "$temp/log"
-  reject_upgrade "$operation" "$change"
+  reject_upgrade "$release" "$change"
 done
 
 printf 'Invitation image lineage and paired PostgreSQL upgrade evidence passed\n'

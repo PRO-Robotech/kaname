@@ -12,6 +12,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -41,11 +42,12 @@ func checkManagedUpAfterPostmasterRestart(t *testing.T, withBootstrap bool) {
 		t.Fatal("invalid fixture restart phase")
 	}
 	const (
-		template     = "managed_up_restart"
-		runtime      = "managed_restart_runtime"
-		writer       = "managed_restart_writer"
-		password     = "managed_restart_fixture"
-		installation = "managed-restart-installation"
+		previousVersion int64 = 20261228044323
+		template              = "managed_up_restart"
+		runtime               = "managed_restart_runtime"
+		writer                = "managed_restart_writer"
+		password              = "managed_restart_fixture"
+		installation          = "managed-restart-installation"
 	)
 	database := template
 	if !withBootstrap {
@@ -82,6 +84,21 @@ func checkManagedUpAfterPostmasterRestart(t *testing.T, withBootstrap bool) {
 	runtimeURL, writerURL := *ownerURL, *ownerURL
 	runtimeURL.User, writerURL.User = url.UserPassword(runtime, password), url.UserPassword(writer, password)
 	ctx := t.Context()
+	versions, err := readOperationManifestFile(filepath.Join(filepath.Dir(marker), operationManifestName))
+	previous := slices.Index(versions, previousVersion)
+	if err != nil || previous < 0 || previous+1 >= len(versions) || versions[previous+1] != operationMigrationVersion {
+		t.Fatal("fixture did not provide the released migration manifest with the operation predecessor")
+	}
+	requireHistory := func(t *testing.T, observer *pgx.Conn, expected []int64) {
+		t.Helper()
+		var applied []int64
+		err := observer.QueryRow(t.Context(), `SELECT ARRAY(
+			SELECT version_id FROM ONLY public.goose_db_version
+			WHERE version_id>0 AND is_applied ORDER BY id)`).Scan(&applied)
+		if err != nil || !slices.Equal(applied, expected) {
+			t.Fatalf("fixture did not retain the exact applied journal through version %d: %v", expected[len(expected)-1], err)
+		}
+	}
 	roleFile, logFile := filepath.Join(local, database+"-runtime-role"), filepath.Join(local, database+"-termination")
 	if phase == "before" {
 		admin := connect(t, baseDSN)
@@ -90,7 +107,7 @@ func checkManagedUpAfterPostmasterRestart(t *testing.T, withBootstrap bool) {
 			execSQL(t, admin, "CREATE DATABASE "+database)
 			owner := connect(t, ownerURL.String())
 			execSQL(t, owner, dborigin.BootstrapSQL(installation))
-			cmd := migratorCommand(ctx, ownerURL.String(), "", "up", "--target=20261228044323")
+			cmd := migratorCommand(ctx, ownerURL.String(), "", "up", fmt.Sprintf("--target=%d", previousVersion))
 			cmd.Path, cmd.Args[0] = executable, executable
 			if err := runMigratorCommand(ctx, cmd, "prepare the previous released schema"); err != nil {
 				t.Fatal(err)
@@ -100,6 +117,7 @@ func checkManagedUpAfterPostmasterRestart(t *testing.T, withBootstrap bool) {
 			execSQL(t, admin, "CREATE DATABASE "+database+" TEMPLATE "+template)
 			execSQL(t, connect(t, ownerURL.String()), "DROP SCHEMA kaname_bootstrap CASCADE")
 		}
+		requireHistory(t, connect(t, ownerURL.String()), versions[:previous+1])
 		evidence, err := checkConnection(ctx, runtimeURL.String(), runtimeDatabaseRole)
 		if err != nil || evidence.Continuity.HasBootstrap != withBootstrap ||
 			evidence.Continuity.SystemID == 0 || evidence.Continuity.Timeline == "" {
@@ -119,11 +137,8 @@ func checkManagedUpAfterPostmasterRestart(t *testing.T, withBootstrap bool) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	versions, err := readOperationManifestFile(filepath.Join(filepath.Dir(marker), operationManifestName))
-	if err != nil || len(versions) == 0 {
-		t.Fatal("fixture did not provide the released migration manifest")
-	}
 	observer := connect(t, ownerURL.String())
+	requireHistory(t, observer, versions[:previous+1])
 	access, err := scanDatabaseAccess(observer.QueryRow(ctx, databaseAccessQuery))
 	if err != nil {
 		t.Fatal(err)
@@ -135,6 +150,12 @@ func checkManagedUpAfterPostmasterRestart(t *testing.T, withBootstrap bool) {
 	}
 	if oldRuntime.Target.PostmasterMicros >= owner.Target.PostmasterMicros || oldRuntime.Target.DatabaseOID != owner.Target.DatabaseOID {
 		t.Fatal("fixture did not restart the original PostgreSQL server")
+	}
+	if oldRuntime.Target.Host != owner.Target.Host || oldRuntime.Target.Port != owner.Target.Port {
+		t.Fatal("the isolated restart fixture changed the PostgreSQL server address or port")
+	}
+	if oldRuntime.Continuity != owner.Continuity || oldRuntime.Continuity != executor.Continuity {
+		t.Fatal("the restart fixture changed system identity, WAL timeline or database provenance")
 	}
 
 	protected := func(t *testing.T, evidence databaseEvidence, run func(context.Context, *managedUpHandoff) error) error {
@@ -245,6 +266,7 @@ func checkManagedUpAfterPostmasterRestart(t *testing.T, withBootstrap bool) {
 	}); err != nil {
 		t.Fatal(err)
 	}
+	requireHistory(t, observer, versions)
 	var pending bool
 	if err := observer.QueryRow(ctx, `SELECT response_review_pending AND operation_approved_epoch IS NULL
 		FROM ONLY kaname.delivery_protocol WHERE singleton`).Scan(&pending); err != nil || !pending {

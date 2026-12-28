@@ -839,12 +839,44 @@ SELECT provider_id, sva_id, subject, object_revision
 			if oldProvider != in.ProviderID || oldSva != string(in.SvaID) || oldSub != in.Subject {
 				return workloadfed.ErrReplacementMismatch
 			}
+			nextRev = oldRev + 1
+		}
+
+		// KEY SHARE keeps the parents present but does not freeze their
+		// non-key fields. Recheck this exact generation and all five deadlines
+		// with the database clock. NULL deadlines are unbounded.
+		checkCurrent := func() error {
+			var live bool
+			err := tx.QueryRow(ctx, `
+SELECT EXISTS (
+    SELECT FROM kaname.external_issuers i
+      JOIN kaname.external_issuer_policies p ON p.provider_id = i.id AND p.account_id = i.account_id
+      JOIN kaname.external_issuer_keyset_snapshots s
+        ON s.provider_id = p.provider_id AND s.policy_version = p.version AND s.generation = p.active_generation
+     WHERE i.id = $1 AND p.version = $2 AND p.active_generation = $3
+       AND i.account_id = $4 AND i.purpose = $5 AND i.state = $6 AND p.digest = $7
+       AND COALESCE(LEAST(i.not_after, p.not_after, s.stale_after,
+                          $8::timestamptz, $9::timestamptz) > clock_timestamp(), true)
+)`, in.ProviderID, in.PolicyVersion, activeGen, issuerAccount, issuerPurpose, issuerState,
+				policyDigest, in.ExpiresAt, in.NotAfter).Scan(&live)
+			if err != nil {
+				return wrapPgErr(err, "ExternalIssuerKeysetSnapshot", in.ProviderID)
+			}
+			if !live {
+				return workloadfed.ErrChainInactive
+			}
+			return nil
+		}
+		if err := checkCurrent(); err != nil {
+			return err
+		}
+
+		if in.ReplacesKeyID != "" {
 			if _, err := tx.Exec(ctx, `
 DELETE FROM kaname.service_account_oauth_clients
  WHERE id = $1 AND sva_id = $2`, string(in.ReplacesKeyID), string(in.SvaID)); err != nil {
 				return wrapPgErr(err, "SAOAuthClient", string(in.ReplacesKeyID))
 			}
-			nextRev = oldRev + 1
 			if err := insertInvalidationEventTx(ctx, tx, workloadfed.InvalidationBindingRevoked, issuerAccount, string(in.ReplacesKeyID), nextRev); err != nil {
 				return err
 			}
@@ -905,6 +937,11 @@ RETURNING created_at`,
 			return err
 		}
 
+		// The credential quota trigger and audit may both wait. On expiry,
+		// roll back the provisional writes before publishing an issue receipt.
+		if err := checkCurrent(); err != nil {
+			return err
+		}
 		out = workloadfed.SubjectBinding{
 			CredentialID:       string(in.CredentialID),
 			ProviderID:         in.ProviderID,

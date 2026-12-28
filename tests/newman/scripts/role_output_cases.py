@@ -42,7 +42,11 @@ EXPECTED_SUBTESTS = {
     "TestRoleOutputReservationUpgrade": (
         "predecessor-drift", "active-writer-and-up", "installed-drift", "down-up-live-audit",
     ),
+    "TestRegistrationSIEMMigrationRefusesQueuedV2": ("up", "down"),
+    "TestRegistrationSIEMMigrationRetriesLegacyV1": (),
     "TestRoleOutputWriterCatalog": (
+        "siem-callback-pairs", "siem-callback-pairs/previous-guard-current-event",
+        "siem-callback-pairs/current-guard-previous-event",
         "old-complete", "old-with-helper", "new-without-helper", "new-complete",
         "entry-body-drift", "helper-body-drift", "entry-public-acl", "entry-foreign-acl",
         "helper-public-acl", "helper-foreign-acl", "entry-owner-acl", "helper-owner-acl",

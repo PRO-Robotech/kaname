@@ -148,14 +148,9 @@ func (p *SAKeyIssueWriter) IssueSAKey(ctx context.Context, actor domain.Subject,
 		return zero, err
 	}
 	audit := newAuditEventID()
-	conn, err := policy.repo.master.Acquire(ctx)
-	if err != nil {
-		return zero, err
-	}
-	defer conn.Release()
 	var persisted domain.ServiceAccountOAuthClient
 	err = executePreparedAttempts(ctx, func(attempt context.Context) (*preparedSAKeyIssue, error) {
-		return p.open(attempt, conn, actor, row.SvaID, image, trust, audit)
+		return p.open(attempt, actor, row.SvaID, image, trust, audit, nil)
 	}, func(attempt context.Context, prepared *preparedSAKeyIssue) error {
 		var applyErr error
 		persisted, applyErr = prepared.apply(attempt, policy.bundle)
@@ -224,14 +219,22 @@ SELECT purpose, COALESCE(profile, '') FROM kaname.external_issuers WHERE id = $1
 		return zero, err
 	}
 	audit := newAuditEventID()
-	conn, err := policy.repo.master.Acquire(ctx)
-	if err != nil {
-		return zero, err
-	}
-	defer conn.Release()
 	var persisted domain.ServiceAccountOAuthClient
+	var pending *providerRefReplacementConflict
+	var retryDeadline *time.Time
 	err = executePreparedAttempts(ctx, func(attempt context.Context) (*preparedSAKeyIssue, error) {
-		return p.open(attempt, conn, actor, row.SvaID, image, trust, audit)
+		// Only the bounded executor may start another attempt. By then the
+		// failed transaction has rolled back and returned its connection.
+		if pending != nil {
+			if err := p.waitProviderRefReplacement(attempt, pending, row.SvaID, spec); err != nil {
+				return nil, err
+			}
+			retryDeadline = spec.NotAfter
+			pending = nil
+		}
+		prepared, err := p.open(attempt, actor, row.SvaID, image, trust, audit, retryDeadline)
+		pending, _ = err.(*providerRefReplacementConflict)
+		return prepared, err
 	}, func(attempt context.Context, prepared *preparedSAKeyIssue) error {
 		var applyErr error
 		persisted, applyErr = prepared.apply(attempt, policy.bundle)
@@ -244,6 +247,36 @@ SELECT purpose, COALESCE(profile, '') FROM kaname.external_issuers WHERE id = $1
 		return zero, saKeyIssueError(err, row)
 	}
 	return persisted, nil
+}
+
+const (
+	providerRefReplacementCredentialBusy = "sa_key_provider_ref_replacement_credential_busy"
+	providerRefReplacementBindingBusy    = "sa_key_provider_ref_replacement_busy"
+)
+
+// Only prewait can mark a contention that is safe to wait on after rollback.
+type providerRefReplacementConflict struct{ *pgconn.PgError }
+
+func (e *providerRefReplacementConflict) Unwrap() error { return e.PgError }
+
+func (p *SAKeyIssueWriter) waitProviderRefReplacement(
+	ctx context.Context, busy *providerRefReplacementConflict, target domain.ServiceAccountID, spec ProviderRefBindingSpec,
+) error {
+	// The execution LOGIN has already returned its connection. Wait through
+	// the runtime LOGIN in one implicit transaction, then discard its result.
+	// This takes no other row locks and the next attempt prepares from scratch.
+	if busy.ConstraintName == providerRefReplacementCredentialBusy {
+		_, err := p.login.shared.master.Exec(ctx, `
+SELECT 1 FROM ONLY kaname.service_account_oauth_clients
+ WHERE id=$1 AND sva_id=$2 AND credential_kind='FEDERATED' AND trust_format='PROVIDER_REF'
+   FOR UPDATE`, spec.ReplacesKeyID, target)
+		return wrapPgErr(err, "SAOAuthClient", string(spec.ReplacesKeyID))
+	}
+	_, err := p.login.shared.master.Exec(ctx, `
+SELECT 1 FROM ONLY kaname.federated_subject_bindings
+ WHERE credential_id=$1 AND sva_id=$2 AND provider_id=$3 AND subject=$4
+   FOR UPDATE`, spec.ReplacesKeyID, target, spec.ProviderID, spec.Subject)
+	return wrapPgErr(err, "FederatedSubjectBinding", string(spec.ReplacesKeyID))
 }
 
 func encodeProviderRefSAKeyIssue(row domain.ServiceAccountOAuthClient, spec ProviderRefBindingSpec) ([]byte, []byte, error) {
@@ -331,6 +364,7 @@ func encodeSAKeyIssue(row domain.ServiceAccountOAuthClient) ([]byte, []byte, err
 
 type preparedSAKeyIssue struct {
 	*authorityWriteTx
+	conn    *pgxpool.Conn
 	plan    *policyPlan
 	restore *serviceAccountRestoreSnapshot
 	cluster *serviceAccountStateClusterGrant
@@ -338,9 +372,31 @@ type preparedSAKeyIssue struct {
 	target  domain.ServiceAccountID
 }
 
-func (p *SAKeyIssueWriter) open(ctx context.Context, conn *pgxpool.Conn, actor domain.Subject, target domain.ServiceAccountID,
-	image, trust []byte, audit string) (_ *preparedSAKeyIssue, err error) {
+func (p *preparedSAKeyIssue) Commit(ctx context.Context) error {
+	if err := p.authorityWriteTx.Commit(ctx); err != nil {
+		return err // The caller still owns rollback and release.
+	}
+	p.conn.Release()
+	return nil
+}
+
+func (p *preparedSAKeyIssue) Rollback(ctx context.Context) error {
+	defer p.conn.Release()
+	return p.authorityWriteTx.Rollback(ctx)
+}
+
+func (p *SAKeyIssueWriter) open(ctx context.Context, actor domain.Subject, target domain.ServiceAccountID,
+	image, trust []byte, audit string, retryDeadline *time.Time) (prepared *preparedSAKeyIssue, err error) {
 	policy := p.login.policy
+	conn, err := policy.repo.master.Acquire(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer func() {
+		if prepared == nil {
+			conn.Release()
+		}
+	}()
 	if preparedPolicyPopulationRetry(ctx) {
 		if err := awaitSnapshotWriters(ctx, conn); err != nil {
 			return nil, err
@@ -351,10 +407,7 @@ func (p *SAKeyIssueWriter) open(ctx context.Context, conn *pgxpool.Conn, actor d
 		return nil, err
 	}
 	plan, restore, cluster, err := stageSAKeyIssue(ctx, policy, snapshot, actor, target)
-	if cleanup := policyRollback(ctx, snapshot); cleanup != nil {
-		return nil, errors.Join(err, cleanup)
-	}
-	if err != nil {
+	if err = shared.RollbackOperationAttempt(ctx, snapshot, err); err != nil {
 		return nil, err
 	}
 	intent := plan.intent(policy.bundle)
@@ -366,8 +419,8 @@ func (p *SAKeyIssueWriter) open(ctx context.Context, conn *pgxpool.Conn, actor d
 		return nil, err
 	}
 	defer func() {
-		if err != nil {
-			err = preparedEntryFailure(err, policyRollback(ctx, tx))
+		if prepared == nil {
+			err = shared.RollbackOperationAttempt(ctx, tx, err)
 		}
 	}()
 	w, err := p.enter(ctx, tx, intent, plan, target)
@@ -377,10 +430,26 @@ func (p *SAKeyIssueWriter) open(ctx context.Context, conn *pgxpool.Conn, actor d
 	if err = policy.protectPolicyPlan(ctx, w, plan); err != nil {
 		return nil, err
 	}
+	if retryDeadline != nil {
+		// The first prewait accepted this absolute deadline. The SQL input
+		// check compares it with the new transaction start on retry. Report
+		// expiration during contention separately from invalid initial input.
+		var expired bool
+		if err := w.tx.QueryRow(ctx, `SELECT transaction_timestamp() >= $1::timestamptz`, *retryDeadline).Scan(&expired); err != nil {
+			return nil, err
+		}
+		if expired {
+			return nil, workloadfed.ErrChainInactive
+		}
+	}
 	id := policy.bundle.Identity()
 	_, err = w.tx.Exec(ctx, `SELECT kaname.authority_sa_key_issue_prewait_v1($1::jsonb,$2::jsonb,$3,$4,$5,$6::oid,$7,$8,$9,$10,$11,$12)`,
 		image, trust, string(actor.Type), string(actor.ID), audit, p.login.runtimeOID, p.login.runtimeName, id.ModelID, id.CatalogID, id.ProjectorVersion, p.revision, p.digest)
 	if err != nil {
+		if pgErr, ok := err.(*pgconn.PgError); ok && pgErr.Code == "40001" &&
+			(pgErr.ConstraintName == providerRefReplacementCredentialBusy || pgErr.ConstraintName == providerRefReplacementBindingBusy) {
+			return nil, &providerRefReplacementConflict{pgErr}
+		}
 		return nil, err
 	}
 	if err = chargeNativePolicyBudget(plan.nativeBudget, 1, 1); err != nil {
@@ -414,7 +483,9 @@ func (p *SAKeyIssueWriter) open(ctx context.Context, conn *pgxpool.Conn, actor d
 	if err = w.requireActiveEffect(ctx, account, plan.nativeBudget); err != nil {
 		return nil, err
 	}
-	return &preparedSAKeyIssue{w, plan, restore, cluster, actor, target}, nil
+	return &preparedSAKeyIssue{
+		authorityWriteTx: w, conn: conn, plan: plan, restore: restore, cluster: cluster, actor: actor, target: target,
+	}, nil
 }
 
 func stageSAKeyIssue(ctx context.Context, policy *GrantPolicyWriters, tx pgx.Tx, actor domain.Subject, target domain.ServiceAccountID) (
@@ -530,6 +601,9 @@ func credentialReachableSAKeyBindings(sources []grantsource.BindingSource) []gra
 }
 
 func saKeyIssueError(err error, row domain.ServiceAccountOAuthClient) error {
+	if preparedCleanupFailed(err) {
+		return errors.Join(iamerr.ErrUnavailable, err)
+	}
 	if errors.Is(err, iamerr.ErrPermissionDenied) || errors.Is(err, iamerr.ErrFailedPrecondition) ||
 		errors.Is(err, iamerr.ErrNotFound) {
 		return err
@@ -589,7 +663,7 @@ SELECT current_user=session_user AND EXISTS(
     AND p.proargmodes IS NULL AND p.proallargtypes IS NULL
     AND p.pronargdefaults=0 AND p.provariadic=0 AND p.prosupport=0
     AND p.proconfig=ARRAY['search_path=pg_catalog, pg_temp'] AND p.prosqlbody IS NULL AND p.probin IS NULL
-    AND encode(sha256(convert_to(p.prosrc,'UTF8')),'hex')='cc8811def1f89d40e6f4d3652fd27f15a8f3b802d78ec786a0893707083942ad'
+    AND encode(sha256(convert_to(p.prosrc,'UTF8')),'hex')='f191a979652588e8576de1744c900346eeab1722fd6e10293dfe6ef31cdd60d2'
     AND has_function_privilege(p.oid,'EXECUTE')
     AND NOT EXISTS(SELECT FROM pg_catalog.pg_proc a WHERE a.pronamespace=n.oid AND a.proname=p.proname AND a.oid<>p.oid)
     AND NOT EXISTS(SELECT FROM aclexplode(coalesce(p.proacl,acldefault('f',p.proowner))) a

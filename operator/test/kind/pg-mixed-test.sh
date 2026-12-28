@@ -228,7 +228,9 @@ expect_failure pg_mixed_review_pair 11111111-1111-1111-1111-111111111111 2222222
   pg_admin() {
     case "$1" in
       *'version_id=20261228044317'*'count(*)=207 AND max(version_id)=20261228044323'*'version_id=20261228044320'*'version_id=20261228044323'*'publication_v2'*'publication_v3'*'publication_v4'*|\
-      *'version_id=20261228044317'*'count(*)=208 AND max(version_id)=20261228044326'*'version_id=20261228044320'*'version_id=20261228044323'*'publication_v2'*'publication_v3'*'publication_v4'*)
+      *'version_id=20261228044317'*'count(*)=208 AND max(version_id)=20261228044326'*'version_id=20261228044320'*'version_id=20261228044323'*'publication_v2'*'publication_v3'*'publication_v4'*|\
+      *'version_id=20261228044317'*'count(*)=209 AND max(version_id)=20261228044329'*'version_id=20261228044320'*'version_id=20261228044323'*'publication_v2'*'publication_v3'*'publication_v4'*|\
+      *'version_id=20261228044317'*'count(*)=210 AND max(version_id)=20261228044332'*'version_id=20261228044320'*'version_id=20261228044323'*'publication_v2'*'publication_v3'*'publication_v4'*)
         printf '%s\n' "$schema_result" ;;
       *"a.name=f.name"*"u.email='kind-0123456789abcdef@kaname.example.test'"*"b.role_id='rol72122ce96bfec66e2'"*'HAVING count(*)=2'*)
         printf '%s\n' "$account_result" ;;
@@ -260,7 +262,10 @@ expect_failure pg_mixed_review_pair 11111111-1111-1111-1111-111111111111 2222222
   expect_failure pg_mixed_account_create_pair previous previous "$run" "$schema"
   expect_failure pg_mixed_account_create_pair current previous "$run" "$schema"
   expect_failure pg_mixed_account_create_boundary 20261228044320
-  test "$(pg_mixed_account_create_boundary 20261228044326)" = "$schema_result"
+  for supported in 20261228044326 20261228044329 20261228044332; do
+    test "$(pg_mixed_account_create_boundary "$supported")" = "$schema_result"
+  done
+  expect_failure pg_mixed_account_create_boundary 20261228044335
   schema_result=''
   expect_failure pg_mixed_account_create_pair previous current "$run" "$schema"
   schema_result='100:100:'

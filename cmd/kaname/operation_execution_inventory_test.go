@@ -613,6 +613,7 @@ pg/reset_second_factor_staged.go#ResetSecondFactorWriter.ApplyOperation effect(t
 pg/role_gen1_execute.go#enrolledRoleMutations.execute effect(a.tx):return@executePreparedAttempts#3
 pg/sa_key_issue_writer.go#SAKeyIssueWriter.IssueSAKey issue(prepared.tx):return@executePreparedAttempts#3
 pg/sa_key_issue_writer.go#SAKeyIssueWriter.IssueProviderRefSAKey issue(prepared.tx):return@executePreparedAttempts#3
+pg/sa_key_issue_writer.go#SAKeyIssueWriter.open operation-rollback operation-rollback
 pg/workload_federation_repo.go#WorkloadFederationRepo.IssueProviderRefBinding issue(tx):return@r.withProviderBinding#4
 pg/workload_federation_repo.go#WorkloadFederationRepo.RevokeProviderRefBinding result(tx):return@r.withProviderBinding#4
 pg/workload_federation_repo.go#WorkloadFederationRepo.providerBindingAttempt operation-rollback commit(tx):checked
@@ -777,10 +778,11 @@ var operationInventoryEffects = []operationInventoryBoundary{
 	{site: "api/role/delete.go#DeleteRoleUseCase.doDelete", calls: []string{"w.RolesW().Delete", "w.EmitAuditEvent"}},
 	{site: "api/sa_keys/usecases.go#IssueSAKeyUseCase.Execute", ordered: []string{"u.opsRepo.Create", "shared.CheckCredentialAdmission", "shared.RunOperation", "shared.WithIssueAdmission", "u.doIssueProviderRef", "u.doIssueFederated"}},
 	{site: "api/sa_keys/provider_ref.go#IssueSAKeyUseCase.doIssueProviderRef", ordered: []string{"shared.NewIssueWitness", "u.providerRefWriter.IssueProviderRefSAKey", "witness.Resolve", "u.workloadFed.IssueProviderRefBinding", "witness.Resolve"}},
-	{site: "pg/sa_key_issue_writer.go#SAKeyIssueWriter.IssueProviderRefSAKey", ordered: []string{"executePreparedAttempts", "prepared.apply", "shared.RecordIssue"}},
+	{site: "pg/sa_key_issue_writer.go#SAKeyIssueWriter.IssueProviderRefSAKey", ordered: []string{"executePreparedAttempts", "p.waitProviderRefReplacement", "p.open", "prepared.apply", "shared.RecordIssue"}},
+	{site: "pg/sa_key_issue_writer.go#SAKeyIssueWriter.open", ordered: []string{"stageSAKeyIssue", "shared.RollbackOperationAttempt", "conn.BeginTx", "shared.RollbackOperationAttempt", "p.enter"}},
 	{site: "pg/workload_federation_repo.go#WorkloadFederationRepo.withProviderBinding", ordered: []string{"r.providerBindingAttempt", "r.pool.Exec"}, literals: []string{"FROM kaname.federated_subject_bindings", "FOR UPDATE"}},
 	{site: "pg/workload_federation_repo.go#WorkloadFederationRepo.providerBindingAttempt", ordered: []string{"r.pool.BeginTx", "shared.RollbackOperationAttempt", "apply", "tx.Commit"}},
-	{site: "pg/workload_federation_repo.go#WorkloadFederationRepo.IssueProviderRefBinding", ordered: []string{"r.withProviderBinding", "insertAuditEventTx", "shared.RecordIssue"}},
+	{site: "pg/workload_federation_repo.go#WorkloadFederationRepo.IssueProviderRefBinding", ordered: []string{"r.withProviderBinding", "checkCurrent", "insertAuditEventTx", "checkCurrent", "shared.RecordIssue"}},
 	{site: "pg/workload_federation_repo.go#WorkloadFederationRepo.RevokeProviderRefBinding", ordered: []string{"r.withProviderBinding", "insertInvalidationEventTx", "insertAuditEventTx", "shared.SAKeyRevocationReceipt", "shared.RecordOperationResult"}},
 	{site: "api/sa_keys/usecases.go#IssueSAKeyUseCase.commitMapping", calls: []string{"u.issueWriter.IssueSAKey", "u.repo.Insert", "shared.RecordIssue"}},
 	{site: "api/sa_keys/usecases.go#RevokeSAKeyUseCase.doRevoke", ordered: []string{"u.workloadFed.RevokeProviderRefBinding", "u.repo.DeleteOwnedByID", "u.audit.EmitTx", "shared.SAKeyRevocationReceipt", "shared.RecordOperationResult", "tx.Commit"}},
@@ -846,6 +848,10 @@ func TestOperationExecutionInventoryRejectsMissingAndExtraWiring(t *testing.T) {
 		{
 			name: "cleanup marker is dropped during panic", path: "internal/apps/kaname/shared/operation_rollback.go", function: "RollbackOperationAttempt",
 			before: "if !confirmed {", after: "if confirmed {", finding: "missing ordered transaction step if !confirmed",
+		},
+		{
+			name: "SA issue ignores failed write rollback", path: "internal/repo/kaname/pg/sa_key_issue_writer.go", function: "SAKeyIssueWriter.open",
+			before: "err = shared.RollbackOperationAttempt(ctx, tx, err)", after: "_ = shared.RollbackOperationAttempt(ctx, tx, err)", finding: "missing ordered transaction step err = shared.RollbackOperationAttempt",
 		},
 		{
 			name: "cleanup canceled with caller", path: "internal/apps/kaname/shared/operation_rollback.go", function: "RollbackOperationAttempt",

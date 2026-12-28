@@ -561,6 +561,11 @@ def test_active_active_keeps_one_build_and_six_kind_scenarios(own_job):
         "late-refusal-keeps-verification-and-lease/audit-attempts",
         "another-migration-owner-connection-keeps-fence",
         "unrelated-autovacuum-allows-fence-removal",
+        "registration-siem-queued-v2",
+        "registration-siem-queued-v2/grouped-210-to-208-refuses-before-ddl",
+        "registration-siem-queued-v2/provider-only-210-to-209-keeps-siem",
+        "registration-siem-queued-v2/siem-only-209-to-208-refuses-before-ddl",
+        "registration-siem-queued-v2/siem-only-209-to-208-after-release",
         "binding-suffix",
         "binding-suffix/publication-authority",
         "binding-suffix/publication-authority/one-step",
@@ -598,6 +603,10 @@ def test_active_active_keeps_one_build_and_six_kind_scenarios(own_job):
         "binding-suffix/account-certificate/between-versions-target-keeps-predecessor",
         "binding-suffix/unapplied-predecessor",
         "binding-suffix/late-refusal-keeps-both-migrations",
+        "sealed-source-blocks-every-down",
+        "execution-debt-blocks-every-down/prior",
+        "execution-debt-blocks-every-down/owned",
+        "execution-debt-blocks-every-down/committed",
     ]
     assert 'for phase in "${invitation_rollback[@]}"; do' in start
     assert 'test "$(grep -Fc -- "--- PASS: TestDeliveryRollbackCLIProtectsTheWholeRequestedRange/$phase (" "$RUNNER_TEMP/kaname-delivery-rollback.log")" = 1' in start
@@ -1857,6 +1866,21 @@ def test_kind_requires_each_checked_transition_once(profile, action, required, t
             assert not check(future.replace("previous_epoch_closed=true", "previous_epoch_closed=false", 1))
         assert check(future)
         assert not check(complete)
+
+        for version, migration_file, blob in (
+            ("20261228044329", "registration_siem", "8" * 40),
+            ("20261228044332", "provider_replacement_order", "9" * 40),
+        ):
+            next_report = future.replace("schema_version=20261228044326", f"schema_version={version}")
+            assert not check(next_report)
+            with manifest.open("a") as tree:
+                tree.write(f"100644 blob {blob}\t{version}_{migration_file}.sql\n")
+            assert check(next_report)
+            assert not check(future)
+            if profile == "external":
+                assert not check(next_report.replace("evidence_verified=true", "evidence_verified=false", 1))
+            else:
+                assert not check(next_report.replace("rollback_v3_ack=true", "rollback_v4_ack=true"))
 
 def test_every_kind_job_compares_image_ids_with_the_same_docker_store(own_job):
     # Docker can report a config digest on one runner and a manifest list on another.

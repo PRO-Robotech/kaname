@@ -42,20 +42,23 @@ pg_role_output_observe_up() {
     head_certificate=$(pg_invitation_certificate_catalog_at_head "$schema" \
       "${transition_certificate:-$transition_certificate_previous}" pg_invitation_admin) || return
   fi
+  if (( schema >= pg_invitation_registration_siem )); then
+    pg_invitation_operation_suffix_catalog_matches "$schema" pg_invitation_admin || return
+  fi
 }
 
 pg_role_output_finish_up() {
   local versions=$1 role_outputs=$2 old_image=$3 schema=${1##*$'\n'}
   local pending_protocol pending_certificate pending_history review=''
-  if [[ $schema == "$pg_invitation_operation" ]]; then
+  if (( schema >= pg_invitation_operation )); then
     # Arm AUTH just before releasing the fresh INIT holder. The initializer
-    # applies the operation migration under INIT and waits at AUTH before publishing the rollout.
+    # applies the operation migration and any successors under INIT, then waits at AUTH.
     pg_invitation_lock_start return-auth "$pg_mixed_authority_key" "$pg_lock_namespace" || return
     pg_wait 20 'the AUTH barrier for the operation migration' pg_invitation_lock_state return-auth "$pg_mixed_authority_key" "$pg_lock_namespace" true || return
   fi
   pg_invitation_lock_state upgrade "$pg_lock_key" "$pg_lock_namespace" true || return
   pg_invitation_release upgrade || return
-  if [[ $schema == "$pg_invitation_operation" ]]; then
+  if (( schema >= pg_invitation_operation )); then
     pg_wait 130 'the operation migration committed and the initializer waiting at AUTH' \
       pg_invitation_initializer "$product_image" "$pg_mixed_authority_key" false || return
     pg_role_output_observe_up "$versions" "$role_outputs" true || return
@@ -74,7 +77,7 @@ pg_role_output_finish_up() {
   pg_invitation_rollout "$product_image" "$revision" || return
   pg_wait 75 'the former 202 replicas retiring after Up' pg_mixed_image_retired "$invitation_uid" "$old_image" || return
   pg_role_output_observe_up "$versions" "$role_outputs" "$review" || return
-  if [[ $schema == "$pg_invitation_operation" ]]; then
+  if (( schema >= pg_invitation_operation )); then
     test "$head_certificate" = "$pending_certificate" && test "$latest_history" = "$pending_history" &&
       test "$(pg_invitation_operation_protocol false)" = "$pending_protocol" || return
     operation_protocol=$pending_protocol
@@ -255,14 +258,14 @@ pg_verify_role_output_upgrade() (
   rollback_image_id=$new_id
   pg_invitation_lock_start init "$pg_lock_key" "$pg_lock_namespace"
   pg_wait 20 'the INIT barrier for the candidate rollback' pg_invitation_lock_state init "$pg_lock_key" "$pg_lock_namespace" true
-  if [[ $schema == "$pg_invitation_operation" ]]; then
+  if (( schema >= pg_invitation_operation )); then
     pg_operation_begin_down
   else
     kn patch "kanameinstallation/$pg_invitation_name" --type=merge -p '{"spec":{"restartToken":"role-output-before-down"}}' >/dev/null
     pg_wait 90 'the candidate initializer held for rollback' pg_invitation_initializer "$product_image" "$pg_lock_key" false
   fi
   pg_role_output_down_bindings "$versions" "$latest_history" "$registration" "$carrier" "$reapplied_catalog"
-  if [[ $schema == "$pg_invitation_operation" ]]; then
+  if (( schema >= pg_invitation_operation )); then
     test "$rollback_image" = "$(pg_operation_previous_image)"
     operation_down_fields=" operation_previous=$rollback_sha operation_down_ready=503 operation_down_live=200 operation_down_worker=down operation_down_endpoints=0 operation_return_ready=2"
   fi
@@ -329,7 +332,7 @@ pg_verify_role_output_upgrade() (
   new_peer=$(pg_mixed_ready_pod "$invitation_uid" "$product_image" | jq -er '.items[0].metadata.name')
   pg_invitation_journey "$new_peer" "$new_peer" "$invitation_dir/pki" pg_invitation_admin current role-output
   pg_invitation_applied "$versions"
-  if [[ $schema == "$pg_invitation_operation" ]]; then
+  if (( schema >= pg_invitation_operation )); then
     test "$(pg_invitation_operation_protocol false)" = "$operation_protocol"
     pg_role_output_installation_preserved "$latest_history" "$reapplied_catalog" false
   fi

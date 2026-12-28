@@ -11,6 +11,8 @@ pg_mixed_account_create_boundary() {
   case "$schema" in
     20261228044323) count=207 ;;
     20261228044326) count=208 ;;
+    20261228044329) count=209 ;;
+    20261228044332) count=210 ;;
     *) return 1 ;;
   esac
   pg_admin "SELECT pg_current_snapshot()::text

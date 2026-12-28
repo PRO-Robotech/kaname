@@ -49,6 +49,7 @@ func TestEnrolledSAKeyIssueProviderRefReplacementAndSADisableTrigger(t *testing.
 	exposed := seedSA(t, r.ctx, owner, domain.AccountID(r.a), "sa-pref-exposed")
 	plain := seedSA(t, r.ctx, owner, domain.AccountID(r.a), "sa-pref-plain")
 	receiptTarget := seedSA(t, r.ctx, owner, domain.AccountID(r.a), "sa-pref-receipt")
+	expiryTarget := seedSA(t, r.ctx, owner, domain.AccountID(r.a), "sa-pref-expiry")
 
 	method := groupLifecycleBinding(t, r, r.a, editor, "sa_pref_method", domain.Rule{
 		Module: "iam", Resources: []string{"serviceAccount"}, Verbs: []string{"update"},
@@ -356,6 +357,19 @@ VALUES ($1, $2, $3, 'FEDERATED', 'PROVIDER_REF', ARRAY['https://api.example.test
 	require.NoError(t, r.admin.QueryRow(ctx, `SELECT trust_format FROM kaname.service_account_oauth_clients WHERE id=$1`, meta3.GetKeyId()).Scan(&inlineFormat))
 	require.Equal(t, "INLINE", inlineFormat)
 
+	newWriter := func(t *testing.T, pool *pgxpool.Pool) *kanamepg.SAKeyIssueWriter {
+		t.Helper()
+		roles := groupCreationRoleWriters(t, r, full, pool)
+		writer, err := kanamepg.NewEnrolledSAKeyIssueWriter(ctx, roles, 0, "")
+		require.NoError(t, err)
+		return writer
+	}
+	t.Run("mixed-version-replacement", func(t *testing.T) {
+		testProtectedProviderRefReplacementOrder(t, ctx, r, seat, newWriter, editor, plain.ID, issuer, policyV2)
+	})
+	t.Run("provider-ref-expiry-after-quota-wait", func(t *testing.T) {
+		testProtectedProviderRefExpiryAfterQuotaWait(t, ctx, r, seat, newWriter, editor, expiryTarget.ID)
+	})
 	t.Run("provider-ref-commit-receipt", func(t *testing.T) {
 		ref := &iamv1.FederatedReference{
 			ProviderId: issuer.ID, PolicyVersion: policyV2.Version, PolicyDigest: policyV2.Digest,
@@ -365,11 +379,11 @@ VALUES ($1, $2, $3, 'FEDERATED', 'PROVIDER_REF', ARRAY['https://api.example.test
 			},
 		}
 		testProviderRefIssueCommitReceipt(t, ctx, r, seat, func(executor *pgxpool.Pool) *kanamepg.SAKeyIssueWriter {
-			roles := groupCreationRoleWriters(t, r, full, executor)
-			writer, err := kanamepg.NewEnrolledSAKeyIssueWriter(ctx, roles, 0, "")
-			require.NoError(t, err)
-			return writer
+			return newWriter(t, executor)
 		}, editor, string(receiptTarget.ID), ref)
+	})
+	t.Run("provider-ref-expiry-after-siem-wait", func(t *testing.T) {
+		testProtectedProviderRefExpiryAfterAuditWait(t, ctx, r, seat, newWriter, editor, expiryTarget.ID, issuer, policyV2)
 	})
 }
 

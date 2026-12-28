@@ -2229,6 +2229,11 @@ jobs:
                                late-refusal-keeps-verification-and-lease/audit-attempts
                                another-migration-owner-connection-keeps-fence
                                unrelated-autovacuum-allows-fence-removal
+                               registration-siem-queued-v2
+                               registration-siem-queued-v2/grouped-210-to-208-refuses-before-ddl
+                               registration-siem-queued-v2/provider-only-210-to-209-keeps-siem
+                               registration-siem-queued-v2/siem-only-209-to-208-refuses-before-ddl
+                               registration-siem-queued-v2/siem-only-209-to-208-after-release
                                binding-suffix
                                binding-suffix/publication-authority
                                binding-suffix/publication-authority/one-step
@@ -2414,6 +2419,7 @@ jobs:
                  TestParallelHumanRegistrationWaitsBeforeQueuedGlobal TestParallelHumanRegistrationOrderTransition
                  TestParallelHumanRegistrationAfterWinnerCommitAbort
                  TestParallelHumanRegistrationCarrierCommit
+                 TestParallelHumanRegistrationWithSIEMBudget TestParallelHumanRegistrationSIEMBudgetBusy
                  TestParallelHumanRegistrationOverlapsIndependentAccountWriter
                  TestParallelHumanRegistrationRechecksConcurrentInviteRemoval
                  TestParallelHumanRegistrationRefusesMissingSourceGuard
@@ -2426,6 +2432,7 @@ jobs:
           done
           for profile in gen1-enrolled full; do
             grep -Fq -- "--- PASS: TestParallelHumanRegistrationIndependentApply/$profile (" "$log"
+            grep -Fq -- "--- PASS: TestParallelHumanRegistrationWithSIEMBudget/$profile (" "$log"
             grep -Fq -- "--- PASS: TestParallelHumanRegistrationWaitsBeforeQueuedGlobal/$profile (" "$log"
             for check in early-immediate partial-pair missing-pair; do
               grep -Fq -- "--- PASS: TestParallelHumanRegistrationCarrierCommit/$profile/$check (" "$log"

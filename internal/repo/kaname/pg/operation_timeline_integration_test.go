@@ -126,6 +126,19 @@ func TestOperationTimeline_LostWALPreservesUncertainty(t *testing.T) {
 	workerPool := openSecretSweepReplica(t, workerConfig)
 	ops := operationRecoveryRepo(t, workerPool)
 
+	// Copying the entire cluster can outlast a normal 30 second claim.
+	// Start the physical standby before creating either operation, then
+	// replicate the unmodified claim through WAL on the container socket.
+	runOperationTimelinePostgres(t, ctx, container, "sh", "-ec", `
+		pg_basebackup --host=/var/run/postgresql --port=5432 --username=postgres --pgdata=/tmp/kaname-timeline-standby --wal-method=stream --checkpoint=fast --write-recovery-conf
+		pg_ctl --pgdata=/tmp/kaname-timeline-standby --log=/tmp/kaname-timeline-standby.log --options="-p 5433" --wait start
+	`)
+	require.Eventually(t, func() bool {
+		var streaming bool
+		return standby.QueryRow(ctx, `SELECT pg_is_in_recovery() AND EXISTS
+			(SELECT FROM pg_stat_wal_receiver WHERE status='streaming')`).Scan(&streaming) == nil && streaming
+	}, 5*time.Second, 10*time.Millisecond, "physical standby streams from the test primary before admission")
+
 	const id, waiting = "aa-timeline-lost-wal", "aa-timeline-unclaimed"
 	metadata := secretSweepMessage(t, &iamv1.BlockUserMetadata{UserId: "timeline-user"})
 	for _, operationID := range []string{id, waiting} {
@@ -155,13 +168,23 @@ func TestOperationTimeline_LostWALPreservesUncertainty(t *testing.T) {
 	var claimLSN string
 	require.NoError(t, owner.QueryRow(ctx, `SELECT pg_current_wal_flush_lsn()::text`).Scan(&claimLSN))
 
-	// The standby replays only the WAL included with the physical backup. It
-	// has no primary_conninfo, so the later commit cannot reach it.
-	runOperationTimelinePostgres(t, ctx, container, "sh", "-ec", `
-		pg_basebackup --host=/var/run/postgresql --username=postgres --pgdata=/tmp/kaname-timeline-standby --wal-method=stream --checkpoint=fast
-		touch /tmp/kaname-timeline-standby/standby.signal
-		pg_ctl --pgdata=/tmp/kaname-timeline-standby --log=/tmp/kaname-timeline-standby.log --options="-p 5433" --wait start
-	`)
+	require.Eventually(t, func() bool {
+		var caughtUp bool
+		return standby.QueryRow(ctx, `SELECT pg_last_wal_replay_lsn() >= $1::pg_lsn`, claimLSN).
+			Scan(&caughtUp) == nil && caughtUp
+	}, 5*time.Second, 10*time.Millisecond, "replay the exact claim before disconnecting")
+	// End streaming on this standby only. Observe both the cleared setting
+	// and the absent receiver before the source is allowed to write effects.
+	_, err = standby.Exec(ctx, `ALTER SYSTEM RESET primary_conninfo`)
+	require.NoError(t, err)
+	var reloaded bool
+	require.NoError(t, standby.QueryRow(ctx, `SELECT pg_reload_conf()`).Scan(&reloaded))
+	require.True(t, reloaded)
+	require.Eventually(t, func() bool {
+		var stopped bool
+		return standby.QueryRow(ctx, `SELECT current_setting('primary_conninfo') = ''
+			AND NOT EXISTS (SELECT FROM pg_stat_wal_receiver)`).Scan(&stopped) == nil && stopped
+	}, 5*time.Second, 10*time.Millisecond, "end replication before the unacknowledged commit")
 	var recovering, replayedClaim, disconnected bool
 	var backupSystemID string
 	require.NoError(t, standby.QueryRow(ctx, `
@@ -263,10 +286,15 @@ func TestOperationTimeline_LostWALPreservesUncertainty(t *testing.T) {
 	// Advance the copied deadline through the primary's clock without
 	// replacing the original token or changing any authority or outcome.
 	tag, err := standby.Exec(ctx, `UPDATE ONLY kaname.operations
-		SET execution_due_at=clock_timestamp()-interval '1 second'
-		WHERE id=$1 AND execution_token=$2::uuid`, id, *before.token)
+		SET execution_due_at=clock_timestamp()
+		WHERE id=$1 AND execution_token=$2::uuid
+		  AND execution_started_at<clock_timestamp() AND execution_due_at>clock_timestamp()`, id, *before.token)
 	require.NoError(t, err)
 	require.EqualValues(t, 1, tag.RowsAffected())
+	var due bool
+	require.NoError(t, standby.QueryRow(ctx, `SELECT execution_due_at<=clock_timestamp()
+		FROM ONLY kaname.operations WHERE id=$1`, id).Scan(&due))
+	require.True(t, due)
 	expired := readOperationExecution(t, ctx, standby, id)
 	before.due = expired.due
 	require.Equal(t, before, expired)

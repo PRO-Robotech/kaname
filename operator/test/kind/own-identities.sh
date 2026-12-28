@@ -108,13 +108,17 @@ external_operation_source() {
 }
 
 external_operation_database() {
-  local source=$1 writer delivery ips
+  local source=$1 writer delivery ips versions ledger
+  versions=$(pg_invitation_versions "$revision") || return
+  pg_invitation_verify_versions "$versions" || return
+  (( ${versions##*$'\n'} >= pg_invitation_operation )) || return 1
+  ledger=$(paste -sd, <<< "$versions") || return
   writer=$(jq -er '.writer | strings | select(test("^[a-f0-9]{64}$"))' <<< "$source") || return
   delivery=$(jq -er '.delivery.generation | strings | select(test("^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$"))' <<< "$source") || return
   ips=$(jq -ce '.ips | select(length>0 and all(.[]; strings | test("^[0-9a-fA-F:.]+$")))' <<< "$source") || return
   external_fixture_database "
-    (SELECT count(*)=208 AND count(DISTINCT version_id)=208 AND bool_and(is_applied) AND max(version_id)=20261228044326
-      FROM ONLY goose_db_version WHERE version_id>0)
+    (SELECT array_agg(version_id ORDER BY id)=ARRAY[$ledger]::bigint[] AND bool_and(is_applied)
+      FROM ONLY public.goose_db_version WHERE version_id>0)
     AND EXISTS (SELECT FROM ONLY kaname.delivery_protocol
       WHERE singleton AND leased AND NOT pending AND response_review_pending
         AND generation='$delivery' AND operation_attachment='$writer'

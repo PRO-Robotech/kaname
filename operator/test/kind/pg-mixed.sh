@@ -291,7 +291,7 @@ pg_verify_mixed_version() (
   current_id=$(kn get kanameinstallation/kaname -o 'jsonpath={.status.image}')
   shared_schema=$(pg_invitation_shared_schema)
   next_key=$pg_lock_key
-  if [[ $shared_schema == "$pg_invitation_operation" ]]; then
+  if (( shared_schema >= pg_invitation_operation )); then
     managed=true
     next_key=$pg_mixed_migration_key
     active_delivery=$(pg_mixed_active_delivery)
@@ -326,8 +326,8 @@ pg_verify_mixed_version() (
   pg_recovery_stage "$run" "pod/$endpoint" pg_admin
   recovery_before=$(pg_recovery_snapshot pg_admin)
   if [[ $managed == false && -f $repo/internal/migrations/20261228044112_delivery_protocol.sql ]]; then
-    # Keep the pre-208 handoff on the disposable database. On 208 this scenario
-    # uses the already approved operation epoch. The real cutover from legacy
+    # Keep the pre-208 handoff on the disposable database. Once operation
+    # execution is installed, this scenario uses the already approved epoch. The real cutover from legacy
     # delivery to a pending protocol is exercised by legacy-upgrade.
     delivery_generation=$(pg_admin "BEGIN;
       DO \$hold\$ BEGIN PERFORM pg_advisory_xact_lock($pg_lock_namespace, $pg_lock_key); END; \$hold\$;

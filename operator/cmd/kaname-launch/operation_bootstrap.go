@@ -244,13 +244,51 @@ func (b *operationBootstrap) verifyMigrationProgress(ctx context.Context, tx pgx
 	if err := tx.QueryRow(ctx, "SELECT "+operationLedgerStamp).Scan(&stamp); err != nil || stamp != *proof {
 		return false, err
 	}
-	if phase == "migrated" {
-		return slices.Equal(history, b.versions) && slices.Contains(history, operationMigrationVersion), nil
+	if !matchingOperationHistory(history, b.versions) {
+		return false, nil
 	}
-	if !matchingOperationHistory(history, b.versions) || slices.Contains(history, operationMigrationVersion) {
+	installed := slices.Contains(history, operationMigrationVersion)
+	if phase == "migrated" {
+		if !installed {
+			return false, nil
+		}
+		if len(history) == len(b.versions) {
+			// A prior launcher may already have prepared authority after Up.
+			return true, nil
+		}
+		// The operation migration binds its epoch at its own COMMIT. Later
+		// migrations still have to commit before authority setup can begin.
+		return b.verifyUnfinishedMigrationTail(ctx, tx)
+	}
+	if installed {
 		return false, nil
 	}
 	return b.verifyUnpreparedAuthority(ctx, tx, slices.Contains(history, authorityBaselineVersion))
+}
+
+func (b *operationBootstrap) verifyUnfinishedMigrationTail(ctx context.Context, tx pgx.Tx) (bool, error) {
+	binding, err := operationWriterBinding()
+	if err != nil {
+		return false, err
+	}
+	if _, err := tx.Exec(ctx, lockDeliveryProtocol); err != nil {
+		return false, err
+	}
+	// The provisioning origin and the stamped Goose journal are already
+	// locked. Also require the original, still fenced operation epoch.
+	var pending bool
+	err = tx.QueryRow(ctx, `SELECT EXISTS (
+		SELECT FROM ONLY kaname_bootstrap.creation c CROSS JOIN ONLY kaname.delivery_protocol p
+		WHERE c.singleton AND p.singleton AND p.leased AND NOT p.pending AND p.response_review_pending
+		AND (c.operation_instance,c.operation_epoch)=(p.operation_instance,p.operation_epoch)
+		AND (p.operation_instance,p.operation_timeline)=(SELECT instance_id,primary_timeline FROM kaname.operation_execution_instance)
+		AND p.operation_attachment COLLATE "C"=$1 AND p.operation_seal IS NULL AND p.operation_approved_epoch IS NULL
+		FOR UPDATE OF p NOWAIT
+	)`, binding).Scan(&pending)
+	if err != nil || !pending {
+		return false, err
+	}
+	return b.verifyUnpreparedAuthority(ctx, tx, true)
 }
 
 func (b *operationBootstrap) verifyUnpreparedAuthority(ctx context.Context, tx pgx.Tx, baselineInstalled bool) (bool, error) {

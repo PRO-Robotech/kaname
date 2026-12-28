@@ -64,6 +64,8 @@ INVITATION_ROLE_OUTPUT = b"20261228044311"
 INVITATION_BINDING_CONFIRMATION = b"20261228044320"
 BINDING_ACCOUNT_CERTIFICATE = b"20261228044323"
 OPERATION_EXECUTION = b"20261228044326"
+REGISTRATION_SIEM = b"20261228044329"
+PROVIDER_REPLACEMENT_ORDER = b"20261228044332"
 OPERATION_PREVIOUS = b"operation_previous=55dafcca1a18c479a860c0d2fa57b46316733ff0"
 OPERATION_UP = (
     OPERATION_PREVIOUS, b"operation_canceled=57014", b"operation_same_process=2",
@@ -82,6 +84,8 @@ INVITATION_SCHEMAS = {
     INVITATION_BINDING_CONFIRMATION: (b"206", b"40"),
     BINDING_ACCOUNT_CERTIFICATE: (b"207", b"41"),
     OPERATION_EXECUTION: (b"208", b"42"),
+    REGISTRATION_SIEM: (b"209", b"43"),
+    PROVIDER_REPLACEMENT_ORDER: (b"210", b"44"),
 }
 INVITATION_FIELDS = {
     INVITATION_ROLLBACK: (
@@ -140,7 +144,7 @@ def invitation_fields(phase, schema=None):
             fields += (b"binding_confirmation_version=" + INVITATION_BINDING_CONFIRMATION,)
         if schema >= BINDING_ACCOUNT_CERTIFICATE:
             fields += (b"binding_certificate_version=" + BINDING_ACCOUNT_CERTIFICATE,)
-        if schema == OPERATION_EXECUTION:
+        if schema >= OPERATION_EXECUTION:
             fields += OPERATION_UP
         return fields + (b"schema_version=" + schema, b"migrations=" + total, b"suite_migrations=" + span)
     if phase == INVITATION_DOWN_UP:
@@ -154,7 +158,7 @@ def invitation_fields(phase, schema=None):
             fields += (b"binding_confirmation_removed=true", b"binding_confirmation_restored=true")
         if schema >= BINDING_ACCOUNT_CERTIFICATE:
             fields += (b"binding_certificate_reverted=true", b"binding_certificate_restored=true")
-        if schema == OPERATION_EXECUTION:
+        if schema >= OPERATION_EXECUTION:
             fields += OPERATION_DOWN
         return fields + (
             b"schema_version=" + schema, b"migrations=" + b",".join(counts),
@@ -210,9 +214,9 @@ def main():
               if live or account_create or action in ("invitation-upgrade", "role-output-upgrade") else None)
     if account_create and schema < BINDING_ACCOUNT_CERTIFICATE:
         raise SystemExit("Account.Create recovery requires migration 20261228044323")
-    if profile == "external" and action == "test" and schema == OPERATION_EXECUTION:
+    if profile == "external" and action == "test" and schema >= OPERATION_EXECUTION:
         required = (RESTORED_WRITER, *required)
-    if live and schema == OPERATION_EXECUTION:
+    if live and schema >= OPERATION_EXECUTION:
         required = (*required, LIVE_WRITER)
     if action == "role-output-upgrade" and schema < INVITATION_ROLE_OUTPUT:
         raise SystemExit("The role output upgrade requires migration 20261228044311")
@@ -249,7 +253,7 @@ def main():
                     continue
             if phase == ROLE_OUTPUT_UPGRADE:
                 expected_role = ROLE_OUTPUT_FIELDS + (b"schema_version=" + schema,)
-                if schema == OPERATION_EXECUTION:
+                if schema >= OPERATION_EXECUTION:
                     expected_role += OPERATION_DOWN
                 if Counter(fields) != Counter(expected_role):
                     unexpected += 1

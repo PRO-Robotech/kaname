@@ -241,6 +241,11 @@ FROM pg_proc p WHERE p.oid IN (
     (SELECT jsonb_agg(to_jsonb(f) ORDER BY f.oid) FROM pg_proc f
         WHERE f.pronamespace='kaname'::regnamespace
           AND f.proname IN ('_authority_role_gen1_outputs_v1','_authority_output_guards_v1',
+                            'authority_sa_key_issue_prewait_v1','authority_sa_key_issue_ready_v1',
+                            'authority_sa_key_issue_execute_v1','_authority_registration_siem_take_v1',
+                            'authority_parallel_registration_enter_v1','authority_parallel_registration_enter_v2',
+                            '_authority_parallel_registration_epoch_flush_v1','workload_siem_account_event',
+                            'workload_siem_account_receipt','workload_siem_after_retention',
                             '_authority_binding_record_publication_delta_v1',
                             'authority_binding_stage_rebase_publication_v3',
                             'authority_binding_stage_rebase_publication_v4',
@@ -1244,7 +1249,7 @@ SELECT nextval(pg_get_serial_sequence('kaname.recovery_dispatch','id'))`)
 	})
 	require.NoError(t, cli("up"))
 	initial.generation, initial.leased = paused.generation, false
-	initial.version = operationExecutionVersion
+	initial.version = providerReplacementVersion
 	require.Equal(t, initial, snapshot(), "reapplying the fence preserves the owner-controlled pause")
 	require.Equal(t, invitation, personalCatalog())
 	require.Equal(t, sentReceipts, receipts())
@@ -1254,6 +1259,152 @@ SELECT nextval(pg_get_serial_sequence('kaname.recovery_dispatch','id'))`)
 	_, err = legacy.Exec(ctx, legacyClaim)
 	requireSQLState(err, "55000")
 	require.NoError(t, legacy.Close(ctx))
+
+	if !t.Run("registration-siem-queued-v2", func(t *testing.T) {
+		const siemHead = "20261228044329"
+		const executionHead = "20261228044326"
+		const probeApplication = "kaname-delivery-rollback-ddl-probe"
+		observer, err := pgx.Connect(ctx, adminDSN)
+		require.NoError(t, err)
+		defer observer.Close(context.Background())
+		// The first schema change of both steps is CREATE OR REPLACE FUNCTION.
+		// Count when it starts, even if the surrounding Down subsequently aborts.
+		_, err = observer.Exec(ctx, fmt.Sprintf(`
+CREATE SEQUENCE public.delivery_rollback_ddl_starts;
+GRANT USAGE ON SEQUENCE public.delivery_rollback_ddl_starts TO %s;
+CREATE FUNCTION public.delivery_rollback_count_ddl() RETURNS event_trigger
+LANGUAGE plpgsql SET search_path=pg_catalog,pg_temp AS $fixture$
+BEGIN
+    IF current_setting('application_name')='%s' THEN
+        PERFORM nextval('public.delivery_rollback_ddl_starts');
+    END IF;
+END
+$fixture$;
+CREATE EVENT TRIGGER delivery_rollback_count_ddl ON ddl_command_start WHEN TAG IN ('CREATE FUNCTION')
+    EXECUTE FUNCTION public.delivery_rollback_count_ddl();`, ownerRole, probeApplication))
+		require.NoError(t, err)
+		defer func() {
+			_, err := observer.Exec(context.Background(), `
+DROP EVENT TRIGGER delivery_rollback_count_ddl;
+DROP FUNCTION public.delivery_rollback_count_ddl();
+DROP SEQUENCE public.delivery_rollback_ddl_starts;`)
+			require.NoError(t, err)
+		}()
+		ddlStarts := func(t *testing.T) int64 {
+			t.Helper()
+			var n int64
+			require.NoError(t, observer.QueryRow(ctx, `
+SELECT CASE WHEN is_called THEN last_value ELSE 0 END FROM public.delivery_rollback_ddl_starts`).Scan(&n))
+			return n
+		}
+		probeURL := *ownerURL
+		params := probeURL.Query()
+		params.Set("application_name", probeApplication)
+		probeURL.RawQuery = params.Encode()
+		probeDown := func(t *testing.T, target string) error {
+			t.Helper()
+			_, _, err := runCommandFS(t, migrations.FS, []string{"down", "--target", target, "--dsn", probeURL.String()}, nil)
+			return err
+		}
+
+		const email = "rollback-queued-v2@example.invalid"
+		holder, err := pgx.Connect(ctx, ownerDSN)
+		require.NoError(t, err)
+		defer holder.Close(context.Background())
+		block, err := holder.Begin(ctx)
+		require.NoError(t, err)
+		defer block.Rollback(context.Background())
+		_, err = block.Exec(ctx, "SELECT pg_advisory_xact_lock(1262569343,hashtext('email:'||$1))", email)
+		require.NoError(t, err)
+
+		queued, err := pgx.Connect(ctx, ownerDSN)
+		require.NoError(t, err)
+		defer queued.Close(context.Background())
+		queuedPID, holderPID := int32(queued.PgConn().PID()), int32(holder.PgConn().PID())
+		request, cancel := context.WithTimeout(ctx, 20*time.Second)
+		finished := make(chan error, 1)
+		go func() {
+			_, err := queued.Exec(request, `
+SELECT kaname.authority_parallel_registration_enter_v2(
+    'usr00000000000000rqd',$1,'own:sub-00000000000000rqd',
+    'fixture-model','fixture-catalog','fixture-projector',1)`, email)
+			finished <- err
+			close(finished)
+		}()
+		defer func() {
+			cancel()
+			select {
+			case <-finished:
+			case <-time.After(5 * time.Second):
+				t.Error("queued v2 entry did not release its connection")
+			}
+		}()
+		require.EventuallyWithT(t, func(check *assert.CollectT) {
+			var waiting bool
+			require.NoError(check, observer.QueryRow(ctx, `
+SELECT EXISTS (
+  SELECT FROM pg_locks w WHERE w.pid=$1 AND w.locktype='advisory' AND w.classid=1262569343
+    AND w.objid=(hashtext('email:'||$2)::bigint & 4294967295)::oid AND w.objsubid=2
+    AND NOT w.granted AND w.mode='ExclusiveLock' AND pg_blocking_pids(w.pid)=ARRAY[$3::int]
+    AND EXISTS (SELECT FROM pg_locks gate WHERE gate.pid=w.pid AND gate.locktype='advisory'
+        AND gate.classid=1262569344 AND gate.objid=0 AND gate.objsubid=2
+        AND gate.granted AND gate.mode='ShareLock')
+    AND NOT EXISTS (SELECT FROM pg_locks root WHERE root.pid=w.pid AND root.locktype='advisory'
+        AND root.classid=1262569283 AND root.objid=0 AND root.objsubid=2))`, queuedPID, email, holderPID).Scan(&waiting))
+			require.True(check, waiting, "v2 is queued on its address with the shared entry key and without ROOT")
+		}, 5*time.Second, 20*time.Millisecond)
+
+		refusesBeforeDDL := func(t *testing.T) {
+			t.Helper()
+			before, catalog, ddl := snapshot(), reviewSnapshot(), ddlStarts(t)
+			start := time.Now()
+			err := probeDown(t, executionHead)
+			require.Less(t, time.Since(start), 2*time.Second)
+			var busy *pgconn.PgError
+			require.ErrorAs(t, err, &busy)
+			require.Equal(t, "55P03", busy.Code)
+			require.Equal(t, "registration SIEM entry queue is busy", busy.Message)
+			require.Equal(t, ddl, ddlStarts(t), "no migration DDL was attempted")
+			require.Equal(t, before, snapshot())
+			require.Equal(t, catalog, reviewSnapshot())
+		}
+		require.Zero(t, ddlStarts(t))
+		if !t.Run("grouped-210-to-208-refuses-before-ddl", refusesBeforeDDL) {
+			return
+		}
+		if !t.Run("provider-only-210-to-209-keeps-siem", func(t *testing.T) {
+			require.NoError(t, probeDown(t, siemHead))
+			want := initial
+			want.version = registrationSIEMVersion
+			require.Equal(t, want, snapshot())
+			require.Positive(t, ddlStarts(t), "the witness observes actual provider rollback DDL")
+		}) {
+			return
+		}
+		if !t.Run("siem-only-209-to-208-refuses-before-ddl", refusesBeforeDDL) {
+			return
+		}
+		require.NoError(t, block.Rollback(ctx))
+		select {
+		case err := <-finished:
+			requireSQLState(err, "P1036")
+		case <-request.Done():
+			t.Fatal("v2 did not resume after the address lock was released")
+		}
+		t.Run("siem-only-209-to-208-after-release", func(t *testing.T) {
+			ddl := ddlStarts(t)
+			require.NoError(t, probeDown(t, executionHead))
+			want := initial
+			want.version = operationExecutionVersion
+			require.Equal(t, want, snapshot())
+			require.Greater(t, ddlStarts(t), ddl)
+			require.Equal(t, sentReceipts, receipts())
+			require.NoError(t, cli("up"))
+			require.Equal(t, initial, snapshot())
+		})
+	}) {
+		return
+	}
 
 	t.Run("standalone-up-attaches-only-the-reviewed-original-writer", func(t *testing.T) {
 		writer, foreign := strings.Repeat("a", 64), strings.Repeat("b", 64)
@@ -1369,8 +1520,10 @@ SET retirement_seen_at=clock_timestamp() WHERE kid='rollback-key'`))
 			_, err := conn.Exec(ctx, admission)
 			requireSQLState(err, "55000")
 		})
-		require.NoError(t, plainDown())
-		require.EqualValues(t, bindingAccountCertificateVersion, snapshot().version)
+		for _, want := range []int64{registrationSIEMVersion, operationExecutionVersion, bindingAccountCertificateVersion} {
+			require.NoError(t, plainDown())
+			require.Equal(t, want, snapshot().version)
+		}
 		require.EqualValues(t, 1, exec(admission))
 		require.NoError(t, cli("up"))
 		require.Equal(t, initial, snapshot())
@@ -1404,8 +1557,10 @@ SET retirement_seen_at=clock_timestamp() WHERE kid='rollback-key'`))
 			})
 		}
 		require.EqualValues(t, 1, exec("UPDATE ONLY kaname.operations SET done=true WHERE id='"+id+"'"))
-		require.NoError(t, plainDown())
-		require.EqualValues(t, bindingAccountCertificateVersion, snapshot().version)
+		for _, want := range []int64{registrationSIEMVersion, operationExecutionVersion, bindingAccountCertificateVersion} {
+			require.NoError(t, plainDown())
+			require.Equal(t, want, snapshot().version)
+		}
 		require.NoError(t, cli("up"))
 		require.Equal(t, initial, snapshot())
 	})
@@ -1413,7 +1568,7 @@ SET retirement_seen_at=clock_timestamp() WHERE kid='rollback-key'`))
 	// rollback before the second starts executing the captured SQL.
 	stale, err := deliveryRollbackSource(migrations.FS, beforeProtocol, true)
 	require.NoError(t, err)
-	script, err := fs.ReadFile(stale, "20261228044323_binding_account_certificate.sql")
+	script, err := fs.ReadFile(stale, "20261228044332_provider_replacement_order.sql")
 	require.NoError(t, err)
 	parts, ok := migrations.LocateMigrationSections(script)
 	require.True(t, ok)

@@ -6,6 +6,8 @@ set -euo pipefail
 fixtures=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=operator/test/kind/own-identities.sh
 source "$fixtures/own-identities.sh"
+# shellcheck source=operator/test/kind/pg-invitation.sh
+source "$fixtures/pg-invitation.sh"
 
 expect_failure() {
   if "$@" >/dev/null 2>&1; then
@@ -135,6 +137,15 @@ fixture_pods=$(jq -c --arg delivery "$delivery_generation" --arg db "$database_b
   .items += [(.items[0] | .metadata.uid="source-b" | .status.podIP="192.0.2.43")]
 ' <<< "$fixture_pods")
 expected_pods='[{"uid":"source-a"},{"uid":"source-b"}]'
+repo=$(cd -- "$fixtures/../../.." && pwd)
+revision=$(git -C "$repo" rev-parse HEAD)
+operation_versions=$(pg_invitation_versions "$revision" | sed -n '1,208p')
+current_versions="$operation_versions"$'\n'"$pg_invitation_registration_siem"$'\n'"$pg_invitation_provider_replacement"
+pg_invitation_versions() {
+  [[ $1 == "$revision" ]] || return 1
+  printf '%s\n' "$current_versions"
+}
+expected_ledger=$(paste -sd, <<< "$current_versions")
 
 pg_admin() {
   [[ $1 == *pg_control_system* && $1 == *pg_postmaster_start_time* &&
@@ -143,7 +154,8 @@ pg_admin() {
   if [[ $1 == *"to_regclass('public.goose_db_version') IS NULL"* ]]; then
     [[ $1 == *"to_regnamespace('kaname') IS NULL"* && $1 == *"backend_type='client backend'"* ]] || return 1
   else
-    [[ $1 == *"count(DISTINCT version_id)=208"* && $1 == *"max(version_id)=20261228044326"* &&
+    [[ $1 == *"array_agg(version_id ORDER BY id)=ARRAY[$expected_ledger]::bigint[] AND bool_and(is_applied)"* &&
+       $1 == *"FROM ONLY public.goose_db_version WHERE version_id>0"* &&
        $1 == *"response_review_pending"* && $1 == *"operation_seal IS NULL AND operation_approved_epoch IS NULL"* &&
        $1 == *"(operation_instance,operation_timeline)"* && $1 == *"operation_attachment='$fixture_writer'"* &&
        $1 == *"generation='$delivery_generation'"* && $1 == *'["192.0.2.42","192.0.2.43"]'* &&
@@ -203,6 +215,14 @@ patch_allowed=false
 expect_failure external_confirm_operation_isolation "$fixture_uid" 1 "$endpoint" "$database_identity" "$expected_pods"
 test ! -e "$temp/patch"
 patch_allowed=true
+current_versions="$operation_versions"$'\n'"$pg_invitation_provider_replacement"
+expect_failure external_confirm_operation_isolation "$fixture_uid" 1 "$endpoint" "$database_identity" "$expected_pods"
+current_versions=$operation_versions
+expect_failure external_confirm_operation_isolation "$fixture_uid" 1 "$endpoint" "$database_identity" "$expected_pods"
+expected_ledger=$(paste -sd, <<< "$current_versions")
+external_confirm_operation_isolation "$fixture_uid" 1 "$endpoint" "$database_identity" "$expected_pods" >/dev/null
+current_versions="$operation_versions"$'\n'"$pg_invitation_registration_siem"$'\n'"$pg_invitation_provider_replacement"
+expected_ledger=$(paste -sd, <<< "$current_versions")
 source=$(external_confirm_operation_isolation "$fixture_uid" 1 "$endpoint" "$database_identity" "$expected_pods")
 test "$(cat "$temp/patch")" = "$patch"
 test "$(jq -c '.pods' <<< "$source")" = '["source-a","source-b"]'
@@ -250,7 +270,7 @@ fixture_deployment=$initial_deployment
 fixture_pods=$initial_pods
 external_confirm_operation_isolation "$fixture_uid" 8 "$endpoint" "$database_identity" null >/dev/null
 expect_failure external_confirm_operation_isolation "$fixture_uid" 1 "$endpoint" "$database_identity" null
-printf 'External handoff verifies the original database, schema 208, current source cohort, and the approved rollout\n'
+printf 'External handoff verifies the original database, exact migration ledger, current source cohort, and the approved rollout\n'
 
 (
   # Exercise the actual predicates with controlled Pod and PostgreSQL lock snapshots.
@@ -384,3 +404,5 @@ printf 'External handoff verifies the original database, schema 208, current sou
   test "$(cat "$temp/lock-events")" = $'snapshot both\ncold\ninterrupt\nsnapshot both\ncold\nrelease\nowner\nsnapshot both'
 )
 printf 'CSI lock fixture checks MIGR and INIT, advances the same surviving backend, and preserves the cohort for owner confirmation\n'
+
+bash "$fixtures/pg-ref-test.sh"

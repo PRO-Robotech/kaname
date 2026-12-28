@@ -159,8 +159,13 @@ const roleGen1OutputCatalogSQL = `, output_contract AS (
            WHERE p.proname IN ('_authority_role_gen1_outputs_v1','_authority_output_guards_v1')) =
           CASE WHEN g.oid IS NULL THEN 1 ELSE 2 END
       AND ((g.oid IS NULL AND f.digest='f50577f0f351a25f3d536b985f4d70eadd77bdbdda293d8646f955e2a3127529')
-        OR (g.digest='3ef69533eb05d64b2b0b0d2ecdadda77c10ae04fba2575a25fedfbc727db7d7c'
-            AND f.digest='a0cfea3aae85be5492c9f48a3c99fd24229cdf9fc3a77aae1ef0132c7724a3ee'))
+        OR (f.digest='a0cfea3aae85be5492c9f48a3c99fd24229cdf9fc3a77aae1ef0132c7724a3ee'
+            AND EXISTS (SELECT FROM pg_catalog.pg_proc p JOIN authority_owner o ON p.proowner=o.owner
+                        WHERE p.oid=pg_catalog.to_regprocedure('kaname.workload_siem_account_event()')
+                          AND encode(sha256(convert_to(p.prosrc,'UTF8')),'hex')=CASE g.digest
+                            WHEN '3ef69533eb05d64b2b0b0d2ecdadda77c10ae04fba2575a25fedfbc727db7d7c' THEN '` + immediateSIEMEventDigest + `'
+                            WHEN '85e56df8fd1d36ce3288a36df4bd12fcb647c4dde108244b810e5c5ce4006b9c' THEN '` + registrationSIEMEventDigest + `'
+                          END)))
 )`
 
 const roleGen1FacadeCatalogSQL = roleGen1OutputCatalogSQL + `, expected(signature,digest,result,returns_set) AS (VALUES

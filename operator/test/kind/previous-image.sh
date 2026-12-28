@@ -44,11 +44,11 @@ compare_migrations() {
   local old=$1 current=$2
   test -s "$old" && test -s "$current" || return
   if [[ $mode == operation ]]; then
-    if [[ $(wc -l < "$old") == 207 && $(wc -l < "$current") == 208 ]] &&
+    if [[ $(wc -l < "$old") == 207 && $(wc -l < "$current") -ge 208 ]] &&
       verify_invitation_suffix "$current" && head -n 207 "$current" | cmp -s "$old" -; then
       return 0
     fi
-    printf 'Operation upgrade requires the exact 207-file prefix followed by operation_execution.\n' >&2
+    printf 'Operation upgrade requires the exact 207-file prefix followed by operation_execution and the ordered suffix.\n' >&2
     return 1
   fi
   if [[ $mode == role-output ]]; then
@@ -99,7 +99,9 @@ verify_invitation_suffix() {
     NR==206 && $2!="20261228044320_binding_invite_confirmation_delta.sql" {exit 1}
     NR==207 && $2!="20261228044323_binding_account_certificate.sql" {exit 1}
     NR==208 && $2!="20261228044326_operation_execution.sql" {exit 1}
-    END {if (NR<201 || NR>208) exit 1}
+    NR==209 && $2!="20261228044329_registration_siem.sql" {exit 1}
+    NR==210 && $2!="20261228044332_provider_replacement_order.sql" {exit 1}
+    END {if (NR<201 || NR>210) exit 1}
   ' "$1"
 }
 

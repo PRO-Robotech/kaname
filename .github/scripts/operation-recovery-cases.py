@@ -72,6 +72,7 @@ ENTRY = {
         "TestManagedAuthorityRealLauncherPostgreSQL": ("TestManagedAuthorityWithRealMigrator",),
         "TestManagedUpRealLauncherPostgreSQL": (
             "TestManagedUpWithRealMigrator", "TestManagedUpProvisionedOperationBootstrap",
+            "TestManagedUpProvisionedOperationBootstrapTail",
         ),
         "TestManagedUpRealLauncherAfterPostmasterRestart": (
             "TestManagedUpAfterPostmasterRestart_before", "TestManagedUpAfterPostmasterRestart_after",
@@ -247,7 +248,28 @@ KEYS = {
         "TestClusterAdminOperationsCommitExactResults": (
             "protected", "direct-commit-reply-lost", "direct-rollback-reply-lost",
         ),
-        "TestEnrolledSAKeyIssueProviderRefReplacementAndSADisableTrigger": ("provider-ref-commit-receipt",),
+        "TestEnrolledSAKeyIssueProviderRefReplacementAndSADisableTrigger": (
+            "provider-ref-commit-receipt", "mixed-version-replacement",
+            *under("mixed-version-replacement", (
+                "legacy-delete", "legacy-rollback", "expiry-after-legacy-rollback",
+                "legacy-exchange", "lost-rollback-reply",
+            )),
+            "provider-ref-expiry-after-quota-wait",
+            *under("provider-ref-expiry-after-quota-wait", (
+                "issuer", "policy", "snapshot", "binding", "credential",
+            )),
+            "provider-ref-expiry-after-siem-wait",
+            *under("provider-ref-expiry-after-siem-wait", ("expired", "live")),
+        ),
+        "TestIntegration_WorkloadFederationRawIssueExpiryAfterLock": (
+            "issuer-after-service-account-lock", "policy-after-credential-lock",
+            "snapshot-after-credential-lock", "credential-expiry-after-service-account-lock",
+            "binding-expiry-after-credential-lock", "disabled-service-account",
+            "live-replacement-after-credential-lock",
+            "issuer-after-quota-lock", "policy-after-quota-lock", "snapshot-after-quota-lock",
+            "credential-expiry-after-quota-lock", "binding-expiry-after-quota-lock",
+            "live-replacement-after-quota-lock",
+        ),
         "TestRawSAKeyIssueProviderRefCommitReceipt": (),
         "TestOrdinaryCredentialRevokeRetainsReceiptAfterCommitReplyLoss": ("user_token", "access_key", "sa_key"),
         "TestIntegration_WorkloadFederationExchangeRevokeLockOrder": (

@@ -21,7 +21,9 @@ verify_active_active_upgrade() {
     NR==167 && $2!="20261228044050_logical_restore_function_privileges.sql" {exit 1}
     NR==199 && $2!="20261228044259_invitation_delivery.sql" {exit 1}
     NR==208 && $2!="20261228044326_operation_execution.sql" {exit 1}
-    END {if (NR!=208) exit 1}
+    NR==209 && $2!="20261228044329_registration_siem.sql" {exit 1}
+    NR==210 && $2!="20261228044332_provider_replacement_order.sql" {exit 1}
+    END {if (NR!=210) exit 1}
   ' <<< "$manifest" || return
 
   # Generated with migration_manifest . <baseline-revision> | sha256sum.
@@ -38,9 +40,9 @@ verify_active_active_upgrade() {
   observations=$(grep -E -- "$report_prefix" "$log") || return
   mapfile -t reports <<< "$observations"
   ((${#reports[@]} == 2)) || return
-  ancestor_report="${report_prefix}16[.]([0-9]+): S26 from 65c18ba [(]158 installed[)], 50 migrations from 20261223170000 through 20261228044326, ([1-9][0-9]*) final schema entries$"
+  ancestor_report="${report_prefix}16[.]([0-9]+): S26 from 65c18ba [(]158 installed[)], 52 migrations from 20261223170000 through 20261228044332, ([1-9][0-9]*) final schema entries$"
   [[ ${reports[0]} =~ $ancestor_report ]] || return
-  main_report="${report_prefix}16[.]${BASH_REMATCH[1]}: S26 from a8482f5 [(]166 installed[)], 42 migrations from 20261228044050 through 20261228044326, ${BASH_REMATCH[2]} final schema entries$"
+  main_report="${report_prefix}16[.]${BASH_REMATCH[1]}: S26 from a8482f5 [(]166 installed[)], 44 migrations from 20261228044050 through 20261228044332, ${BASH_REMATCH[2]} final schema entries$"
   [[ ${reports[1]} =~ $main_report ]]
 }
 

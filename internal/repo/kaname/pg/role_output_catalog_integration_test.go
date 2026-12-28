@@ -211,6 +211,41 @@ func TestRoleOutputWriterCatalog(t *testing.T) {
 		})
 	}
 	ready(t)
+
+	t.Run("siem-callback-pairs", func(t *testing.T) {
+		const event = "kaname.workload_siem_account_event()"
+		previousGuard := userUnblockUpgradeBody(t, r, roleOutputUpgradeGuard)
+		previousEvent := userUnblockUpgradeBody(t, r, event)
+		siemStage, siemPrevious := historicalMigrationStage(t, "_registration_siem.sql")
+		_, err := provider.UpTo(ctx, siemStage.version)
+		require.NoError(t, err)
+		userUnblockUpgradeLedger(t, r, provider, siemStage.version)
+		currentGuard := userUnblockUpgradeBody(t, r, roleOutputUpgradeGuard)
+		currentEvent := userUnblockUpgradeBody(t, r, event)
+		require.NotEqual(t, previousGuard, currentGuard)
+		require.NotEqual(t, previousEvent, currentEvent)
+		create(t, "role_catalog_siem_current")
+
+		t.Run("previous-guard-current-event", func(t *testing.T) {
+			userUnblockUpgradeSetBody(t, r, roleOutputUpgradeGuard, previousGuard)
+			t.Cleanup(func() { userUnblockUpgradeSetBody(t, r, roleOutputUpgradeGuard, currentGuard) })
+			require.Equal(t, currentEvent, userUnblockUpgradeBody(t, r, event))
+			reject(t)
+		})
+		t.Run("current-guard-previous-event", func(t *testing.T) {
+			userUnblockUpgradeSetBody(t, r, event, previousEvent)
+			t.Cleanup(func() { userUnblockUpgradeSetBody(t, r, event, currentEvent) })
+			require.Equal(t, currentGuard, userUnblockUpgradeBody(t, r, roleOutputUpgradeGuard))
+			reject(t)
+		})
+
+		_, err = provider.Down(ctx)
+		require.NoError(t, err)
+		userUnblockUpgradeLedger(t, r, provider, siemPrevious)
+		require.Equal(t, previousGuard, userUnblockUpgradeBody(t, r, roleOutputUpgradeGuard))
+		require.Equal(t, previousEvent, userUnblockUpgradeBody(t, r, event))
+		create(t, "role_catalog_siem_previous")
+	})
 }
 
 func roleOutputWriterState(t *testing.T, r protocolRig) string {

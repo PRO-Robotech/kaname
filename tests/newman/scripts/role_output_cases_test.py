@@ -42,8 +42,8 @@ class RoleOutputCasesTest(unittest.TestCase):
         return gate.verify(map(json.dumps, records), expected, actual)
 
     def test_exact_cases_and_filter(self):
-        self.assertEqual(len(gate.EXPECTED_SUBTESTS), 10)
-        self.assertEqual(len(gate.EXPECTED_CASES), 126)
+        self.assertEqual(len(gate.EXPECTED_SUBTESTS), 12)
+        self.assertEqual(len(gate.EXPECTED_CASES), 133)
         self.assertEqual(self.verify(self.events), sorted(gate.EXPECTED_CASES))
         pattern = subprocess.check_output([sys.executable, "-B", str(Path(gate.__file__)), "--pattern"],
                                           text=True).strip()

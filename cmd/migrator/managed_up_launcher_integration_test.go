@@ -6,12 +6,14 @@
 package main
 
 import (
+	"encoding/json"
 	"fmt"
 	"math"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -20,6 +22,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"github.com/testcontainers/testcontainers-go"
 	"github.com/testcontainers/testcontainers-go/modules/postgres"
+	tcnetwork "github.com/testcontainers/testcontainers-go/network"
 
 	"github.com/PRO-Robotech/corelib/migratorcli"
 	"github.com/PRO-Robotech/kaname/internal/migrations"
@@ -30,13 +33,21 @@ func TestManagedUpRealLauncherPostgreSQL(t *testing.T) {
 	root, binary, marker := buildManagedUpLauncherTestFixture(t)
 	runManagedUpLauncherTest(t, root, binary, marker, dsn, "TestManagedUpWithRealMigrator")
 	runManagedUpLauncherTest(t, root, binary, marker, dsn, "TestManagedUpProvisionedOperationBootstrap")
+	runManagedUpLauncherTest(t, root, binary, marker, dsn, "TestManagedUpProvisionedOperationBootstrapTail")
 }
 
 func TestManagedUpRealLauncherAfterPostmasterRestart(t *testing.T) {
 	if testing.Short() {
 		t.Skip("integration: PostgreSQL")
 	}
+	// A clean postmaster restart of an unprovisioned database must retain the
+	// server address. Other fixtures on the shared bridge may claim the
+	// released address while the container is stopped.
+	restartNetwork, err := tcnetwork.New(t.Context())
+	require.NoError(t, err)
+	testcontainers.CleanupNetwork(t, restartNetwork)
 	container, err := postgres.Run(t.Context(), "postgres:16",
+		tcnetwork.WithNetwork(nil, restartNetwork),
 		postgres.WithDatabase("managed_up_admin"),
 		postgres.WithUsername("managed_up_tester"),
 		postgres.WithPassword("managed_up_fixture"),
@@ -106,11 +117,19 @@ func runManagedUpLauncherTest(t *testing.T, root, binary, marker, dsn, test stri
 
 func exerciseManagedUpLauncher(t *testing.T, root, binary, marker, dsn, test string) {
 	t.Helper()
-	operator := exec.CommandContext(t.Context(), "go", "test", "-tags=operator_managed_up_pg", "./cmd/kaname-launch",
-		"-run", "^"+test+"$", "-count=1", "-timeout=100s", "-v")
-	operator.Dir = filepath.Join(root, "operator")
-	operator.Env = append(os.Environ(), "KANAME_MANAGED_UP_TEST_DSN="+dsn, "KANAME_MANAGED_UP_TEST_EXECUTABLE="+binary,
+	operatorDir := filepath.Join(root, "operator")
+	env := append(os.Environ(), "KANAME_MANAGED_UP_TEST_DSN="+dsn, "KANAME_MANAGED_UP_TEST_EXECUTABLE="+binary,
 		"KANAME_MANAGED_UP_TEST_MARKER="+marker)
+	args := []string{"test"}
+	if test == "TestManagedUpProvisionedOperationBootstrapTail" {
+		terminationLog := filepath.Join(t.TempDir(), "termination-log")
+		overlay := managedUpLauncherPathOverlay(t, operatorDir, binary, marker, terminationLog)
+		args = append(args, "-overlay", overlay)
+		env = append(env, "KANAME_MANAGED_UP_TEST_TERMINATION_LOG="+terminationLog)
+	}
+	args = append(args, "-tags=operator_managed_up_pg", "./cmd/kaname-launch", "-run", "^"+test+"$", "-count=1", "-timeout=100s", "-v")
+	operator := exec.CommandContext(t.Context(), "go", args...)
+	operator.Dir, operator.Env = operatorDir, env
 	output, err := operator.CombinedOutput()
 	// An empty -run selection or a skipped fixture also exits successfully.
 	// Keep subprocess details (including the fixture environment) off CI logs.
@@ -127,4 +146,57 @@ func exerciseManagedUpLauncher(t *testing.T, root, binary, marker, dsn, test str
 	if strings.Contains(log, "--- SKIP:") || strings.Count(log, "\n--- PASS: "+test+" (") != 1 {
 		t.Fatalf("%s did not complete exactly once without skips", test)
 	}
+	if test == "TestManagedUpProvisionedOperationBootstrapTail" {
+		const (
+			continued = "continues_from_both_committed_prefixes"
+			refused   = "refuses_invalid_continuation_of_the_committed_prefix"
+		)
+		for _, scenario := range []string{
+			continued, continued + "/resumes_from_208", continued + "/consumes_after_209",
+			continued + "/repeats_consumed_initialization", refused,
+			refused + "/rewritten_journal", refused + "/gap_in_tail",
+			refused + "/wrong_epoch", refused + "/version_reader",
+			refused + "/prepared_actor", refused + "/wrong_epoch_in_launcher",
+			refused + "/wrong_provisioning_id",
+		} {
+			if strings.Count(log, "--- PASS: "+test+"/"+scenario+" (") != 1 {
+				t.Errorf("missing or duplicate migration continuation check %s", scenario)
+			}
+		}
+	}
+}
+
+// Run the unmodified initialization flow with the real fixture executable,
+// image markers and termination log inside temporary directories.
+func managedUpLauncherPathOverlay(t *testing.T, operatorDir, binary, marker, terminationLog string) string {
+	t.Helper()
+	dir := t.TempDir()
+	replace := make(map[string]string, 3)
+	for _, path := range []struct {
+		file, constant, installed, fixture string
+	}{
+		{"authority.go", "migratorPath", "/usr/local/bin/kaname-migrator", binary},
+		{"delivery.go", "deliveryProtocolMarker", "/usr/local/share/kaname/delivery-protocol-v1", marker},
+		{"main.go", "terminationLog", "/dev/termination-log", terminationLog},
+	} {
+		require.True(t, filepath.IsAbs(path.fixture), "absolute fixture path for %s", path.constant)
+		require.NotEqual(t, path.installed, path.fixture, "relocated fixture path for %s", path.constant)
+		original := filepath.Join(operatorDir, "cmd", "kaname-launch", path.file)
+		source, err := os.ReadFile(original)
+		require.NoError(t, err)
+		literal := regexp.QuoteMeta(strconv.Quote(path.installed))
+		assignment := regexp.MustCompile(`(?m)^\t` + path.constant + `[ \t]*=[ \t]*(` + literal + `)$`)
+		matches := assignment.FindAllSubmatchIndex(source, 2)
+		require.Len(t, matches, 1, "exactly one installed path declaration for %s", path.constant)
+		start, end := matches[0][2], matches[0][3]
+		relocated := string(source[:start]) + strconv.Quote(path.fixture) + string(source[end:])
+		fixture := filepath.Join(dir, path.file)
+		require.NoError(t, os.WriteFile(fixture, []byte(relocated), 0600))
+		replace[original] = fixture
+	}
+	data, err := json.Marshal(struct{ Replace map[string]string }{replace})
+	require.NoError(t, err)
+	overlay := filepath.Join(dir, "overlay.json")
+	require.NoError(t, os.WriteFile(overlay, data, 0600))
+	return overlay
 }

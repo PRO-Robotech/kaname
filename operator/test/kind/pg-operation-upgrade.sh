@@ -23,8 +23,8 @@ pg_operation_prior_catalog() {
 }
 
 pg_operation_nowait_refusal() {
-  local log=$1 direction=$2 diagnostic statement relation
-  local prefix="Error: ERROR ${pg_invitation_operation}_operation_execution.sql: failed to run SQL migration: failed to execute SQL query "
+  local log=$1 direction=$2 migration=${3:-${pg_invitation_operation}_operation_execution} diagnostic statement relation
+  local prefix="Error: ERROR $migration.sql: failed to run SQL migration: failed to execute SQL query "
   local suffix='^"([^"]+)": ERROR: could not obtain lock on relation "([a-z_]+)" \(SQLSTATE 55P03\)$'
   diagnostic=$(grep '^Error: ' "$log") || return
   [[ $diagnostic == "$prefix"* && $diagnostic != *$'\n'* ]] || return 1
@@ -37,6 +37,9 @@ pg_operation_nowait_refusal() {
     'down:LOCK TABLE ONLY kaname.operations, ONLY kaname.delivery_protocol IN ACCESS EXCLUSIVE MODE NOWAIT;'|\
     'down:LOCK TABLE kaname.operations, kaname.delivery_protocol IN ACCESS EXCLUSIVE MODE NOWAIT;')
       [[ $relation == operations || $relation == delivery_protocol ]] ;;
+    'down:LOCK TABLE kaname.operations, kaname.delivery_protocol, kaname.audit_outbox, kaname.audit_outbox_sink_deliveries, kaname.workload_siem_budget IN ACCESS EXCLUSIVE MODE NOWAIT;')
+      [[ $migration == "${pg_invitation_registration_siem}_registration_siem" &&
+        $relation =~ ^(operations|delivery_protocol|audit_outbox|audit_outbox_sink_deliveries|workload_siem_budget)$ ]] ;;
     'down:LOCK TABLE goose_db_version IN EXCLUSIVE MODE NOWAIT;') [[ $relation == goose_db_version ]] ;;
     'down:LOCK TABLE ONLY kaname_reconcile.operation_transfer_receipt IN ACCESS EXCLUSIVE MODE NOWAIT;')
       [[ $relation == operation_transfer_receipt ]] ;;
@@ -99,7 +102,7 @@ pg_operation_reach_commit() {
 }
 
 # Keep the 207 pair in service for the failed COMMIT and through the next
-# successful Up. Only the operator's initializer may commit 208 with the
+# successful Up. The operator's initializer commits operation execution with the
 # installation binding. The owner CLI here must roll back at its barrier.
 pg_operation_cancel_upgrade() {
   local previous_history=$transition_history previous_catalog=0 status=0
@@ -142,13 +145,13 @@ pg_operation_start_upgrade() {
   pg_invitation_lock_start upgrade "$pg_mixed_authority_key" "$pg_lock_namespace" || return
   pg_wait 20 'the AUTH barrier after operation Up' pg_invitation_lock_state upgrade "$pg_mixed_authority_key" "$pg_lock_namespace" true || return
   pg_invitation_patch_image "$product_image" || return
-  pg_wait 90 'the 208 initializer before the committed Up' pg_invitation_initializer "$product_image" "$pg_lock_key" false || return
+  pg_wait 90 'the candidate initializer before the committed Up' pg_invitation_initializer "$product_image" "$pg_lock_key" false || return
   pg_invitation_probe_old 200
 }
 
-# Start only the intended 207 initializer behind INIT while both 208 pods
-# are still Ready. A blocked surge pod of 208 could otherwise outlive the
-# old ReplicaSet when both 208 endpoints are withdrawn together.
+# Start only the intended 207 initializer behind INIT while both candidate
+# pods are still Ready. A blocked surge pod could otherwise outlive the
+# old ReplicaSet when both candidate endpoints are withdrawn together.
 pg_operation_begin_down() {
   local previous
   previous=$(pg_operation_previous_image) || return
@@ -166,13 +169,13 @@ pg_operation_begin_down() {
 pg_operation_return_previous() {
   local previous versions=$1
   previous=$(pg_operation_previous_image) || return
-  pg_wait 35 'both live 208 processes withdrawn on 207' pg_invitation_probe_old 503 lro-worker || return
+  pg_wait 35 'both live operation processes withdrawn on 207' pg_invitation_probe_old 503 lro-worker || return
   [[ $rollback_image == "$previous" ]] || return 1
   pg_invitation_initializer "$previous" "$pg_lock_key" false || return
   pg_invitation_lock_state init "$pg_lock_key" "$pg_lock_namespace" true || return
   pg_invitation_release init || return
   pg_invitation_rollout "$previous" "$pg_operation_previous" || return
-  pg_wait 75 'the 208 release retiring after Down' pg_mixed_image_retired "$invitation_uid" "$product_image" || return
+  pg_wait 75 'the operation release retiring after Down' pg_mixed_image_retired "$invitation_uid" "$product_image" || return
   pg_invitation_applied "$versions" || return
   pg_invitation_debt_matches || return
   test "$(pg_operation_prior_catalog pg_invitation_admin)" = 0 || return

@@ -57,8 +57,8 @@ func TestActiveActiveUpgradeFromCommonAncestor(t *testing.T) {
 		for _, source := range install.ListSources() {
 			versions = append(versions, source.Version)
 		}
-		require.Len(t, versions, 208)
-		require.EqualValues(t, 20261228044326, versions[len(versions)-1])
+		require.Len(t, versions, 210)
+		require.Equal(t, []int64{20261228044326, 20261228044329, 20261228044332}, versions[207:])
 
 		installed, err := install.Up(ctx)
 		require.NoError(t, err)

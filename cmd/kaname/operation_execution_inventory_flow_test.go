@@ -233,6 +233,10 @@ var operationInventoryCriticalFlow = map[string][]string{
 		"confirmed = true",
 		"return cause",
 	},
+	"pg/sa_key_issue_writer.go#SAKeyIssueWriter.open": {
+		"if err = shared.RollbackOperationAttempt(ctx, snapshot, err); err != nil { return nil, err }",
+		"err = shared.RollbackOperationAttempt(ctx, tx, err)@defer/immediate/+prepared==nil",
+	},
 	"pg/prepared_write.go#executePreparedAttempts": {
 		"return runPreparedAttempts(ctx, open, action, true)",
 	},

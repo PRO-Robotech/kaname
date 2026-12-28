@@ -38,6 +38,8 @@ const (
 	bindingInviteConfirmationVersion = 20261228044320
 	bindingAccountCertificateVersion = 20261228044323
 	operationExecutionVersion        = 20261228044326
+	registrationSIEMVersion          = 20261228044329
+	providerReplacementVersion       = 20261228044332
 )
 
 // The delivery fence rejects every other backend. Read the baseline and
@@ -145,6 +147,8 @@ type deliveryRollbackStep struct {
 }
 
 var deliveryRollbackSteps = []deliveryRollbackStep{
+	{providerReplacementVersion, "20261228044332_provider_replacement_order.sql", []string{"operations", "delivery_protocol"}},
+	{registrationSIEMVersion, "20261228044329_registration_siem.sql", []string{"operations", "delivery_protocol", "audit_outbox", "audit_outbox_sink_deliveries", "workload_siem_budget"}},
 	{operationExecutionVersion, "20261228044326_operation_execution.sql", []string{"operations", "delivery_protocol"}},
 	{bindingAccountCertificateVersion, "20261228044323_binding_account_certificate.sql", nil},
 	{bindingInviteConfirmationVersion, "20261228044320_binding_invite_confirmation_delta.sql", []string{"binding_invite_confirmation_delta"}},
@@ -185,6 +189,8 @@ var deliveryRollbackTables = []struct {
 	{"token_signing_keys", ""},
 	{"delivery_protocol", ""},
 	{"audit_outbox", ""},
+	{"audit_outbox_sink_deliveries", ""},
+	{"workload_siem_budget", ""},
 	{"audit_delivery", "resolve outstanding audit attempts before rollback"},
 	{"invite_mail_outbox", ""},
 	{"invite_mail_delivery", "resolve pending mail delivery stamps before rollback"},
@@ -230,7 +236,7 @@ func (f deliveryRollbackFS) Open(name string) (fs.File, error) {
 	var versions []string
 	var tables []string
 	var removeFence, drainAuthority bool
-	var letterGuard []byte
+	var letterGuard, registrationQueueGuard []byte
 	for _, step := range deliveryRollbackSteps[first:] {
 		if step.version <= oldest {
 			break
@@ -266,7 +272,7 @@ DROP FUNCTION IF EXISTS kaname.bearer_letter_deadline_v1(text,jsonb,text,timesta
 		}
 		switch step.version {
 		case bindingVerificationVersion, bindingPublicationFullVersion, bindingAccountCreateVersion,
-			bindingInviteConfirmationVersion, bindingAccountCertificateVersion:
+			bindingInviteConfirmationVersion, bindingAccountCertificateVersion, registrationSIEMVersion:
 			// The original drain requires a fresh transaction. Move it to
 			// the front of the combined request and verify its complete lock
 			// set here, immediately before the original catalog checks.
@@ -277,6 +283,18 @@ DROP FUNCTION IF EXISTS kaname.bearer_letter_deadline_v1(text,jsonb,text,timesta
 			bodies.WriteString("SELECT kaname.authority_protocol_require_drain();\n")
 			down = remainder
 			drainAuthority = true
+		}
+		if step.version == registrationSIEMVersion {
+			const start = migrations.SectionMarkerStem + "StatementBegin\nDO $registration_siem_queue$\n"
+			const end = "$registration_siem_queue$;\n" + migrations.SectionMarkerStem + "StatementEnd\n"
+			prefix, queue, found := bytes.Cut(down, []byte(start))
+			guard, remainder, ended := bytes.Cut(queue, []byte(end))
+			if !found || !ended || !bytes.Contains(guard, []byte("pg_catalog.pg_try_advisory_xact_lock(1262569344,0)")) {
+				return nil, fmt.Errorf("%s: expected registration SIEM queue guard", step.file)
+			}
+			registrationQueueGuard = down[len(prefix) : len(down)-len(remainder)]
+			bodies.Write(prefix)
+			down = remainder
 		}
 		bodies.Write(down)
 		bodies.WriteByte('\n')
@@ -301,7 +319,7 @@ DROP FUNCTION IF EXISTS kaname.bearer_letter_deadline_v1(text,jsonb,text,timesta
 	var result bytes.Buffer
 	result.Write(head)
 	f.writeDeliveryRollbackPreflight(&result, oldest, predecessor, versions, tables, removeFence, drainAuthority,
-		deliveryRollbackSteps[first].version)
+		deliveryRollbackSteps[first].version, registrationQueueGuard)
 	result.Write(letterGuard)
 	result.Write(bodies.Bytes())
 	return &migrationSourceFile{Reader: bytes.NewReader(result.Bytes()), info: migrationSourceInfo{FileInfo: info, size: int64(result.Len())}}, nil
@@ -437,7 +455,10 @@ $delivery_dependencies$;
 	w.WriteString(migrations.SectionMarkerStem + "StatementEnd\n")
 }
 
-func (f deliveryRollbackFS) writeDeliveryRollbackPreflight(w *bytes.Buffer, oldest, predecessor int64, versions, affected []string, removeFence, drainAuthority bool, latest int64) {
+func (f deliveryRollbackFS) writeDeliveryRollbackPreflight(
+	w *bytes.Buffer, oldest, predecessor int64, versions, affected []string,
+	removeFence, drainAuthority bool, latest int64, registrationQueueGuard []byte,
+) {
 	// An exclusive ledger lock permits status reads and rejects competing writes.
 	// Verify the actual history under the lock, including the head that must
 	// remain applied after the generated plan.
@@ -449,7 +470,8 @@ func (f deliveryRollbackFS) writeDeliveryRollbackPreflight(w *bytes.Buffer, olde
 	// Follow that order for the whole group, including the locks taken by preflight.
 	if drainAuthority {
 		writeRollbackAuthority(w)
-	} else if (latest >= roleOutputReservationVersion && oldest < roleOutputReservationVersion) ||
+	} else if (latest >= providerReplacementVersion && oldest < providerReplacementVersion) ||
+		(latest >= roleOutputReservationVersion && oldest < roleOutputReservationVersion) ||
 		(latest >= bearerLetterRetentionVersion && oldest < bearerLetterRetentionVersion) ||
 		(latest >= registrationCarrierVersion && oldest < registrationCarrierVersion) ||
 		(latest >= registrationOrderVersion && oldest < registrationOrderVersion) ||
@@ -483,6 +505,12 @@ END
 $delivery_history$;
 `, predecessor, strings.Join(versions, ","), predecessor)
 	w.WriteString(migrations.SectionMarkerStem + "StatementEnd\n")
+	// A v2 registration can hold the queue key while waiting for its identity
+	// before ROOT. Keep the SIEM Down's try after ROOT and the locked history,
+	// ahead of delivery locks and the first DDL in the whole request.
+	w.Write(registrationQueueGuard)
+	// Registered operations must remain settled for every rollback
+	// starting on the execution protocol, including its new callbacks.
 	writeRollbackDependencies(w, affected)
 	var locks []string
 	for _, table := range deliveryRollbackTables {
@@ -493,12 +521,12 @@ $delivery_history$;
 	if len(locks) > 0 {
 		fmt.Fprintf(w, "LOCK TABLE %s IN ACCESS EXCLUSIVE MODE NOWAIT;\n", strings.Join(locks, ", "))
 	}
-	if latest >= operationExecutionVersion && oldest < operationExecutionVersion {
+	if latest >= operationExecutionVersion {
 		w.WriteString("LOCK TABLE ONLY kaname_reconcile.operation_transfer_receipt IN ACCESS EXCLUSIVE MODE NOWAIT;\n")
 	}
 	w.WriteString(migrations.SectionMarkerStem + "StatementBegin\n")
 	w.WriteString("DO $delivery_rollback$\nBEGIN\n")
-	if latest >= operationExecutionVersion && oldest < operationExecutionVersion {
+	if latest >= operationExecutionVersion {
 		w.WriteString(`    IF EXISTS (SELECT FROM ONLY kaname_reconcile.operation_transfer_receipt WHERE target_timeline IS NULL)
         OR NOT EXISTS (SELECT FROM ONLY kaname.delivery_protocol WHERE singleton AND operation_seal IS NULL
         AND (operation_instance,operation_timeline)=(SELECT instance_id,primary_timeline FROM kaname.operation_execution_instance)) THEN
