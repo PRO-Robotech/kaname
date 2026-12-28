@@ -41,6 +41,7 @@ func NewPublic(ctx context.Context, grpcAddr string, opts []grpc.DialOption, lim
 	if services.ChildRegistration {
 		configureChildRegistrationJSON(mux)
 	}
+	configureIdentityProviderJSON(mux)
 	if err := registerPublicRESTServices(ctx, mux, grpcAddr, opts, services); err != nil {
 		return nil, err
 	}

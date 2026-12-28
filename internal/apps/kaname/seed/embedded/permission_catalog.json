@@ -2991,6 +2991,116 @@
     "required_acr_min": "1"
   },
   {
+    "fqn": "kaname.cloud.iam.v1.IdentityProviderService/Create",
+    "permission": "\u003cexempt\u003e",
+    "required_relation": "",
+    "scope_extractor": {
+      "object_type": "",
+      "from_request_field": ""
+    },
+    "required_acr_min": "2",
+    "exempt_reason": "HANDLER_DECIDES"
+  },
+  {
+    "fqn": "kaname.cloud.iam.v1.IdentityProviderService/Disable",
+    "permission": "\u003cexempt\u003e",
+    "required_relation": "",
+    "scope_extractor": {
+      "object_type": "",
+      "from_request_field": ""
+    },
+    "required_acr_min": "2",
+    "exempt_reason": "HANDLER_DECIDES"
+  },
+  {
+    "fqn": "kaname.cloud.iam.v1.IdentityProviderService/Enable",
+    "permission": "\u003cexempt\u003e",
+    "required_relation": "",
+    "scope_extractor": {
+      "object_type": "",
+      "from_request_field": ""
+    },
+    "required_acr_min": "2",
+    "exempt_reason": "HANDLER_DECIDES"
+  },
+  {
+    "fqn": "kaname.cloud.iam.v1.IdentityProviderService/Get",
+    "permission": "\u003cexempt\u003e",
+    "required_relation": "",
+    "scope_extractor": {
+      "object_type": "",
+      "from_request_field": ""
+    },
+    "required_acr_min": "1",
+    "exempt_reason": "HANDLER_DECIDES"
+  },
+  {
+    "fqn": "kaname.cloud.iam.v1.IdentityProviderService/List",
+    "permission": "\u003cexempt\u003e",
+    "required_relation": "",
+    "scope_extractor": {
+      "object_type": "",
+      "from_request_field": ""
+    },
+    "required_acr_min": "1",
+    "exempt_reason": "HANDLER_DECIDES"
+  },
+  {
+    "fqn": "kaname.cloud.iam.v1.IdentityProviderService/PreparePolicy",
+    "permission": "\u003cexempt\u003e",
+    "required_relation": "",
+    "scope_extractor": {
+      "object_type": "",
+      "from_request_field": ""
+    },
+    "required_acr_min": "2",
+    "exempt_reason": "HANDLER_DECIDES"
+  },
+  {
+    "fqn": "kaname.cloud.iam.v1.IdentityProviderService/Retire",
+    "permission": "\u003cexempt\u003e",
+    "required_relation": "",
+    "scope_extractor": {
+      "object_type": "",
+      "from_request_field": ""
+    },
+    "required_acr_min": "2",
+    "exempt_reason": "HANDLER_DECIDES"
+  },
+  {
+    "fqn": "kaname.cloud.iam.v1.IdentityProviderService/RevokeKey",
+    "permission": "\u003cexempt\u003e",
+    "required_relation": "",
+    "scope_extractor": {
+      "object_type": "",
+      "from_request_field": ""
+    },
+    "required_acr_min": "2",
+    "exempt_reason": "HANDLER_DECIDES"
+  },
+  {
+    "fqn": "kaname.cloud.iam.v1.IdentityProviderService/Test",
+    "permission": "\u003cexempt\u003e",
+    "required_relation": "",
+    "scope_extractor": {
+      "object_type": "",
+      "from_request_field": ""
+    },
+    "required_acr_min": "2",
+    "exempt_reason": "HANDLER_DECIDES"
+  },
+  {
+    "fqn": "kaname.cloud.iam.v1.IdentityProviderService/UpdateConfig",
+    "permission": "\u003cexempt\u003e",
+    "required_relation": "",
+    "scope_extractor": {
+      "object_type": "",
+      "from_request_field": ""
+    },
+    "required_acr_min": "2",
+    "exempt_reason": "HANDLER_DECIDES"
+  },
+  {
     "fqn": "kaname.cloud.iam.v1.IdentityQuotaService/List",
     "permission": "\u003cexempt\u003e",
     "required_relation": "",

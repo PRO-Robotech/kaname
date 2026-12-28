@@ -55,8 +55,8 @@ func TestBindingDeltaRestagesAfterMigrationRollback(t *testing.T) {
 		account             bool
 		remove              int64
 	}{
-		{"publication rebase", "_binding_publication_delta.sql", entry, false, 20261226130000},
-		{"account rebase", scoped, entry, true, 20261226120000},
+		{"publication rebase", "_binding_publication_delta.sql", entry, false, 20261228044104},
+		{"account rebase", scoped, entry, true, 20261228044103},
 		{"scoped capture", scoped, "FROM kaname.authority_binding_stage_capture_scoped_delta_v1(", false, 0},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

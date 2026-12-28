@@ -265,7 +265,7 @@ func TestExpiryAttemptsShareAndFenceWithdrawal(t *testing.T) {
 }
 
 func TestReconcileAttemptsMigrationRoundTrip(t *testing.T) {
-	const version = 20261226090000
+	const version = 20261228044100
 	ctx, admin, _ := authorityTestDB(t, migrationStage{source: migrations.FS, version: version})
 	db := stdlib.OpenDB(*admin.Config().ConnConfig)
 	t.Cleanup(func() { require.NoError(t, db.Close()) })

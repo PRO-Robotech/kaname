@@ -1014,7 +1014,7 @@ def residue(node: object, path: str, found: list[str],
 # ── ФАЙЛЫ ────────────────────────────────────────────────────────────────────
 
 
-def process(src: pathlib.Path, dst: pathlib.Path, c: Census, *, compact: bool = False) -> list[str]:
+def process(src: pathlib.Path, dst: pathlib.Path, c: Census, *, compact: bool = True) -> list[str]:
     """Вычистить один файл. Возвращает остаток (пути), найденный В ВЫХОДЕ.
 
     Выход JSON судится по ЗАПИСАННОМУ тексту, разобранному заново, а не по
@@ -1024,6 +1024,9 @@ def process(src: pathlib.Path, dst: pathlib.Path, c: Census, *, compact: bool = 
     if src.suffix == ".json":
         doc = _load_json(src.read_text(encoding="utf-8"), CUT_EVERY_COPY)
         clean = redact_document(doc, c)
+        # У длинных наборов отступы вложенных ответов могут занять больше
+        # места, чем сами данные, и вывести отчёт за предел чтения маршрутов.
+        # Оставляем все члены, их порядок и проверку записанного текста.
         written = _dump(clean, indent=None if compact else 1)
         dst.write_text(written, encoding="utf-8")
         found: list[str] = []
@@ -1049,7 +1052,7 @@ def process(src: pathlib.Path, dst: pathlib.Path, c: Census, *, compact: bool = 
     return found
 
 
-def run(src_dir: pathlib.Path, dst_dir: pathlib.Path, *, compact: bool = False) -> int:
+def run(src_dir: pathlib.Path, dst_dir: pathlib.Path, *, compact: bool = True) -> int:
     if not src_dir.is_dir():
         print(f"ОТКАЗ: {src_dir} не каталог — чистить нечего, и это НЕ «чисто»",
               file=sys.stderr)
@@ -2753,7 +2756,8 @@ def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("--in", dest="src", default="tests/newman/out")
     ap.add_argument("--out", dest="dst", default="tests/newman/out-public")
-    ap.add_argument("--compact", action="store_true", help="Записать JSON без отступов перед проверкой выхода")
+    ap.add_argument("--compact", action=argparse.BooleanOptionalAction, default=True,
+                    help="Записать JSON без отступов перед проверкой выхода")
     ap.add_argument("--self-test", action="store_true")
     args = ap.parse_args()
     if args.self_test:

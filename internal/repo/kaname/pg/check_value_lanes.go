@@ -111,6 +111,8 @@ var checkValueLanes = map[string]*checkTableLanes{
 	// Ревизии, время и хеш ключа повтора записывает механизм приостановки.
 	"authority_account_access_state":    nil,
 	"authority_account_access_commands": nil,
+	// Единственную строку создаёт миграция, ревизию повышает триггер восстановления.
+	"authority_account_page_visibility": nil,
 	// Служба установки связывает LOGIN ролей исполнения и пишет их профили.
 	"authority_account_create_executor": nil,
 	"authority_group_create_executor":   nil,
@@ -331,8 +333,10 @@ var checkValueLanes = map[string]*checkTableLanes{
 		},
 		service: []string{"accounts_name_check"},
 	},
-	// Журнал аудита — событие пишет служба.
-	"audit_outbox": nil,
+	// Журнал аудита и раздельные квитанции внешних SIEM-приёмников — пишет служба.
+	"audit_outbox":                 nil,
+	"audit_outbox_sink_deliveries": nil,
+	"workload_siem_budget":         nil,
 	// Сохранённый bundle, его фаза и режим записи выводятся службой из принятой
 	// модели и каталога. Их контрольные значения не являются полями запроса.
 	"authority_bundle_handoff":         nil,
@@ -528,6 +532,8 @@ var checkValueLanes = map[string]*checkTableLanes{
 	"operation_user_reservations": nil,
 	// Проекция посадки, записанная при старте; её величины судит страж старта.
 	"own_ceilings": nil,
+	// Выпуск, владельца, проверенного клиента и оба срока фиксирует служба.
+	"personal_token_issuances": nil,
 	// Учёт числа ресурсов ведут схема и служба.
 	"project_resource_quotas": nil,
 	// Описание и метки прислал вызывающий; форму имени служба судит сама (kacho#718).
@@ -708,9 +714,22 @@ var checkValueLanes = map[string]*checkTableLanes{
 			"service_account_oauth_clients_credential_shape_ck",
 			"service_account_oauth_clients_id_check",
 			"service_account_oauth_clients_key_algorithm_check",
+			"service_account_oauth_clients_trust_format_ck",
 			"service_account_oauth_clients_trusted_subjects_array_ck",
 		},
 	},
+	// Реестр федерации рабочих нагрузок Р4 (ADR-0003/0005/0006): доменные проверки
+	// и канонические поля формирует и валидирует служба до записи в БД.
+	"external_issuer_command_idempotency": nil,
+	"external_issuers":                    nil,
+	"external_issuer_policies":            nil,
+	"external_issuer_keys":                nil,
+	"external_issuer_keyset_snapshots":    nil,
+	"external_issuer_key_revocations":     nil,
+	"federated_subject_bindings":          nil,
+	"federation_subject_fences":           nil,
+	"federation_invalidation_events":      nil,
+	"iori_workload_enrollments":           nil,
 	// Описание и метки прислал вызывающий; форму имени служба судит сама (kacho#718).
 	// Факт создателя (kaname#1003) служба берёт у принципала вызова, а не из запроса.
 	"service_accounts": {

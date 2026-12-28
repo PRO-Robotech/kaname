@@ -209,7 +209,7 @@ FROM invitation`, lastInvited, r.b)
 }
 
 func TestBindingInventoryMigrationRoundTrip(t *testing.T) {
-	const version = 20261226010000
+	const version = 20261228044052
 	stage := migrationStage{source: migrations.FS, version: version}
 	ctx, admin, _ := authorityTestDB(t, stage)
 	db := stdlib.OpenDB(*admin.Config().ConnConfig)

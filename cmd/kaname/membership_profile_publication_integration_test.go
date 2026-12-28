@@ -275,14 +275,16 @@ func TestMembershipProfileWireAndPublication(t *testing.T) {
 	require.NoError(t, ownerRepo.StageFullAuthorityBundle(ctx, bundle))
 	require.NoError(t, ownerRepo.ActivateFullAuthorityBundle(ctx, bundle))
 	reader, mint := chainMintWithRevocations(t, kanamepg.NewMintedTokenRevocationRepo(owner))
+	// All three callers exercise global reads across publications. Use the
+	// same standing OAuth login form for the account owner, member and operator.
 	tokenFor := func(uid, level string) string {
-		return mint(jwt.MapClaims{"acr": level, "sub": uid, "jti": ids.NewID("tok"), domain.ClaimPrincipalID: uid})
+		return mint(jwt.MapClaims{
+			"acr": level, "sub": uid, "jti": ids.NewID("tok"), domain.ClaimPrincipalID: uid,
+			domain.ClaimUserOAuthClientID: ids.NewID(domain.PrefixUserOAuthClient),
+		})
 	}
 	allowed, own := tokenFor(ownerA, "1"), tokenFor(user, "1")
-	operatorToken := mint(jwt.MapClaims{
-		"acr": "2", "sub": operator, "jti": ids.NewID("tok"), domain.ClaimPrincipalID: operator,
-		domain.ClaimUserOAuthClientID: ids.NewID(domain.PrefixUserOAuthClient),
-	})
+	operatorToken := tokenFor(operator, "2")
 	static := startMembershipProfileReplica(t, ctx, cfg, fullStartupRuntimePool(t, ctx, owner), logger, reader)
 	require.Nil(t, static.profile)
 	checkPair := func(replica *membershipProfileReplica) {
