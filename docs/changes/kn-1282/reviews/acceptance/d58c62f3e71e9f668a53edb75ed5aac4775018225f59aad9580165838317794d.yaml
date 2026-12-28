@@ -1,0 +1,109 @@
+schema_version: 1
+kind: acceptance_review
+subject:
+  repository: PRO-Robotech/kaname
+  path: docs/engineering/acceptance/active-active-postgresql.md
+  sha256: d58c62f3e71e9f668a53edb75ed5aac4775018225f59aad9580165838317794d
+  revision: 7
+  static_status: DRAFT
+  static_status_note: >-
+    Вердикт относится к точному отпечатку текста требований.
+  base_commit: e1423cb128725bee1fda52af1f86a149f7e35ab0
+  content_commit: eed159d0ca2d8439446ddec412d9c051cce9e534
+  branch: '1282'
+  task: 'kaname#1282'
+  round: 7
+  round_scope: >-
+    Независимая проверка документа и дельты к предыдущему отпечатку.
+    S21, S23, S29 и соответствие исторического каталога действующему.
+  predecessor_record: >-
+    docs/changes/kn-1282/reviews/acceptance/f9de491802a60c4c5852b313451adc8fb3946587ba44414bb6d746a7d4ad6b22.yaml
+  predecessor_commit: e1423cb128725bee1fda52af1f86a149f7e35ab0
+  fingerprint_predicate: >-
+    Байты рабочего документа и blob content_commit совпадают.
+    SHA-256 текста в base_commit совпадает с subject.sha256
+    предыдущей записи CHANGES_REQUESTED.
+  measurement_revisions: >-
+    Проверен eed159d0ca2d8439446ddec412d9c051cce9e534.
+    Исходный манифест живой пары ee5ff5e20d58bc59f865fbad6b7edfc0ec01cf4c,
+    совместимый образ 4745cd1ac842e85e1e5576caed56810406849fcf.
+    Исторические соответствия сверены по локальным объектам Git.
+
+verdict: APPROVED
+verdict_note: >-
+  S21 и живой опыт S29 используют один точный префикс 188 из 210.
+  Границы снятия аудита и ограждения принадлежат актуальному каталогу.
+  Сохранены отдельные исторические SQL-пробы и отрицательные пары.
+publication_mode: >-
+  Локальная запись рецензента. Внешнее событие имеет статус not_performed.
+reviewer_role: acceptance-reviewer
+reviewer: независимый агент Codex
+reviewed_at: '2026-12-28T11:31:48+03:00'
+
+blocking: []
+
+closed_from_previous:
+  - id: R6-B1
+    result: closed
+    predicate: >-
+      active-active-postgresql.md:241,272–279,327–356. Живой S29 с
+      задержанным ответом ссылается на S21 и ee5ff5e20. SQL прежних
+      клиентов 11f85319 до аренд и 0f3e9ec0 с арендами без ограждения
+      остаётся исходным материалом для entry. Обязательны обе очереди,
+      Gen1 и FULL, pending и leased, реальный захват, старый и действующий
+      ACK, отдельная граница внешнего приёма и сохранение ручной паузы.
+  - id: R6-B2
+    result: closed
+    predicate: >-
+      active-active-postgresql.md:243,357–368,372–396. S23 берёт схему
+      20261228044114 для снятия audit_delivery. S29 при снятии
+      20261228044116 сохраняет 20261228044115, останавливает обе доставки,
+      меняет UUID и сохраняет обе исходные очереди. Инварианты
+      версии, режима, поколения, долга, квитанций и неготовности
+      проверяются на том же этапе. Прежние номера ограничены историей.
+      Активная граница Down согласуется с active-active-inventory.md:519–549
+      и delivery_rollback_integration_test.go:172–176,1228–1235.
+  - id: R4-B2
+    result: retained
+    predicate: >-
+      S28:288,291–325 сохраняет обе проверки пригодности, правило
+      Р2 kaname#458, полную матрицу и отдельную сверку HTTP,
+      кода, письма, окон и срока от приёма запроса.
+
+non_blocking: []
+
+checks:
+  - id: migration_lineage
+    result: pass
+    evidence: >-
+      По локальным деревьям 65c18ba с 158 и ee5ff5e20 с 188 SQL совпадают
+      с префиксами 210 файлов eed159d. Исторические 180 и 183 имеют
+      собственные каталоги. Во всех 27 сопоставлениях таблицы имена
+      без номера и blob совпадают между 42b23e3 и eed159d.
+      Полный каталог S26 расширяет префикс на 52 миграции.
+  - id: transaction_and_runtime
+    result: feasible
+    evidence: >-
+      S21 различает readiness 200 и schema-version 503 при живости,
+      сверяет реально принятые письма, аудит и ACK. S23/S29 сохраняют
+      55P03 при занятости и 55000 при долге, положительный Down после
+      подтверждённого дренажа и выдачу допуска после паузы по решению
+      владельца. S12, AA-11 и AA-12 сохраняют прежние числа и границы.
+  - id: legacy_receipts
+    result: pass_synthetic_report_controls
+    evidence: >-
+      На SHA eed159d локальный check-phases.py принял точные K07 и R01
+      в этом порядке с кодом 0. С кодом 1 и ожидаемым объяснением
+      отклонены обратный порядок, отсутствие каждой из квитанций,
+      исторический исходный SHA, неверный целевой SHA, неверный счётчик
+      ранних снятий и дубль R01. Входные строки синтетические.
+  - id: implementation_execution
+    result: not_executed
+    evidence: >-
+      Проверены требования и локальные исходники. В этом круге PostgreSQL,
+      Kind и CI не запускались.
+
+event_body: acceptance-reviewer · APPROVED · d58c62f3e71e9f668a53edb75ed5aac4775018225f59aad9580165838317794d
+event:
+  status: not_performed
+  published: false
