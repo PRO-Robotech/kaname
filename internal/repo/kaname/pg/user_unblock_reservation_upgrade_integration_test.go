@@ -142,8 +142,8 @@ func TestUserUnblockReservationUpgrade(t *testing.T) {
 		t.Skip("requires PostgreSQL 16 and isolated databases")
 	}
 	stage, previous := historicalMigrationStage(t, "_user_unblock_effect_reservation.sql")
-	require.EqualValues(t, 20261227040000, previous)
-	require.EqualValues(t, 20261227050000, stage.version)
+	require.EqualValues(t, 20261228044119, previous)
+	require.EqualValues(t, 20261228044120, stage.version)
 	ctx := t.Context()
 	control, err := pgx.Connect(ctx, pgtest.NewEmptyDB(t))
 	require.NoError(t, err)

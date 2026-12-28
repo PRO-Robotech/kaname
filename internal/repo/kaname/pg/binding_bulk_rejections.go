@@ -16,7 +16,7 @@ func (s *bindingSequenceCapture) findRejectionBatchCapability(ctx context.Contex
 		return err
 	}
 	// Check the paired routines before signed entry. Their bodies are fixed by
-	// migration 20261226050000. Earlier schemas use ordinary command replay.
+	// migration 20261228044056. Earlier schemas use ordinary command replay.
 	return s.parents.tx.QueryRow(ctx, `SELECT count(*)=2 FROM (VALUES
     ('kaname.authority_binding_stage_capture_rejections_v1(text,integer,integer)', 'b1500fa7956ebc7df9450bf23170dfc82d5f75f3bd0a64b9bf304177086e52bf'),
     ('kaname.authority_binding_stage_apply_rejections_v1(text,integer,integer)', 'fbfc2e5c56367402db578078977dbbe12de1501ef82cc20583e886f7c2cb87db')

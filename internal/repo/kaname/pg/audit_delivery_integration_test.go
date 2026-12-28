@@ -398,7 +398,7 @@ func testCurrentAuditDeliveryRollback(t *testing.T) {
 	require.NoError(t, err)
 	require.NotNil(t, claim)
 	require.Equal(t, mail, claim.ID)
-	_, err = provider.DownTo(r.ctx, 20261226215000)
+	_, err = provider.DownTo(r.ctx, 20261228044112)
 	require.ErrorContains(t, err, "resolve pending mail delivery stamps before rollback")
 	require.Equal(t, before, deliveryProtocolRead(t, r.ctx, r.admin))
 	auditSentCounts(t, r, []string{id}, 1)

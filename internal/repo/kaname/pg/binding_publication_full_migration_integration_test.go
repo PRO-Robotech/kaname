@@ -285,8 +285,8 @@ func TestBindingPublicationFullMigrationRoundTrip(t *testing.T) {
 		t.Skip("requires PostgreSQL 16")
 	}
 	stage, previous := historicalMigrationStage(t, "_binding_publication_full.sql")
-	require.EqualValues(t, 20261227065630, stage.version)
-	require.EqualValues(t, 20261227065600, previous)
+	require.EqualValues(t, 20261228044314, stage.version)
+	require.EqualValues(t, 20261228044311, previous)
 	ancestor := migrationStage{source: stage.source, version: previous}
 	r := writerProtocolRig(t, ancestor)
 	var serverVersion int

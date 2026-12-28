@@ -244,8 +244,8 @@ func TestBindingAccountCreateMigrationRoundTrip(t *testing.T) {
 		t.Skip("requires PostgreSQL 16")
 	}
 	stage, previous := historicalMigrationStage(t, "_binding_account_create_delta.sql")
-	require.EqualValues(t, 20261227065800, stage.version)
-	require.EqualValues(t, 20261227065630, previous)
+	require.EqualValues(t, 20261228044317, stage.version)
+	require.EqualValues(t, 20261228044314, previous)
 	ancestor := migrationStage{source: stage.source, version: previous}
 	r := writerProtocolRig(t, ancestor)
 	base := context.WithoutCancel(r.ctx)
@@ -331,7 +331,7 @@ func TestBindingAccountCreateMigrationRoundTrip(t *testing.T) {
 	}
 	// Goose applies migration reversals in descending order. Execute the two
 	// shipped bodies directly to isolate producer drift with all v3 objects kept.
-	publicationSQL, err := migrations.FS.ReadFile("20261227065630_binding_publication_full.sql")
+	publicationSQL, err := migrations.FS.ReadFile("20261228044314_binding_publication_full.sql")
 	require.NoError(t, err)
 	_, publication, ok := strings.Cut(string(publicationSQL), "-- +goose Up")
 	require.True(t, ok)
@@ -484,7 +484,7 @@ func TestBindingAccountCreateMigrationRoundTrip(t *testing.T) {
 		if complete {
 			publication, roleOutput := historicalMigrationStage(t, "_binding_publication_full.sql")
 			require.Equal(t, previous, publication.version)
-			require.EqualValues(t, 20261227065600, roleOutput)
+			require.EqualValues(t, 20261228044311, roleOutput)
 			rolledBack, err := provider.Down(r.ctx)
 			require.NoError(t, err)
 			require.Equal(t, publication.version, rolledBack.Source.Version)

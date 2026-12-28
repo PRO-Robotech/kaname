@@ -31,7 +31,7 @@ func TestSigningKey_UpgradeWaitsForLegacyIssuanceAfterActiveRead(t *testing.T) {
 		t.Skip("requires PostgreSQL 16 and a staged migration")
 	}
 	stage, previous := historicalMigrationStage(t, "_signing_retirement_observation.sql")
-	require.EqualValues(t, 20261227030000, previous)
+	require.EqualValues(t, 20261228044118, previous)
 	ctx := t.Context()
 	control, err := pgx.Connect(ctx, pgtest.NewEmptyDB(t))
 	require.NoError(t, err)

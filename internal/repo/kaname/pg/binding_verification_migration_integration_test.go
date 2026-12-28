@@ -238,7 +238,7 @@ func TestBindingVerificationMigrationRoundTrip(t *testing.T) {
 		runtimeAccess(t, r.runtime, upgraded)
 		runtimeAccess(t, other, upgraded)
 		if upgraded {
-			require.ErrorContains(t, oldReadiness(ctx), "20261227060000")
+			require.ErrorContains(t, oldReadiness(ctx), "20261228044256")
 		} else {
 			require.NoError(t, oldReadiness(ctx))
 		}
@@ -706,7 +706,7 @@ func TestBindingAccountCreateMigrationErrors(t *testing.T) {
 		t.Skip("requires PostgreSQL 16")
 	}
 	stage, _ := historicalMigrationStage(t, "_binding_account_create_delta.sql")
-	require.EqualValues(t, 20261227065800, stage.version)
+	require.EqualValues(t, 20261228044317, stage.version)
 	checkBindingVerifierErrors(t, writerProtocolRig(t, stage), bindingAccountCreateVerifier, "v3")
 }
 

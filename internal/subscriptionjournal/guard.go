@@ -24,7 +24,7 @@ import (
 // The journal reader uses a dedicated connection. Its cursor and cached
 // visibility are not authority for delivery on a long-running stream.
 type DeliveryDecisions interface {
-	service.AccountDecisions
+	WithSubscriptionDecisions(context.Context, []service.ResourceRef, func(service.DecisionReader, time.Time, []bool) error) error
 	SubscriptionVisible(context.Context, string, subscription.Row) (bool, error)
 }
 
@@ -68,7 +68,7 @@ func (g *DeliveryGuard) check(ctx context.Context, subject, project string, row 
 		allowed, err = g.decisions.SubscriptionVisible(ctx, subject, *row)
 	} else {
 		target := service.ResourceRef{Type: KindProject, ID: project}
-		err = g.decisions.WithAccountDecisions(ctx, []service.ResourceRef{target}, func(reader service.DecisionReader, _ time.Time, active []bool) error {
+		err = g.decisions.WithSubscriptionDecisions(ctx, []service.ResourceRef{target}, func(reader service.DecisionReader, _ time.Time, active []bool) error {
 			if len(active) != 1 {
 				return unavailable()
 			}

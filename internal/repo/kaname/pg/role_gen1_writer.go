@@ -159,7 +159,7 @@ const roleGen1OutputCatalogSQL = `, output_contract AS (
            WHERE p.proname IN ('_authority_role_gen1_outputs_v1','_authority_output_guards_v1')) =
           CASE WHEN g.oid IS NULL THEN 1 ELSE 2 END
       AND ((g.oid IS NULL AND f.digest='f50577f0f351a25f3d536b985f4d70eadd77bdbdda293d8646f955e2a3127529')
-        OR (g.digest='667f7e7ca687b9f8300b969777492dace5d9b6edd56c3d08322e001f7298a001'
+        OR (g.digest='3ef69533eb05d64b2b0b0d2ecdadda77c10ae04fba2575a25fedfbc727db7d7c'
             AND f.digest='a0cfea3aae85be5492c9f48a3c99fd24229cdf9fc3a77aae1ef0132c7724a3ee'))
 )`
 

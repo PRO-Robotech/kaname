@@ -22,7 +22,7 @@ import (
 	"github.com/PRO-Robotech/kaname/internal/oauthquota"
 )
 
-const quotaMigration = 20261226080000
+const quotaMigration = 20261228044059
 
 type quotaQueryCountKey struct{}
 

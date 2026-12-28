@@ -37,6 +37,7 @@ import (
 	"github.com/PRO-Robotech/kaname/internal/failurewindow"
 	"github.com/PRO-Robotech/kaname/internal/handler/clienttokenhttp"
 	"github.com/PRO-Robotech/kaname/internal/service"
+	"github.com/PRO-Robotech/kaname/internal/testsupport/lanesigner"
 	"github.com/PRO-Robotech/kaname/internal/tokensigner"
 )
 
@@ -87,6 +88,18 @@ type recordingCutoffs struct {
 	called   bool
 	deadline time.Time
 	had      bool
+}
+
+type recordingPersonalTokens struct {
+	deadline time.Time
+	had      bool
+	jti      string
+}
+
+func (r *recordingPersonalTokens) RecordPersonalToken(ctx context.Context, jti, _, _ string, _, _ time.Time) error {
+	r.deadline, r.had = ctx.Deadline()
+	r.jti = jti
+	return nil
 }
 
 func (r *recordingCutoffs) UserRevokedBefore(ctx context.Context, _ string) (time.Time, bool, error) {
@@ -158,6 +171,9 @@ func TestF2_22_CompositionRefusesADegenerateDeclaredNumber(t *testing.T) {
 		{"срок токена нулевой", func(c *clienttokenwire.BuildConfig) { c.TokenTTL = 0 }, "lifetime"},
 		{"потолок тела нулевой", func(c *clienttokenwire.BuildConfig) { c.BodyCeiling = 0 }, "body"},
 		{"предел времени внешнего вызова не задан", func(c *clienttokenwire.BuildConfig) { c.PeerTimeout = 0 }, "timeout"},
+		{"нет записи выпуска для аудитории IAM", func(c *clienttokenwire.BuildConfig) {
+			c.PersonalTokenAudience = c.DefaultAudience
+		}, "personal token issuance recorder"},
 		// kaname#315: две величины темпа.
 		{"темп обменов на клиента нулевой", func(c *clienttokenwire.BuildConfig) { c.ExchangesPerClientPerSec = 0 }, "pace"},
 		{"темп обменов на клиента отрицателен", func(c *clienttokenwire.BuildConfig) { c.ExchangesPerClientPerSec = -1 }, "pace"},
@@ -223,6 +239,9 @@ func TestCompositionRefusesAMissingPort(t *testing.T) {
 // ставит ли её сборка: снятая из сборки обёртка оставила бы её зелёной.
 func TestEveryExternalCallOfTheNewPathCarriesItsOwnDeadline(t *testing.T) {
 	cfg := full()
+	personalTokens := &recordingPersonalTokens{}
+	cfg.PersonalTokenAudience = cfg.DefaultAudience
+	cfg.PersonalTokens = personalTokens
 	key, pemKey := newClientKey(t)
 	res := &keyedResolver{client: domain.AssertionClient{
 		ID: deadlineClientID, Kind: domain.AssertionClientUser, OwnerID: deadlineOwnerID,
@@ -230,7 +249,7 @@ func TestEveryExternalCallOfTheNewPathCarriesItsOwnDeadline(t *testing.T) {
 	}}
 	rep := &recordingReplay{}
 	cuts := &recordingCutoffs{}
-	h, err := clienttokenwire.New(cfg, res, &recordingIssuers{}, rep, stubSigner{}, personClaims{}, cuts)
+	h, err := clienttokenwire.New(cfg, res, &recordingIssuers{}, rep, lanesigner.New(t), personClaims{}, cuts)
 	require.NoError(t, err)
 
 	// Контекст запроса — БЕЗ срока: будь предел у вызывающего, а не у сборки,
@@ -258,6 +277,10 @@ func TestEveryExternalCallOfTheNewPathCarriesItsOwnDeadline(t *testing.T) {
 	// обработчик, и отказ приходит не туда, где причина.
 	require.True(t, cuts.had, "чтение отсечки отзыва-всех обязано нести СВОЙ предел времени")
 	require.LessOrEqual(t, time.Until(cuts.deadline), cfg.PeerTimeout)
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	require.NotEmpty(t, personalTokens.jti)
+	require.True(t, personalTokens.had, "запись выпуска обязана нести свой предел времени")
+	require.LessOrEqual(t, time.Until(personalTokens.deadline), cfg.PeerTimeout)
 }
 
 const (
@@ -291,9 +314,13 @@ func (personClaims) ClaimsForAssertionClient(_ context.Context, c domain.Asserti
 	map[string]any, service.ResolvedPrincipal, error,
 ) {
 	issued := time.Now().Add(-time.Hour)
-	return map[string]any{}, service.ResolvedPrincipal{
-		Kind: service.PrincipalUser, UserID: c.OwnerID, StandingCredentialIssuedAt: &issued,
-	}, nil
+	return map[string]any{
+			domain.ClaimPrincipalType:     "user",
+			domain.ClaimPrincipalID:       c.OwnerID,
+			domain.ClaimUserOAuthClientID: c.ID,
+		}, service.ResolvedPrincipal{
+			Kind: service.PrincipalUser, UserID: c.OwnerID, StandingCredentialIssuedAt: &issued,
+		}, nil
 }
 
 func newClientKey(t *testing.T) (*ecdsa.PrivateKey, string) {

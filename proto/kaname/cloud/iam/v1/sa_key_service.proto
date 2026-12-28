@@ -195,6 +195,16 @@ message IssueSAKeyRequest {
   // потока — отвергается синхронно с именем поля, а не выпускается ключевой
   // парой.
   CredentialKind credential_kind = 9;
+
+  // R4 PROVIDER_REF federated binding specification. Mutually exclusive with
+  // trusted_subjects; requires credential_kind = CREDENTIAL_KIND_FEDERATED and
+  // at least one declared output audience.
+  FederatedReference federated_reference = 10;
+
+  // Optional existing PROVIDER_REF key ID to atomically replace in one
+  // transaction (preserving SA credential quota slot and recording revocation
+  // cutoff on the replaced credential).
+  string replaces_key_id = 11;
 }
 
 // TrustedSubject — one (issuer, subject_pattern) tuple allowed to assert this

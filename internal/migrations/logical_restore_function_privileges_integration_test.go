@@ -18,7 +18,7 @@ func TestLogicalRestoreFunctionPrivileges(t *testing.T) {
 	if testing.Short() {
 		t.Skip("integration")
 	}
-	const before, after = 20261221161000, 20261224020000
+	const before, after = 20261228010000, 20261228044050
 	ctx := t.Context()
 	db, err := sql.Open("pgx", pgtest.NewEmptyDB(t))
 	require.NoError(t, err)

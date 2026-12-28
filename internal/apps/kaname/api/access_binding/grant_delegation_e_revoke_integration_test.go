@@ -259,9 +259,11 @@ func TestGrantDelegation_GD32_ListenerDoorPassesRevokeAndDeleteButNotUpdate(t *t
 	// проверяет обработчик после чтения сохранённой области ресурса.
 	// kaname#1167 добавляет CheckRegistration с собственным прямым mTLS-профилем.
 	// kaname#1060 добавляет ListModuleRegistrations для прямого module-writer.
+	// kaname#1185 добавляет 10 методов IdentityProviderService (HANDLER_DECIDES:
+	// обработчик сам проверяет область аккаунта, владельца/super_admin и свежесть ACR).
 	// AccessBinding.Update по-прежнему обязан отказать в строке c; ACR и
 	// бизнес-полномочия нового Update отдельно проверяют GDU-09 и TLS-близнецы.
-	const wantIAM = 21 + 6 + 1 + 2 + 2 + 1 + 1
+	const wantIAM = 21 + 6 + 1 + 2 + 2 + 1 + 1 + 10
 	iamExempt, opExempt := exemptCounts(t)
 	t.Logf("GD-32: освобождённых дверью методов — kaname.cloud.iam.v1 %d, corelib.operation %d (база 21 и 2)", iamExempt, opExempt)
 	row("число освобождённых", iamExempt == wantIAM && opExempt == 2,

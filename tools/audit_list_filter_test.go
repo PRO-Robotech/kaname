@@ -221,8 +221,8 @@ func TestGate_RefusesAPageTakenFromAnEnumeration(t *testing.T) {
 			// listing, which is why the ban had to arrive BEFORE the first caller.
 			name:       "own database",
 			file:       "internal/apps/kaname/api/user/list.go",
-			anchor:     "\tsubject := userPrincipalSubject(principal)",
-			injected:   "\tids, _, _ := uc.verdicts.Objects(ctx, \"user:x\", fgaUserType, []string{\"viewer\"}, 500)\n\t_ = ids\n\tsubject := userPrincipalSubject(principal)",
+			anchor:     "\tif _, ok := authzguard.SubjectFromPrincipal(principal); !ok {",
+			injected:   "\tids, _, _ := uc.verdicts.Objects(ctx, \"user:x\", fgaUserType, []string{\"viewer\"}, 500)\n\t_ = ids\n\tif _, ok := authzguard.SubjectFromPrincipal(principal); !ok {",
 			wantCall:   "reaches Objects",
 			wantSource: "internal/repo/kaname/pg/relverdict.Asker",
 			wantInFile: "user/handler.go",
@@ -233,8 +233,8 @@ func TestGate_RefusesAPageTakenFromAnEnumeration(t *testing.T) {
 			// after the derivation was added.
 			name:       "authorization store",
 			file:       "internal/apps/kaname/api/group/list.go",
-			anchor:     "\tsubject := principalSubject(principal)",
-			injected:   "\tids, _ := u.relationQueries.ListObjects(ctx, \"user:x\", \"viewer\", fgaGroupType, nil, 1000)\n\t_ = ids\n\tsubject := principalSubject(principal)",
+			anchor:     "\tif _, ok := authzguard.SubjectFromPrincipal(principal); !ok {",
+			injected:   "\tids, _ := u.relationQueries.ListObjects(ctx, \"user:x\", \"viewer\", fgaGroupType, nil, 1000)\n\t_ = ids\n\tif _, ok := authzguard.SubjectFromPrincipal(principal); !ok {",
 			wantCall:   "reaches ListObjects",
 			wantSource: "",
 			wantInFile: "group/handler.go",

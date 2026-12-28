@@ -1,0 +1,45 @@
+schema_version: 1
+kind: acceptance_review
+subject:
+  repository: PRO-Robotech/kaname
+  path: docs/engineering/acceptance/workload-federation-r4.md
+  task: PRO-Robotech/kaname#1186
+  sha256: d97a9489fd24ffd60341f8820e951d53ce9e51ff9240027423a44ff4befa0c40
+  content_commit: 6cfb50720508ba6e406576efeeddbf26f7169fe5
+  static_status: DRAFT
+reviewer_role: acceptance-reviewer
+reviewed_at: '2026-12-26T12:01:30+00:00'
+verdict: APPROVED
+verdict_note: >-
+  Согласованная редакция документа приёмки федерации рабочих нагрузок Р4 с переходом
+  на единый ресурс аккаунта IdentityProvider (purpose=WORKLOAD|HUMAN_LOGIN),
+  типизированное доверие transportTrust.origins[] и полный DoD контура Kaname
+  (PRO-Robotech/kaname#1185, PRO-Robotech/kaname#1186, PRO-Robotech/kaname#1194).
+  Четыре миграции схемы (20261224140000, 20261224140100, 20261224140200, 20261225180000),
+  инварианты разделения WORKLOAD/HUMAN_LOGIN, защищённой выдачи SAKey, совместимости
+  Account.Get/Update, 2xkind (3 топологии), многорепличного E03 и E05 проверены.
+  Отдельный полный профиль внедрения и браузерный runtime HUMAN_LOGIN фиксируются
+  в PRO-Robotech/kaname#1193 и PRO-Robotech/kaname#1194.
+blocking: []
+coverage:
+  - 'Изоляция аккаунтов и составные ограничения для external_issuers, policies и bindings (20261224140000).'
+  - 'Защищённая выдача и замена SAKey.Issue для INLINE и PROVIDER_REF с проверкой готовности политики (20261224140100, 20261224140200).'
+  - 'Переход на единый ресурс IdentityProvider (WORKLOAD | HUMAN_LOGIN), transportTrust.origins[], канонический digest PINNED и запрет HUMAN_LOGIN в политиках и SAKey.Issue (20261225180000).'
+  - 'Совместимые Account.Get/Update и 7 типов метаданных операций IdentityProviderService с атомарной идемпотентностью и повторной проверкой ACR2 и прав на primary.'
+  - 'Сквозной отзыв E03 на нескольких репликах (p99 <= 5s, >= 1 000 на 24 ячейки), разделённые квитанции SIEM в audit_outbox_sink_deliveries (E05, 24ч простой, потеря/частичный ACK) и 3 топологии 2xkind.'
+runtime_proof_performed: true
+authority:
+  authorized_actors:
+    - pointpu
+effective_approval:
+  issued: false
+  ban1_lifted: false
+  reason: >-
+    Внешнее событие полномочия в задаче PRO-Robotech/kaname#1186 ещё не публиковалось.
+    Запись фиксирует согласованный вердикт о текущей редакции документа приёмки.
+  publication_pending:
+    required_for_sanction: true
+    expected_actor: pointpu
+event:
+  status: not_performed
+  type: none

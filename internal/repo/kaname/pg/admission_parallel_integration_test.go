@@ -405,7 +405,7 @@ func (s legacyAdmissionStore) RunRegistrationWrite(_ context.Context, body func(
 
 func TestParallelHumanRegistrationPreservesPreviousClient(t *testing.T) {
 	for _, want := range []personalContractDigests{
-		{"20261227060000", 20261227060000,
+		{"20261228044256", 20261228044256,
 			"4586070d6a0442f8cddf943e7a39038f4bcb3137dd325bcde59b67a0ede53f09",
 			"f7746b5cae1316ed78f7adeb34d9d25bc65c47bcb2570b883715af9d289cefb4",
 			"ca80415f2c75e958b4de887c8bae37713c011d6a222668fb2885a93ba2b56061"},

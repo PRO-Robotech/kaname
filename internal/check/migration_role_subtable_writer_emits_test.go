@@ -33,7 +33,7 @@ func TestRoleSubtableGate_EveryMigrationWritingRoleSubtablesEmitsTheEvent(t *tes
 		"20260914120000_role_read_relation_leaves_the_catalog.sql",
 		"20261018030000_rule_selector_carries_its_verbs.sql",
 	})
-	require.ElementsMatch(t, []string{"20261226010000_binding_inventory.sql", "20261226020000_parallel_registration.sql"}, census.ReviewedReads)
+	require.ElementsMatch(t, []string{"20261228044052_binding_inventory.sql", "20261228044053_parallel_registration.sql"}, census.ReviewedReads)
 	require.Empty(t, findings)
 }
 
@@ -41,8 +41,8 @@ func TestRoleSubtableGateRejectsChangedDynamicConsumers(t *testing.T) {
 	t.Parallel()
 	const floor = "CREATE FUNCTION kaname.resource_journal_emit_role_composition(text[]) RETURNS integer LANGUAGE sql AS $$ SELECT 1 $$;"
 	for _, edit := range []struct{ file, before, after string }{
-		{"20261226010000_binding_inventory.sql", "FROM kaname.%2$I r WHERE", "FROM kaname.%2$I r WHERE false; DELETE FROM kaname.%2$I r WHERE"},
-		{"20261226020000_parallel_registration.sql", "LOCK TABLE ONLY kaname.%I IN %s MODE NOWAIT", "DELETE FROM kaname.%I"},
+		{"20261228044052_binding_inventory.sql", "FROM kaname.%2$I r WHERE", "FROM kaname.%2$I r WHERE false; DELETE FROM kaname.%2$I r WHERE"},
+		{"20261228044053_parallel_registration.sql", "LOCK TABLE ONLY kaname.%I IN %s MODE NOWAIT", "DELETE FROM kaname.%I"},
 	} {
 		t.Run(edit.file, func(t *testing.T) {
 			body, err := migrations.FS.ReadFile(edit.file)

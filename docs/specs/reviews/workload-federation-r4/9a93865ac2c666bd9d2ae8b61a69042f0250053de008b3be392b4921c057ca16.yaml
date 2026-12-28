@@ -1,0 +1,41 @@
+schema_version: 1
+kind: acceptance_review
+subject:
+  repository: PRO-Robotech/kaname
+  path: docs/engineering/acceptance/workload-federation-r4.md
+  task: PRO-Robotech/kaname#1186
+  sha256: 9a93865ac2c666bd9d2ae8b61a69042f0250053de008b3be392b4921c057ca16
+  content_commit: a105729f90b89faa9bd371b6b9eaf6ab67a45e92
+  static_status: DRAFT
+reviewer_role: acceptance-reviewer
+reviewed_at: '2026-12-27T23:17:41Z'
+verdict: APPROVED
+verdict_note: >-
+  Независимый агент-архитектор повторно проверил документ приёмки Р4.
+  В новой редакции устранены четыре замечания к описанию изоляции аккаунтов,
+  измерениям E03, критериям доставки E05 и переходу со старой схемы квитанций.
+  Вердикт относится к спецификации Kaname. Доступность резерва через рабочий
+  API при заполненной штатной очереди требует отдельного подтверждения.
+blocking: []
+coverage:
+  - '20261224140000. Границы аккаунта издателя, политики и привязки, проверка аккаунта SA триггером.'
+  - '20261224140100 и 20261224140200. Готовность снимка, выдача и атомарная замена PROVIDER_REF, совместимость с INLINE и сохранение отсечек.'
+  - '20261225180000. Разделение WORKLOAD и HUMAN_LOGIN, доверие к CA, типизированные операции и повтор команд через IdentityProvider и Account.'
+  - '20261227190000. Обновление обеих форм схемы квитанций, сохранение ID, полных подтверждений и сроков повтора.'
+  - 'Два кластера kind и три топологии SA. E03 охватывает 80 серий с отсчётом от коммита или stale_after и три проверки при сбоях.'
+  - 'E05 разделяет задержку штатной доставки, сверку после восстановления и расчёт ёмкости с резервом для отзыва.'
+runtime_proof_performed: false
+authority:
+  authorized_actors:
+    - pointpu
+effective_approval:
+  issued: false
+  ban1_lifted: false
+  reason: >-
+    Внешнее решение уполномоченного лица по этой редакции не публиковалось.
+  publication_pending:
+    required_for_sanction: true
+    expected_actor: pointpu
+event:
+  status: not_performed
+  type: none
