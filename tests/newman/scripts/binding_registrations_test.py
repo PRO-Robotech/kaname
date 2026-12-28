@@ -379,6 +379,26 @@ class EvidenceTests(unittest.TestCase):
                                  "before_commit_ns": row["post_started_at_unix_ns"] + 50_002_000})
         return workers, proof, sorted(receipts, key=lambda item: item["slot"])
 
+    def merge_command(self, workers, *, clock=None, receipts=None, replacement=None):
+        with TemporaryDirectory() as directory:
+            work = Path(directory)
+            shards = []
+            for worker in workers:
+                shard = work / f'shard-{worker["worker_index"]}.json'
+                shard.write_text(json.dumps(worker))
+                shards.append(str(shard))
+            merged, stderr = work / "merged", StringIO()
+            args = ["registrations", "merge", "--input", *shards, "--report", str(merged)]
+            for name, payload in (("clock", clock), ("receipts", receipts), ("binding-recovery.json", replacement)):
+                if payload is not None:
+                    (work / name).write_text(json.dumps(payload))
+            if clock is not None:
+                args.extend(("--clock", str(work / "clock"), "--receipts", str(work / "receipts")))
+            with patch.object(sys, "argv", args), redirect_stderr(stderr):
+                code = load.main()
+            report = json.loads(merged.read_text()) if merged.exists() else None
+            return code, report, stderr.getvalue()
+
     def test_database_lower_bound_keeps_http_timing_and_does_not_count_a_lost_response(self):
         workers, proof, receipts = self.confirmed_slots()
         workers[1]["attempts"][0] = {"slot": 1, "outcome": "transport_error"}
@@ -455,9 +475,77 @@ class EvidenceTests(unittest.TestCase):
         self.assertEqual(summary["outcomes"]["transport_error"], 8)
         self.assertEqual(summary["outcomes"]["registered"], 442)
         self.assertEqual(set(summary["outcomes"]), load.OUTCOMES)
-        self.assertTrue(all(type(v) is int for k,v in summary.items() if k != "outcomes"))
+        self.assertTrue(all(type(v) is int for k,v in summary.items() if k not in {"outcomes", "post_to_ack_ns"}))
         for marker in ("usr", PLAN.run_id, "10.244.", "forbidden", "worker_index", "user_id"):
             self.assertNotIn(marker, json.dumps(summary))
+
+    def test_passed_continuity_prints_mix_outcomes_and_post_latency_before_final_checks(self):
+        workers, clock, receipts = self.confirmed_slots()
+        attempts = {row["slot"]: row for worker in workers for row in worker["attempts"]}
+        for slot, outcome in {
+            15: {"outcome": "transport_error", "reason": "timeout", "phase": "private-phase"},
+            30: {"outcome": "transient_http", "status": 502, "body": "private-body"},
+            45: {"outcome": "rate_limited", "status": 429},
+            61: {"outcome": "transient_http", "status": 408},
+            64: {"outcome": "transient_http", "status": 504},
+        }.items():
+            attempts[slot].clear()
+            attempts[slot].update(slot=slot, **outcome)
+        for slot, elapsed_ms in {60: 500, 75: 900, 90: 1200, 101: 200, 102: 300, 103: 400, 104: 500, 106: 900}.items():
+            row = attempts[slot]
+            row["response_received_at_unix_ns"] = row["post_started_at_unix_ns"] + elapsed_ms * 1_000_000
+        attempts[449]["response_received_at_unix_ns"] = PLAN.end_at_unix_ns
+        receipts = [row for row in receipts if row["slot"] not in (30, 45, 61, 64)]
+
+        code, report, stderr = self.merge_command(workers, clock=clock, receipts=receipts)
+        self.assertEqual(code, 0)
+        self.assertEqual(report, load.merge_reports(workers, clock=clock, receipts=receipts))
+        self.assertNotIn("post_to_ack_ns", report)
+        prefix = "Registration window continuity passed "
+        self.assertTrue(stderr.startswith(prefix))
+        self.assertEqual(len(stderr.splitlines()), 1)
+        summary = json.loads(stderr.removeprefix(prefix))
+        self.assertEqual(summary["duration_seconds"], 900)
+        self.assertEqual(summary["planned_slots"], 450)
+        self.assertEqual((summary["fresh_registered"], summary["invited_registered"]), (27, 417))
+        self.assertEqual((summary["matched"], summary["uncredited"], summary["registered_after_window"]), (444, 2, 1))
+        self.assertEqual(summary["max_commit_gap_upper_bound_ns"], 4_100_000_000)
+        self.assertEqual(summary["intervals_at_or_over_limit"], 0)
+        self.assertEqual(summary["transport_timeouts"], 1)
+        self.assertEqual(summary["http_rejections"], {"408": 1, "429": 1, "502": 1, "504": 1})
+        self.assertEqual({key: value for key, value in summary["outcomes"].items() if value},
+                         {"registered": 445, "rate_limited": 1, "transient_http": 3, "transport_error": 1})
+        self.assertEqual(summary["post_to_ack_ns"], {
+            "fresh": {"count": 27, "p50": 150_000_000, "p95": 900_000_000, "p99": 1_200_000_000,
+                      "max": 1_200_000_000},
+            "invited": {"count": 417, "p50": 150_000_000, "p95": 150_000_000, "p99": 200_000_000,
+                        "max": 900_000_000},
+        })
+        for marker in ("private-", "usr", PLAN.run_id, "10.244.", "user_id", "worker_index", '"slot"',
+                       str(PLAN.start_at_unix_ns), str(PLAN.end_at_unix_ns), clock["boot_id"]):
+            self.assertNotIn(marker, stderr)
+
+    def test_passed_continuity_reports_empty_fresh_group_without_latency_values(self):
+        workers, clock, receipts = self.confirmed_slots()
+        for worker in workers:
+            worker["attempts"] = [row if row["invited"] else {"slot": row["slot"], "outcome": "transport_error"}
+                                  for row in worker["attempts"]]
+        code, _, stderr = self.merge_command(workers, clock=clock, receipts=receipts)
+        self.assertEqual(code, 0)
+        summary = json.loads(stderr.removeprefix("Registration window continuity passed "))
+        self.assertEqual(summary["post_to_ack_ns"]["fresh"], {"count": 0})
+        self.assertEqual(summary["post_to_ack_ns"]["invited"]["count"], 420)
+
+    def test_passed_continuity_summary_requires_transaction_evidence(self):
+        workers, clock, receipts = self.confirmed_slots()
+        code, report, stderr = self.merge_command(workers)
+        self.assertEqual(code, 0)
+        self.assertTrue(report["passed"])
+        self.assertEqual(stderr, "")
+        code, report, stderr = self.merge_command(workers, clock=clock, receipts=receipts[1:])
+        self.assertEqual(code, 1)
+        self.assertIsNone(report)
+        self.assertEqual(stderr, "A confirmed registration has no matching transaction receipt\n")
 
     def test_failed_merge_emits_aggregated_timing_and_replacement_overlap(self):
         workers, clock, receipts = self.confirmed_slots()
@@ -481,27 +569,20 @@ class EvidenceTests(unittest.TestCase):
                        "delete_returned_at_ns": start + 2 * load.SECOND, "ready_at_ns": start + 5 * load.SECOND,
                        "recovery_seconds": 2, "lost": "private-pod"}
 
-        with TemporaryDirectory() as directory:
-            work = Path(directory)
-            shards = []
-            for worker in workers:
-                shard = work / f'shard-{worker["worker_index"]}.json'
-                shard.write_text(json.dumps(worker))
-                shards.append(str(shard))
-            for name, payload in (("clock", clock), ("receipts", receipts), ("binding-recovery.json", replacement)):
-                (work / name).write_text(json.dumps(payload))
-            merged, stderr = work / "merged", StringIO()
-            with patch.object(sys, "argv", ["registrations", "merge", "--input", *shards,
-                                           "--clock", str(work / "clock"), "--receipts", str(work / "receipts"),
-                                           "--report", str(merged)]), redirect_stderr(stderr):
-                self.assertEqual(load.main(), 1)
-            report = json.loads(merged.read_text())
-            self.assertEqual(report, load.merge_reports(workers, clock=clock, receipts=receipts))
-            self.assertNotIn("transport_failures", report)
+        code, report, stderr = self.merge_command(workers, clock=clock, receipts=receipts, replacement=replacement)
+        self.assertEqual(code, 1)
+        self.assertEqual(report, load.merge_reports(workers, clock=clock, receipts=receipts))
+        self.assertNotIn("transport_failures", report)
 
-        summary = json.loads(stderr.getvalue().splitlines()[-1].removeprefix("Registration window failed "))
+        summary = json.loads(stderr.removeprefix("Registration window failed "))
         self.assertEqual(summary["intervals_at_or_over_limit"], 3)
         self.assertEqual(summary["outcomes"]["transport_error"], 4)
+        self.assertEqual(summary["post_to_ack_ns"], {
+            "fresh": {"count": 29, "p50": 150_000_000, "p95": 150_000_000, "p99": 150_000_000,
+                      "max": 150_000_000},
+            "invited": {"count": 413, "p50": 150_000_000, "p95": 150_000_000, "p99": 150_000_000,
+                        "max": 150_000_000},
+        })
         self.assertEqual(summary["by_window_minute"], [
             {"start_offset_seconds": 0, "slot_outcomes": {"transport_error": 3},
              "commit_bounds_at_or_over_limit": 1, "ack_gaps_at_or_over_limit": 1},
@@ -529,7 +610,7 @@ class EvidenceTests(unittest.TestCase):
                           "overlaps_handoff_ack": 1})
         for marker in ("private-", "usr", PLAN.run_id, "10.244.", "user_id", "worker_index", '"slot"',
                        str(start), clock["boot_id"]):
-            self.assertNotIn(marker, stderr.getvalue())
+            self.assertNotIn(marker, stderr)
 
     def test_unavailable_replacement_preserves_legacy_transport_counts(self):
         workers = load_reports()
@@ -637,6 +718,7 @@ class EvidenceTests(unittest.TestCase):
         self.assertEqual(summary["worst_bound_previous_uncertainty_ns"], 0)
         self.assertNotIn("max_slot_to_post_ns", summary)
         self.assertNotIn("max_post_to_ack_ns", summary)
+        self.assertEqual(summary["post_to_ack_ns"], {"fresh": {"count": 0}, "invited": {"count": 0}})
 
     def test_checks_both_window_boundaries_and_ignores_acknowledgement_after_end(self):
         reports = load_reports()

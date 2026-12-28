@@ -511,7 +511,7 @@ def failure_timing(report, threshold_intervals):
     """
     start = report["start_at_unix_ns"]
     previous_send = previous_ack = start
-    worst_gap = max_ack = max_delay = max_latency = 0
+    worst_gap = max_ack = max_delay = 0
     worst_ack = worst_uncertainty = 0
     late_ack = invited = fresh = 0
     for row in [*report["registrations"], None]:
@@ -522,7 +522,6 @@ def failure_timing(report, threshold_intervals):
             ack = row["response_received_at_unix_ns"]
             scheduled = start + row["slot"] * report["interval_seconds"] * SECOND
             max_delay = max(max_delay, sent - scheduled)
-            max_latency = max(max_latency, ack - sent)
         ack_gap = ack - previous_ack
         uncertainty = previous_ack - previous_send
         bound = ack_gap + uncertainty
@@ -564,7 +563,7 @@ def failure_timing(report, threshold_intervals):
         "over_limit_ending_with_fresh": fresh,
     }
     if report["registrations"]:
-        timings.update(max_slot_to_post_ns=max_delay, max_post_to_ack_ns=max_latency)
+        timings["max_slot_to_post_ns"] = max_delay
     return timings
 
 
@@ -687,18 +686,59 @@ def read_replacement(clock):
         return None
 
 
-def failure_summary(report, *, workers=None, receipts=None, recovery=None):
+def post_to_ack_statistics(registrations):
+    """Measure validated in-window replies from the POST start."""
+    durations = {"fresh": [], "invited": []}
+    for row in registrations:
+        kind = "invited" if row["invited"] else "fresh"
+        durations[kind].append(row["response_received_at_unix_ns"] - row["post_started_at_unix_ns"])
+    statistics = {}
+    for kind, values in durations.items():
+        count = len(values)
+        statistics[kind] = {"count": count}
+        if values:
+            values.sort()
+            # Discrete nearest rank, using the actual observed durations.
+            statistics[kind].update({f"p{p}": values[(p * count - 1) // 100] for p in (50, 95, 99)})
+            statistics[kind]["max"] = values[-1]
+    return statistics
+
+
+def window_summary(report):
     # The private report includes run IDs, source information and account IDs.
-    # Print only counts, durations, offsets within the window and fixed names.
-    threshold_intervals = []
-    summary = {
-        **{name: report[name] for name in ("planned_slots", "fresh_registered", "invited_registered",
+    # The diagnostic uses only counts, relative times and fixed names.
+    observation = report.get("commit_observation", {})
+    return {
+        **{name: report[name] for name in ("duration_seconds", "planned_slots", "fresh_registered", "invited_registered",
            "registered_after_window", "intervals_at_or_over_limit", "max_commit_gap_upper_bound_ns",
            "start_bound_ns", "end_bound_ns")},
-        **failure_timing(report, threshold_intervals),
-        **report.get("commit_observation", {}),
+        **{name: observation[name] for name in ("http_only_bound_ns", "uncertainty_ns", "matched", "uncredited")
+           if name in observation},
         "outcomes": {name: report["counts"].get(name, 0) for name in OUTCOMES},
+        "post_to_ack_ns": post_to_ack_statistics(report["registrations"]),
     }
+
+
+def passed_summary(report, workers):
+    timeouts = 0
+    http_rejections = Counter()
+    for worker in workers:
+        for row in worker["attempts"]:
+            if row["outcome"] in {"rate_limited", "transient_http"}:
+                # Merge has checked the fixed HTTP codes for both outcomes.
+                http_rejections[row["status"]] += 1
+            elif row["outcome"] == "transport_error" and row.get("reason") == "timeout":
+                timeouts += 1
+    return dict(window_summary(report), transport_timeouts=timeouts, http_rejections=dict(http_rejections))
+
+
+def failure_summary(report, *, workers=None, receipts=None, recovery=None):
+    threshold_intervals = []
+    summary = window_summary(report)
+    summary.update(failure_timing(report, threshold_intervals))
+    if report["registrations"]:
+        summary["max_post_to_ack_ns"] = max(group["max"] for group in summary["post_to_ack_ns"].values()
+                                            if group["count"])
     if workers is not None:
         summary.update(failure_details(report, workers, receipts, recovery, threshold_intervals))
     return summary
@@ -754,7 +794,6 @@ def main():
             if not clock or not receipts:
                 raise EvidenceError("Missing registration transaction evidence")
             report = merge_reports(reports, clock=clock, receipts=receipts)
-            print("Registration commit bounds", json.dumps(report["commit_observation"], sort_keys=True), file=sys.stderr)
         else:
             report = merge_reports(reports)
         write_report(args.report, report)
@@ -762,6 +801,9 @@ def main():
             recovery = read_replacement(args.clock) if args.clock is not None else None
             summary = failure_summary(report, workers=reports, receipts=receipts, recovery=recovery)
             print("Registration window failed", json.dumps(summary, sort_keys=True), file=sys.stderr)
+        elif args.clock is not None:
+            print("Registration window continuity passed",
+                  json.dumps(passed_summary(report, reports), sort_keys=True, separators=(",", ":")), file=sys.stderr)
         return 0 if report["passed"] else 1
     except EvidenceError as error:
         print(error, file=sys.stderr)
