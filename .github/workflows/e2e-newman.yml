@@ -3369,7 +3369,10 @@ jobs:
           ' "$RUNNER_TEMP/binding-performance-acceptance.json" >/dev/null
           jq -e --arg sha "$GITHUB_SHA" --slurpfile verdict "$RUNNER_TEMP/binding-performance-acceptance.json" '
             .head_sha==$sha and .acceptance_complete!=false and ($verdict|length)==1 and
-            (if ($verdict[0].original_performance_criterion.unexplained_five_vs_three_boundaries|length)>0
+            (.original_series_sha256|type=="string" and test("^[0-9a-f]{64}$")) and
+            .original_series_sha256==$verdict[0].original_series_sha256 and
+            .saturation.five_vs_three_plateau==any($verdict[0].boundaries[]; .original.five_vs_three<=1) and
+            (if .saturation.five_vs_three_plateau
             then all(.confirmed_saturation | .original_series_sha256, .plan_sha256; type=="string" and test("^[0-9a-f]{64}$")) and
               .confirmed_saturation.original_series_sha256==$verdict[0].original_series_sha256 and
               .confirmed_saturation.plan_sha256==$verdict[0].cpu_control.plan_sha256

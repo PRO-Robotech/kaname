@@ -85,7 +85,7 @@ def read_series(root, sha):
     raw, details, criterion, stages = control.checked_series(read, sha)
     workload = (read("binding-population.json"), read("binding-original-28.json"),
                 read("binding-invitations.json"), raw[0]["ids"], raw[0]["fixture"])
-    return Series(raw, details, criterion, stages, workload, sha256(json_text(sources)))
+    return Series(raw, details, criterion, stages, workload, report.series_digest(sources))
 
 
 def plateau(series, boundary):

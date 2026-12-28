@@ -101,15 +101,18 @@ def measurement(root, size, population):
     return raw
 
 
-def receipt_summary(batch, raw, population, validator):
+def receipt_summary(batch, raw, population, validator, warmup):
     ids, pods = raw["ids"], sorted(raw["pods"])
     initial = cohort.aligned_fixture(batch["initial_fixture"], ids)
     cohort.require(initial == cohort.aligned_fixture(batch["fixture"], ids)
                    and ("fixture" not in raw or initial == cohort.aligned_fixture(raw["fixture"], ids)),
                    "fixture changed")
     cohort.link_baseline(population, [{"ids": ids, "warmup": batch, "trials": []}])
-    summary, _, _, _ = cohort.summarize(batch, ids, pods, {}, validator)
-    return summary
+    summary, _, start, end = cohort.summarize(batch, ids, pods, {}, validator)
+    if validator is None and not warmup:
+        # An interrupted measured repeat still needs measured ACK timings.
+        cohort.timings(batch["receipts"], pods, measured=True)
+    return summary, (start, end)
 
 
 def public_observations(summary):
@@ -121,17 +124,18 @@ def public_observations(summary):
 
 def completed(batch, raw, population, *, warmup):
     if type(batch) is not dict:
-        return {"state": "invalid"}
+        return {"state": "invalid"}, None
     if set(batch) == set(cohort.SUBMISSION_FIELDS):
-        return {"state": "incomplete"}
+        return {"state": "incomplete"}, None
     if not warmup and "resources" in batch:
-        state, summary = checked(receipt_summary, batch, raw, population, trial.validate_trial_diagnostics)
+        state, evidence = checked(receipt_summary, batch, raw, population, trial.validate_trial_diagnostics, warmup)
         if state == "verified":
+            summary, bounds = evidence
             observed = public_observations(summary)
             cpu_state, factor = checked(control.cpu_factor, summary["resources"])
             if cpu_state == "verified":
                 observed["effective_cpus"] = factor[0]
-            return {"state": "verified", "resource_evidence": state, "observations": observed}
+            return {"state": "verified", "resource_evidence": state, "observations": observed}, bounds
         resources = "invalid"
     else:
         resources = "not_required" if warmup else "missing"
@@ -139,11 +143,12 @@ def completed(batch, raw, population, *, warmup):
     # The producer persists the completed ACK interval before gathering resources.
     # Preserve those receipt observations if resource validation cannot finish.
     receipt = {key: value for key, value in batch.items() if not (key == "resources" and not warmup)}
-    state, summary = checked(receipt_summary, receipt, raw, population, None)
+    state, evidence = checked(receipt_summary, receipt, raw, population, None, warmup)
     if state != "verified":
-        return {"state": state}
+        return {"state": state}, None
+    summary, bounds = evidence
     return {"state": "verified" if warmup else "completion_verified",
-            "resource_evidence": resources, "observations": public_observations(summary)}
+            "resource_evidence": resources, "observations": public_observations(summary)}, bounds
 
 
 def topology(root, size, population_state, population, slots):
@@ -152,31 +157,50 @@ def topology(root, size, population_state, population, slots):
     if raw is None:
         return {"warmup": {"state": raw_state},
                 "repeats": [{"state": raw_state} for _ in range(cohort.MEASURED_TRIALS)]}
-    warmup = (completed(raw["warmup"], raw, population, warmup=True)
-              if "warmup" in raw else {"state": "missing"})
-    repeats = [completed(batch, raw, population, warmup=False) for batch in raw["trials"]]
-    slots.extend((batch, row) for batch, row in zip((raw.get("warmup"), *raw["trials"]), (warmup, *repeats), strict=True)
-                 if row["state"] in ("verified", "completion_verified"))
+    rows = []
+    for index, batch in enumerate((raw.get("warmup"), *raw["trials"])):
+        if index == 0 and "warmup" not in raw:
+            rows.append({"state": "missing"})
+            continue
+        row, bounds = completed(batch, raw, population, warmup=index == 0)
+        rows.append(row)
+        if bounds is not None:
+            slots.append((batch, row, bounds))
+    warmup, *repeats = rows
     repeats.extend({"state": "missing"} for _ in range(cohort.MEASURED_TRIALS - len(repeats)))
     return {"warmup": warmup, "repeats": repeats}
+
+
+def slot_conflict(earlier, later):
+    previous, _, (_, previous_resource_end) = earlier
+    successor, _, (resource_start, _) = later
+    if successor["enqueued_us"] <= previous["background_end"]["at_us"]:
+        return "ack_interval_order"
+    jobs = {key: job for key, job in successor["jobs"].items() if key in previous["completed_jobs"]}
+    state, _ = checked(control.check_successor, previous, successor | {"jobs": jobs})
+    if state != "verified":
+        return "generation_order"
+    # Match measurement_diagnostics' one-microsecond tolerance for the
+    # PostgreSQL interval. Without valid resources, summarize bounds just the ACKs.
+    if resource_start < previous_resource_end - 1:
+        return "resource_interval_overlap"
+    return None
 
 
 def check_slot_order(slots):
     # Match the producer order across warmups, repeats and topologies, even
     # when intervening evidence is missing. A receipt has no explicit slot
     # number, so neither end of a conflict can prove its reported position.
-    conflicts = set()
-    for earlier_index, later_index in combinations(range(len(slots)), 2):
-        earlier, _ = slots[earlier_index]
-        later, _ = slots[later_index]
-        jobs = {key: job for key, job in later["jobs"].items() if key in earlier["completed_jobs"]}
-        state, _ = checked(control.check_successor, earlier, later | {"jobs": jobs})
-        if state != "verified":
-            conflicts.update((earlier_index, later_index))
-    for index in conflicts:
-        _, row = slots[index]
-        row.clear()
-        row["state"] = "invalid"
+    conflicts = [set() for _ in slots]
+    for earlier, later in combinations(range(len(slots)), 2):
+        reason = slot_conflict(slots[earlier], slots[later])
+        if reason is not None:
+            conflicts[earlier].add(reason)
+            conflicts[later].add(reason)
+    for (_, row, _), reasons in zip(slots, conflicts, strict=True):
+        if reasons:
+            row.clear()
+            row.update(state="invalid", reasons=sorted(reasons))
 
 
 def pressure_observations(root, sha, series):

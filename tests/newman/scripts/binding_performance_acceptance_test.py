@@ -470,18 +470,7 @@ class BindingPerformanceAcceptanceTest(unittest.TestCase):
             root.rename(controls / name)
         self.plan_path.rename(controls / "plan.json")
 
-        def publish(expected):
-            output = self.work / f"window-{expected}.json"
-            process = subprocess.run([sys.executable, "-B", SCRIPT.with_name("active-active-report.py"),
-                                      "--performance-diagnostics", self.origin_path / "binding-results.json", output],
-                                     cwd=ROOT, capture_output=True, text=True, check=False, timeout=30,
-                                     env=os.environ | {"GITHUB_SHA": self.sha})
-            self.assertEqual(process.returncode, expected, process.stderr)
-            data = json.loads(output.read_text())
-            self.assertEqual(data["registrations"]["completed_in_window"], 450)
-            return data
-
-        confirmed = publish(0)
+        confirmed = self.publish_current_window(0)
         self.assertEqual(confirmed["confirmed_saturation"], {
             "original_series_sha256": result["original_series_sha256"],
             "plan_sha256": result["cpu_control"]["plan_sha256"],
@@ -499,10 +488,73 @@ class BindingPerformanceAcceptanceTest(unittest.TestCase):
             wrong["original_performance_criterion"][key.removesuffix("_us")]["met"] = False
             self.check_final_step(wrong, confirmed, passes=False)
         (controls / "restored" / "psi-observation.json").unlink()
-        diagnostic = publish(3)
+        diagnostic = self.publish_current_window(3)
         self.assertNotIn("confirmed_saturation", diagnostic)
         self.assertFalse(diagnostic["acceptance_complete"])
         self.check_final_step(result, diagnostic, passes=False)
+
+    def publish_current_window(self, expected, *, strict=False):
+        output = self.work / "measured-window.json"
+        output.unlink(missing_ok=True)
+        flags = [] if strict else ["--performance-diagnostics"]
+        process = subprocess.run([sys.executable, "-B", SCRIPT.with_name("active-active-report.py"),
+                                  *flags, self.origin_path / "binding-results.json", output],
+                                 cwd=ROOT, capture_output=True, text=True, check=False, timeout=30,
+                                 env=os.environ | {"GITHUB_SHA": self.sha})
+        self.assertEqual(process.returncode, expected, process.stderr)
+        if strict and expected != 0:
+            self.assertFalse(output.exists())
+            return None
+        data = json.loads(output.read_text())
+        self.assertEqual(data["registrations"]["completed_in_window"], 450)
+        return data
+
+    def test_diagnosed_plateau_requires_matching_control_and_original_at_window(self):
+        full = fixture.series(0, 4, 590000, extra_hold=5500, queue_changes={5: 20000})
+        for name, record in full.items():
+            if name not in self.origin:
+                self.origin_path.mkdir(exist_ok=True)
+                write_json(self.origin_path / name, record)
+        self.save_experiment()
+        first, _ = self.outcome(0, cpu=True)
+        self.assertTrue(first["original_performance_criterion"]["met"])
+        self.assertEqual(first["original_performance_criterion"]["unexplained_five_vs_three_boundaries"], [])
+        self.publish_current_window(1, strict=True)
+        missing = self.publish_current_window(3)
+        self.assertFalse(missing["acceptance_complete"])
+        self.assertNotIn("confirmed_saturation", missing)
+        self.check_final_step(first, missing, passes=False)
+
+        controls = self.original_psi.parent
+        self.paths = [controls / name for name in ARMS]
+        self.plan_path = controls / "plan.json"
+        self.save_experiment()
+        observed = self.publish_current_window(0)
+        self.assertEqual(observed, self.publish_current_window(0, strict=True))
+        self.check_final_step(first, observed, passes=True)
+        # Change a measured phase in an independent trial. The headline
+        # rates, checkout, population and all explicit checks stay green.
+        changed = deepcopy(self.origin)
+        set_outside_phase(changed, 5, 1, "rr_capture_ns", 1700)
+        self.save_experiment(origin=changed)
+        other, _ = self.outcome(0, cpu=True)
+        other_window = self.publish_current_window(0)
+        self.assertEqual(first["original_performance_criterion"], other["original_performance_criterion"])
+        self.assertNotEqual(first["original_series_sha256"], other["original_series_sha256"])
+        self.check_final_step(other, other_window, passes=True)
+        self.check_final_step(first, other_window, passes=False)
+        self.check_final_step(other, observed, passes=False)
+        (controls / "before" / "psi-observation.json").unlink()
+        self.assertFalse(self.publish_current_window(3)["acceptance_complete"])
+
+    def test_window_matches_the_original_series_also_without_a_plateau(self):
+        full = fixture.series(0, 4, 200000)
+        self.save_series(self.origin_path, full, private=False)
+        result, _ = self.outcome(0)
+        window = self.publish_current_window(0)
+        self.assertNotIn("confirmed_saturation", window)
+        self.check_final_step(result, window, passes=True)
+        self.check_final_step(result, window | {"original_series_sha256": "a" * 64}, passes=False)
 
     def check_final_step(self, verdict, window, *, passes):
         steps = yaml.safe_load((ROOT / ".github/workflows/e2e-newman.yml").read_text())["jobs"]["chart-own"]["steps"]

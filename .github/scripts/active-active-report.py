@@ -4,6 +4,7 @@
 
 """Publish only checked aggregate measurements from the private Kind workspace."""
 
+import hashlib
 import importlib.util
 import json
 import math
@@ -368,9 +369,21 @@ def checked_evidence(read, metrics, rates, database, checkout):
     return report
 
 
+def series_digest(sources):
+    canonical = json.dumps(sources, allow_nan=False, sort_keys=True, separators=(",", ":"))
+    return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+
+
 def _checked_evidence(read, metrics, rates, database, checkout, *, performance_diagnostics):
     """Recompute the rates, cross-check all five stages and export counts only."""
-    details, criterion, early, installation = checked_throughput(read, rates, checkout)
+    sources = {f"binding-rate-{size}.json": rate for size, rate in zip((1, 3, 5), rates, strict=True)}
+
+    def measured(name):
+        if name not in sources:
+            sources[name] = read(name)
+        return sources[name]
+
+    details, criterion, early, installation = checked_throughput(measured, rates, checkout)
     if not performance_diagnostics:
         try:
             binding_tool("cohort").require_performance(criterion)
@@ -401,14 +414,15 @@ def _checked_evidence(read, metrics, rates, database, checkout, *, performance_d
             for row in load["registrations"] if row["invited"] is False
         ), "Queue interval disagrees with confirmed registration times")
     report = {"topologies": details["topologies"], "saturation": details["saturation"],
+              "original_series_sha256": series_digest(sources),
               "commit_observation": timing,
               "authenticated": counts, "throughput_authenticated": early, "window": observed, "drain": drained,
               "rights_rechecks": {"after_replacement": replacement_rights, "after_deletion": deletion_rights}}
     return report, criterion
 
 
-def confirmed_saturation(workspace, checkout, criterion):
-    """Resolve a provisional plateau only by checking the same original and all CPU arms again."""
+def confirmed_saturation(workspace, checkout, criterion, measured):
+    """Every plateau needs the original receipts and all CPU arms, even with a provisional diagnosis."""
     controls = workspace / "binding-cpu"
     plan = controls / "plan.json"
     if not plan.is_file() or (workspace / "private").is_dir():
@@ -420,10 +434,12 @@ def confirmed_saturation(workspace, checkout, criterion):
     spec.loader.exec_module(validator)
     inputs = [plan, *(controls / arm for arm in validator.ARM_NAMES)]
     outcome, code = validator.acceptance(checkout, workspace, inputs)
-    if code or outcome["original_performance_criterion"] != criterion:
+    if (code or outcome["original_series_sha256"] != measured["original_series_sha256"]
+            or outcome["original_performance_criterion"] != criterion):
         return None
-    if not all(outcome["boundaries"][key]["status"] == "confirmed"
-               for key in criterion["unexplained_five_vs_three_boundaries"]):
+    affected = {key for key, path in measured["saturation"]["median_finishing_paths"].items()
+                if path["change_ns"] >= 0}
+    if not affected or any(outcome["boundaries"][key]["status"] != "confirmed" for key in affected):
         return None
     return {"original_series_sha256": outcome["original_series_sha256"],
             "plan_sha256": outcome["cpu_control"]["plan_sha256"]}
@@ -446,24 +462,22 @@ def main(source, destination, *, throughput=False, performance_diagnostics=False
             metrics = read(source.name)
             rates = [read(f"binding-rate-{n}.json") for n in (1, 3, 5)]
             sha, load = os.environ["GITHUB_SHA"], read("binding-load.json")
-            if performance_diagnostics:
-                report = _public_report(sha, checkout, metrics, load, rates, database, performance_diagnostics=True)
-                evidence, criterion = _checked_evidence(read, metrics, rates, database, checkout,
-                                                        performance_diagnostics=True)
-                report.update(evidence)
-            else:
-                report = public_report(sha, checkout, metrics, load, rates, database)
-                report.update(checked_evidence(read, metrics, rates, database, checkout))
+            report = _public_report(sha, checkout, metrics, load, rates, database,
+                                    performance_diagnostics=performance_diagnostics)
+            # Both modes defer the plateau decision to the same full control.
+            evidence, criterion = _checked_evidence(read, metrics, rates, database, checkout,
+                                                    performance_diagnostics=True)
+            report.update(evidence)
             report["oauth_quotas"] = public_quotas(checkout, read("binding-quota.json"))
-            if performance_diagnostics:
-                performance_failed = not criterion["met"]
-                if criterion["unexplained_five_vs_three_boundaries"]:
-                    confirmation = confirmed_saturation(workspace, checkout, criterion)
-                    if confirmation is not None:
-                        report.update(confirmed_saturation=confirmation)
-                        performance_failed = False
-                if performance_failed:
-                    report.update(acceptance_complete=False, performance_criterion=criterion)
+            performance_failed = not criterion["met"]
+            if report["saturation"]["five_vs_three_plateau"]:
+                confirmation = confirmed_saturation(workspace, checkout, criterion, report)
+                performance_failed = confirmation is None
+                if confirmation is not None:
+                    report.update(confirmed_saturation=confirmation)
+            if performance_failed:
+                require(performance_diagnostics, "Performance criterion not met")
+                report.update(acceptance_complete=False, performance_criterion=criterion)
         encoded = json.dumps(report, allow_nan=False, sort_keys=True)
         with destination.open("x", encoding="utf-8") as out:
             out.write(encoded + "\n")

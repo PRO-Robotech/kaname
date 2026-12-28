@@ -546,6 +546,7 @@ class BindingEvidenceTest(unittest.TestCase):
     def test_checked_evidence_recomputes_all_five_stages(self):
         published = self.checked(self.artifacts)
         self.assertEqual(set(published), {"topologies", "saturation", "authenticated", "throughput_authenticated",
+                                          "original_series_sha256",
                                           "window", "drain", "rights_rechecks", "commit_observation"})
         self.assertEqual(published["commit_observation"], {
             "http_only_bound_ns": 2_100_000_000, "matched": 450, "uncredited": 0, "uncertainty_ns": 2000,

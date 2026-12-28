@@ -1,0 +1,228 @@
+schema_version: 1
+kind: acceptance_review
+subject:
+  repository: PRO-Robotech/kaname
+  path: docs/engineering/acceptance/active-active-binding-account-create.md
+  sha256: 777d47168e7da4031a907101c34f5b14cbf3abaa8615d6982d06b4cec9ef3e10
+  revision: 8
+  static_status: DRAFT
+  static_status_note: >-
+    Ретроспективное статическое ревью относится к точным байтам R8.
+    Живые условия приёмки C01–C08 остаются открытыми.
+  base_commit: 72afb8b08d71b68a60b0e29e5e103ec37b8a145e
+  content_commit: 978cf765ccdbd2440bf79d66ee861e773dcd0881
+  branch: '1282'
+  task: 'kaname#1287'
+  related_tasks: ['kaname#1262', 'kaname#1282']
+  round: 8
+  round_scope: >-
+    Независимая проверка сценариев C01–C08, закрытия R7-B1, условий
+    транзакционной согласованности, полномочий, смены аренды и
+    доступного покрытия в исходниках. Выполнены штатные короткие
+    синтетические проверки квитанций и журналов.
+  predecessor_record: >-
+    docs/changes/kn-1282/reviews/acceptance/9b64bc62a7909f596fe37513b8e3907c623c91e1ee993c59762391358f3aa8b6.yaml
+  predecessor_commit: 6ffaa9e03d486e8a8204da1e15c21328000e3b61
+  fingerprint_predicate: >-
+    SHA-256 рабочего документа и объекта из git show HEAD совпали
+    с subject.sha256. Отделённый HEAD и локальная refs/heads/1282
+    совпали с subject.content_commit. Объект документа в HEAD^
+    совпал по SHA-256 с predecessor_record.
+
+verdict: APPROVED
+verdict_note: >-
+  R8 задаёт проверяемые результаты C01–C08, сопоставленные с пробами
+  указанной ревизии. R7-B1 закрыт по коду и обоим синтетическим
+  контролям поздней квитанции. Вердикт относится к статическому ревью.
+  Для приёмки нужны живые артефакты, перечисленные в checks.
+publication_mode: >-
+  Локальная запись ретроспективного статического ревью.
+  Внешнее событие имеет статус not_performed.
+reviewer_role: acceptance-reviewer
+reviewer: независимый субагент Codex
+reviewed_at: '2026-12-28T03:56:32+03:00'
+
+blocking: []
+
+closed_from_previous:
+  - id: R7-B1
+    result: closed
+    predicate: >-
+      R8:564–576 требует сохранить первое своевременное подтверждение
+      каждой пары и отклонить группу при опоздании получения или
+      проверки ответа. pg-project-reader.sh:28–37 проверяет точный
+      упорядоченный набор пар. Строки 101–129 сравнивают два момента
+      с общей границей и записывают первое своевременное подтверждение
+      в пределах группы. Строки 151–169 сохраняют его источник,
+      версию и время. Позднее корректное подтверждение другого
+      билета получает late_receipt, а отдельная причина отказа
+      сохраняется. Группа возвращает ненулевой код до учёта версий.
+      pg-mixed-test.sh:370–418 проверяет оба пути позднего ответа
+      с двумя заранее подтверждёнными билетами, изменённым источником,
+      pending, поздним подтверждением и типизированным отказом.
+      Проверка со временем ровно 75 секунд остаётся положительной.
+
+checks:
+  - id: scope_and_history
+    result: checked
+    evidence: >-
+      Сверены agent.md:25–67,109–116,139–147,455–458, критерии
+      AA-04–AA-07, AA-11–AA-12 и проверки PostgreSQL П3 и П6.
+      Дерево internal совпадает с предыдущей ревизией. Дерево
+      internal/migrations у текущей ревизии и закреплённого
+      f40f0254c0371a6e24393161926ea29b2c8501ac имеет Git-идентификатор
+      9e369f9f1917536a5eeb3e5cb966a4040b0621a9.
+  - id: transactions_and_authority
+    result: checked
+    evidence: >-
+      internal/apps/kaname/api/account/create.go:223–275 выводит владельца
+      из аутентифицированного пользователя. Миграция
+      20261227065800_binding_account_create_delta.sql:53–103,132–187
+      требует завершённых эффектов, двух аудитов и пяти ключей той
+      же транзакции, учитывает входящие ссылки и пропускает занятую
+      позицию без ожидания. Строки 343–391 сверяют локальный интервал XID,
+      непрерывность ревизий, пересечения и общий бюджет. binding_stage.go:430–499
+      и binding_work.go:296–328 фиксируют эффекты и квитанцию применения
+      вместе, под UUID и поколением действующей аренды. binding_work.go:337–383
+      ограничивает последующее подтверждение номером полученного поколения.
+  - id: c01
+    result: checked
+    evidence: >-
+      binding_publication_full_migration_integration_test.go:439–539
+      связывает четыре успешных Account.Create с четырьмя конфликтами
+      одного поколения, 40001, нулём применений, одной записью об отказе
+      и подтверждением после перехвата. TestBindingPublicationFullMigrationRoundTrip
+      проверяет исторический FULL без свидетельства. TestBindingProjectPublicationWitnessByWriterContract
+      сверяет реальные контракты Gen1 и FULL, транзакцию эффектов и
+      доказательства для подтверждения через v4.
+  - id: c02
+    result: checked
+    evidence: >-
+      binding_project_account_create_integration_test.go:26–36,119–234,252–312
+      проводит четыре сочетания Gen1/FULL и порядка публикации владельца.
+      Проверяются операция, Account.Get от лица создателя, ревизии и эффекты
+      той же транзакции. Сохраняются допуск к своему проекту, отказы на
+      четырёх чужих проектах и одно следующее поколение. Для новых REJECTED
+      и аудитов сверяются количество и различные ID проектов.
+  - id: c03
+    result: checked
+    evidence: >-
+      binding_account_create_completion_integration_test.go:58–96,131–155
+      связывает наблюдение перед последним аудитом с результатом той же
+      операции после COMMIT. Проба под рабочей ролью требует недоступности
+      манифеста и отсутствия преждевременного свидетельства. Отдельное
+      соединение проверяет видимость результатов.
+  - id: c04
+    result: checked
+    evidence: >-
+      binding_project_birth_controls_integration_test.go:137–243,246–429
+      задаёт парные контроли зависимости, свежего снимка и потери аренды
+      до допуска и перед COMMIT. Проверяются эффекты, очередь и результат
+      нового владельца. binding_project_birth_dependencies_integration_test.go:97–156
+      сравнивает допуск того же пользователя до и после вступления в группу.
+      binding_account_create_contention_integration_test.go:68–155 сравнивает
+      занятый и свободный слот на свежих фикстурах с одинаковыми входами и
+      привязывает строку создания к фактическому XID на общем барьере.
+  - id: c05
+    result: checked
+    evidence: >-
+      binding_project_birth_controls_integration_test.go:475–567
+      сверяет интервалы 14+P/24 и 16+P/25, исходное и следующее поколения.
+      binding_verification_budget_integration_test.go:43–71 меняет один
+      лимит за пробу, ожидает 54000 по обеим координатам и вызывает
+      сверку прав, эффектов и полной строки работы после каждого
+      из четырёх откатов к точке сохранения.
+  - id: c06
+    result: checked
+    evidence: >-
+      binding_account_create_migration_integration_test.go:32–50,359–382,407–437,473–535
+      сохраняет OID, тело, владельца и ACL v2, проверяет EXECUTE рабочего
+      LOGIN и подтверждает ту же заявку после исправления каждой из
+      12 частично установленных схем. После полного Down та же заявка
+      подтверждается через v2 на свежем снимке. Исторические пробы
+      производителя проверяют точное тело и отказ 55000 при его дрейфе.
+      binding_publication_full_migration_integration_test.go:262–280
+      берёт фактическую версию у Goose и SHA-256 выполняемого файла.
+      e2e-newman.yml:2658–2790 требует PASS без SKIP и точную историю
+      обеих групп под одним отпечатком.
+  - id: c07
+    result: checked
+    evidence: >-
+      delivery_rollback_integration_test.go:359–385,552–561,740–767
+      задаёт проверку CLI через обе границы, занятый барьер и откат
+      диапазона при позднем отказе. binding_account_create_migration_integration_test.go:121–238
+      задаёт посев и трассировку трёх CREATE INDEX и обеих границ удержания
+      одним backend. pg-invitation.sh:629–678 задаёт отдельный отказ
+      55P03 и единый срок повторов Down. pg-recovery-account-create.sh:110–133
+      сравнивает импортированную и локальную строки, а pg-restore.sh:548–563,617–638
+      связывает логическое восстановление, каталог, сохранность источника
+      и квитанцию v4 ожидаемого pod.
+  - id: c08
+    result: checked
+    evidence: >-
+      pg-mixed.sh:236–245,308–382 и pg-mixed-account-create.sh:64–90
+      требуют завершения операций на двух версиях и сохранения записей
+      после трёх переходов. pg-project-request.sql:18–36 возвращает
+      точное поколение и ID прохода из строки постановки. pg-project-ack.sql:10–89
+      сверяет источник selector или p8, транзакцию, попытку, диапазон
+      и обе проекции выдачи. TestBindingProjectKindAckOrigins задаёт
+      положительные и пять отрицательных проб. В смешанной группе
+      учитываются версии только подтверждённых отдельных проходов,
+      а все билеты, включая P8, проверяются в едином окне. Для отдельного
+      P8 сохраняется собственная перепись и отчёт.
+  - id: local_synthetic
+    result: passed
+    evidence: >-
+      pg-mixed-test.sh и pg-invitation-test.sh завершились с кодом 0.
+      В own_collections_test.py с отбором binding_verification получено
+      39 passed, 83 deselected. bash -n прошёл для pg-project-reader.sh,
+      pg-mixed-test.sh, pg-mixed.sh и pg-restore.sh. Эти результаты
+      подтверждают синтетические ответы, формат и логику отчётности.
+  - id: live_postgresql
+    result: not_executed
+    evidence: >-
+      В chart-own / keys / binding-verification-pg требуются логи обеих
+      групп PostgreSQL 16 с PASS C01–C06, всех обязательных подслучаев
+      C04, обоих вариантов C05 с четырьмя сверками после отката и
+      TestBindingProjectKindAckOrigins с пятью отрицательными пробами.
+      В e2e-newman.yml:2761–2790 сверить фактический отпечаток бинарника
+      и историю Goose. Для C07 сверить времена DDL и посев из той же
+      трассы и PASS binding-suffix в chart-own / entry.
+  - id: live_kind
+    result: not_executed
+    evidence: >-
+      В operator-kind требуются external / test с C07 и локальной
+      квитанцией v4, cnpg / invitation-upgrade с сохранностью истории,
+      каталога и обязательств, а также cnpg / mixed-version с C08,
+      двумя завершёнными операциями и квитанциями ожидаемых pod.
+      Сверить версии, поколения, источники и время каждого билета,
+      в том числе последней поданной группы, с началом первой подачи
+      по R8:414–425,554–576. Синтетические поздние ответы относятся
+      к первой группе в общем окне.
+  - id: live_p8_and_ci
+    result: not_executed
+    evidence: >-
+      В chart-own / keys / active_active требуются независимая перепись,
+      фактические поколения и квитанции отдельного P8 по П3 и AA-11.
+      Условия R8:527–553 также требуют сборку и пробы operator-images
+      и семь заданий AA-12 одного SHA с привязкой к профилю, схеме,
+      образам и номеру запуска.
+  - id: constructibility
+    result: not_executed
+    evidence: >-
+      Фикстуры и привязка сценариев перечислены в R8:481–494
+      и сверены по исходникам. Создание стенда, запуск PostgreSQL
+      и выполнение приёмочных сценариев входят в живые проверки.
+
+route_signs:
+  proto: false
+  schema: true
+  public_rpc: true
+  ui: false
+  new_domain: false
+  security_surface: true
+
+event_body: acceptance-reviewer · APPROVED · 777d47168e7da4031a907101c34f5b14cbf3abaa8615d6982d06b4cec9ef3e10
+event:
+  status: not_performed
+  published: false

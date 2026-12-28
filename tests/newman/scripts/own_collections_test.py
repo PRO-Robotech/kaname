@@ -901,7 +901,13 @@ def test_active_active_keeps_one_build_and_six_kind_scenarios(own_job):
     clients = (ROOT / "operator/test/kind/binding-clients.sh").read_text()
     assert '--clock "$work/binding-commit-clock.json" --receipts "$work/binding-registration-commits.json"' in clients
     publisher = (ROOT / ".github/scripts/active-active-report.py").read_text()
-    assert "report.update(checked_evidence(read, metrics, rates, database, checkout))" in publisher
+    publish = publisher.split("def main(", 1)[1]
+    assert (publish.index("evidence, criterion = _checked_evidence(read, metrics, rates, database, checkout,")
+            < publish.index("report.update(evidence)")
+            < publish.index('if report["saturation"]["five_vs_three_plateau"]:')
+            < publish.index("confirmed_saturation(workspace, checkout, criterion, report)")
+            < publish.index('require(performance_diagnostics, "Performance criterion not met")')
+            < publish.index("with destination.open("))
     assert 'cohort.check_baseline(baseline, read("binding-original-28.json")' in publisher
     assert 'cohort.link_baseline(baseline, measurements)' in publisher
     assert 'interrupt.run(' in active

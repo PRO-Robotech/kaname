@@ -71,6 +71,16 @@ def publish(work, output, run):
     return report, rendered
 
 
+def overlap_resource_interval(earlier, later, overlap_us):
+    last_ack = max(row["ack_us"] for row in earlier["receipts"])
+    assert last_ack <= earlier["background_end"]["at_us"] < later["enqueued_us"]
+    later_start = later["enqueued_us"] - later["resources"]["postgres"]["before_enqueue_seconds"] * 1e6
+    pg = earlier["resources"]["postgres"]
+    new_after = (later_start + overlap_us - last_ack) / 1e6
+    pg["seconds"] += new_after - pg["after_ack_seconds"]
+    pg["after_ack_seconds"] = new_after
+
+
 class BindingPartialReportTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -179,9 +189,10 @@ class BindingPartialReportTest(unittest.TestCase):
                 assert observed["series_evidence"] == "invalid"
                 assert "five_vs_three" not in observed
                 three = observed["topologies"]["3"]
-                assert three["repeats"][destination] == {"state": "invalid"}
+                duplicate = {"state": "invalid", "reasons": ["ack_interval_order"]}
+                assert three["repeats"][destination] == duplicate
                 duplicate_origin = three["warmup"] if source == "warmup" else three["repeats"][source]
-                assert duplicate_origin == {"state": "invalid"}
+                assert duplicate_origin == duplicate
                 assert three["repeats"][2]["state"] == "verified"
                 assert all(row["state"] == "verified" for row in observed["topologies"]["5"]["repeats"])
 
@@ -205,9 +216,10 @@ class BindingPartialReportTest(unittest.TestCase):
                 observed = report["series"]["original"]
                 assert observed["series_evidence"] == "invalid"
                 three = observed["topologies"]["3"]
-                assert three["repeats"][0] == {"state": "invalid"}
+                reordered = {"state": "invalid", "reasons": ["ack_interval_order"]}
+                assert three["repeats"][0] == reordered
                 swapped = three["warmup"] if swap_warmup else three["repeats"][1]
-                assert swapped == {"state": "invalid"}
+                assert swapped == reordered
                 assert three["repeats"][2]["state"] == "completion_verified"
                 assert three["repeats"][2]["observations"]["confirmed"] == 12
 
@@ -227,7 +239,8 @@ class BindingPartialReportTest(unittest.TestCase):
         assert observed["series_evidence"] == "missing"
         three = observed["topologies"]["3"]
         assert three["warmup"]["state"] == "verified"
-        assert three["repeats"] == [{"state": "invalid"}] * 3
+        reordered = {"state": "invalid", "reasons": ["ack_interval_order"]}
+        assert three["repeats"] == [reordered, {"state": "invalid"}, reordered]
         assert all(row["state"] == "verified" for row in observed["topologies"]["5"]["repeats"])
 
     def test_rejects_reused_generation_across_topologies_with_distinct_times(self):
@@ -248,8 +261,101 @@ class BindingPartialReportTest(unittest.TestCase):
         observed = report["series"]["original"]
         assert observed["series_evidence"] == "invalid"
         one, three = (observed["topologies"][size] for size in ("1", "3"))
-        assert one["repeats"][-1] == three["warmup"] == {"state": "invalid"}
+        assert one["repeats"][-1] == three["warmup"] == {
+            "state": "invalid", "reasons": ["generation_order"],
+        }
         assert all(row["state"] == "verified" for row in [*one["repeats"][:-1], *three["repeats"]])
+
+    def test_enqueue_must_follow_the_previous_ack_window_strictly(self):
+        original = deepcopy(self.observations[0])
+        earlier, later, _ = original["binding-trials-3.json"]["trials"]
+        earlier["background_end"]["at_us"] = later["enqueued_us"]
+        work = self.temp / "work"
+        save_series(work, original)
+
+        report, _ = publish(work, self.temp / "diagnostic.json", original)
+
+        observed = report["series"]["original"]
+        assert observed["series_evidence"] == "invalid"
+        three = observed["topologies"]["3"]
+        conflict = {"state": "invalid", "reasons": ["ack_interval_order"]}
+        assert three["repeats"][:2] == [conflict, conflict]
+        assert three["repeats"][2]["state"] == "verified"
+
+    def test_resource_overlap_uses_the_full_series_clock_tolerance(self):
+        for overlap_us in (0, 1, 1.25, 5_000):
+            with self.subTest(overlap_us=overlap_us):
+                original = deepcopy(self.observations[0])
+                raw = original["binding-trials-3.json"]
+                earlier, later, _ = raw["trials"]
+                overlap_resource_interval(earlier, later, overlap_us)
+                work = self.temp / f"work-{overlap_us}"
+                save_series(work, original)
+
+                report, rendered = publish(work, self.temp / f"diagnostic-{overlap_us}.json", original)
+
+                observed = report["series"]["original"]
+                three = observed["topologies"]["3"]
+                assert three["warmup"]["state"] == three["repeats"][2]["state"] == "verified"
+                if overlap_us <= 1:
+                    assert observed["series_evidence"] == "verified"
+                    assert all(row["state"] == "verified" for row in three["repeats"])
+                else:
+                    assert observed["series_evidence"] == "invalid"
+                    assert report["reason"] == "invalid_original_evidence"
+                    conflict = {"state": "invalid", "reasons": ["resource_interval_overlap"]}
+                    assert three["repeats"][:2] == [conflict, conflict]
+                    assert "five_vs_three" not in observed
+                assert all(row["state"] == "verified" for row in observed["topologies"]["5"]["repeats"])
+                assert raw["ids"][0] not in rendered and raw["pods"][0] not in rendered
+
+    def test_resource_overlap_across_an_incomplete_repeat(self):
+        original = deepcopy(self.observations[0])
+        raw = original["binding-trials-3.json"]
+        earlier, middle, later = raw["trials"]
+        overlap_resource_interval(earlier, later, 5_000)
+        raw["trials"][1] = {key: middle[key] for key in (
+            "jobs", "enqueued_us", "background_start", "outside_work_start", "initial_revision",
+            "initial_invitations", "initial_population", "initial_fixture",
+        )}
+        del original["binding-rate-3.json"]
+        work = self.temp / "work"
+        save_series(work, original)
+
+        report, _ = publish(work, self.temp / "diagnostic.json", original)
+
+        observed = report["series"]["original"]
+        assert observed["series_evidence"] == "missing"
+        three = observed["topologies"]["3"]
+        conflict = {"state": "invalid", "reasons": ["resource_interval_overlap"]}
+        assert three["repeats"] == [conflict, {"state": "incomplete"}, conflict]
+        assert three["warmup"]["state"] == "verified"
+
+    def test_uses_only_valid_resource_and_measured_ack_metrics(self):
+        original = deepcopy(self.observations[0])
+        raw = original["binding-trials-3.json"]
+        earlier, later, no_metrics = raw["trials"]
+        overlap_resource_interval(earlier, later, 100_000)
+        earlier["resources"]["cpu"]["nodes"][0]["cpu_seconds"] = float("inf")
+        del no_metrics["resources"]
+        attempt = no_metrics["receipts"][0]["attempts"][-1]
+        # A warmup may use an old-format receipt. A measured repeat needs the phase masks.
+        for name in ("apply_phases", "apply_reached", "staged", "staged_reached"):
+            del attempt[name]
+        work = self.temp / "work"
+        save_series(work, original)
+
+        report, rendered = publish(work, self.temp / "diagnostic.json", original)
+
+        observed = report["series"]["original"]
+        assert observed["series_evidence"] == "invalid"
+        first, second, third = observed["topologies"]["3"]["repeats"]
+        assert (first["state"], first["resource_evidence"]) == ("completion_verified", "invalid")
+        assert first["observations"]["confirmed"] == 12
+        assert "effective_cpus" not in first["observations"]
+        assert second["state"] == "verified"
+        assert third == {"state": "invalid"}
+        assert "Infinity" not in rendered
 
     def test_rejects_unrecognized_marker_fields_and_values(self):
         work = self.temp / "work"
