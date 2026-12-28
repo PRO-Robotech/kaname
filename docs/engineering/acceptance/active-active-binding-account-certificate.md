@@ -5,7 +5,7 @@ SPDX-License-Identifier: AGPL-3.0-or-later
 
 # Повторное использование проверки каталога в одном снимке
 
-**DRAFT · редакция 9 от 28 декабря 2026 года.** Область
+**DRAFT · редакция 10 от 28 декабря 2026 года.** Область
 [#1285](https://github.com/PRO-Robotech/kaname/issues/1285),
 [#1262](https://github.com/PRO-Robotech/kaname/issues/1262) и
 [#1282](https://github.com/PRO-Robotech/kaname/issues/1282).
@@ -39,6 +39,9 @@ SPDX-License-Identifier: AGPL-3.0-or-later
 - 28 декабря 2026, 01:19:56 UTC · R8 · `CHANGES_REQUESTED` ·
   SHA-256 `a34eb4e0a9b920ddc488e59a384ca8872705b9cfb33e6a6be73c62c5621bb240` ·
   [независимое ревью R8][r8].
+- 28 декабря 2026, 01:33:51 UTC · R9 · `CHANGES_REQUESTED` ·
+  SHA-256 `21295d14e2f8d1128d7de54242f1006c52a5916717a750f7039fd51f744d165a` ·
+  [независимое ревью R9][r9].
 
 ## Область общего результата
 
@@ -494,6 +497,12 @@ PSI и суммарный прирост `some.total` за всю исходну
 завершается ошибкой. Сохраняется только диагностика окна
 `kaname-active-active-unverified-<SHA>` с `acceptance_complete=false`.
 
+В тесте запусти итоговый шаг целиком. Сначала подтверди успех на валидных
+отчётах с двумя явными кодами `0`. Затем по одному меняй результат проверки
+истории и AC-15 на пустое значение, `1` или `3`. Для каждого из шести отказов
+проверь код выхода `1`, единственную строку `report=unverified` и сохранность
+всего окна, включая 450 регистраций. Меняется лишь `acceptance_complete`.
+
 При обрыве контроля [диагностический отчёт](../../../.github/scripts/binding-partial-report.py)
 сохраняет проверенные результаты завершённых повторов в
 `binding-partial-report.json` до удаления стенда. Указывается серия и
@@ -637,6 +646,7 @@ Kind-профиль остаются открытыми в этой записи
 [r6]: ../../changes/kn-1282/reviews/acceptance/1fdf878459224c257d0a551ed04ecdb83c7c388b830d93fd2a2d6143f85f0c8e.yaml
 [r7]: ../../changes/kn-1282/reviews/acceptance/bed8f53d2bf6cc98e20f4756c450412b72a82a3beffb3c2f42fb480b0ba3825c.yaml
 [r8]: ../../changes/kn-1282/reviews/acceptance/a34eb4e0a9b920ddc488e59a384ca8872705b9cfb33e6a6be73c62c5621bb240.yaml
+[r9]: ../../changes/kn-1282/reviews/acceptance/21295d14e2f8d1128d7de54242f1006c52a5916717a750f7039fd51f744d165a.yaml
 [aa]: ../architecture/active-active.md
 [aa-goal]: ../architecture/active-active-goal.md
 [aa11]: ../architecture/active-active.md#aa-11-измеримый-прогресс

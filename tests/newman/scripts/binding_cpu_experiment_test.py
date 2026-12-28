@@ -252,11 +252,10 @@ exit "$OUTCOME"
         self.assertTrue(all(not step.get("continue-on-error") for step in sequence))
         self.assertEqual(final["env"]["HISTORY_CODE"], "${{ steps.binding_history.outputs.code }}")
         self.assertEqual(final["env"]["ACCEPTANCE_CODE"], "${{ steps.binding_acceptance.outputs.code }}")
-        for history_code, acceptance_code in (("1", "0"), ("0", "1"), ("0", "3"), ("", "0"), ("0", "")):
-            with self.subTest(history=history_code, acceptance=acceptance_code):
-                result = subprocess.run(["bash", "-euo", "pipefail", "-c", final["run"].split("jq -e")[0]],
-                                        env={"HISTORY_CODE": history_code, "ACCEPTANCE_CODE": acceptance_code})
-                self.assertNotEqual(result.returncode, 0)
+        # A truncated script can fail during parsing before either verdict is
+        # checked. Exercise the complete gate with verified reports in
+        # test_window_requires_both_explicit_success_codes.
+        subprocess.run(["bash", "-n"], input=final["run"], text=True, timeout=5, check=True)
 
 
 if __name__ == "__main__":

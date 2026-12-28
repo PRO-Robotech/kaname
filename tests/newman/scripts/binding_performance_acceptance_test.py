@@ -582,9 +582,22 @@ class BindingPerformanceAcceptanceTest(unittest.TestCase):
         self.assertNotEqual(early["original_series_sha256"], current["original_series_sha256"])
         self.check_final_step(verdict, window, early=early, passes=False)
         self.check_final_step(verdict, window, early=current, passes=True)
-        for field in ("THROUGHPUT_DIGEST", "VERDICT_DIGEST", "HISTORY_CODE", "ACCEPTANCE_CODE"):
+        for field in ("THROUGHPUT_DIGEST", "VERDICT_DIGEST"):
             with self.subTest(field=field):
                 self.check_final_step(verdict, window, early=current, env={field: "1"}, passes=False)
+
+    def test_window_requires_both_explicit_success_codes(self):
+        self.save_series(self.origin_path, fixture.series(0, 4, 200000), private=False)
+        early = self.early_report()
+        verdict, _ = self.outcome(0)
+        window = self.publish_current_window(0)
+        # Use the same valid reports, exact shell and digest inputs in every
+        # case. Only the two outputs supplied by prior workflow steps vary.
+        self.check_final_step(verdict, window, early=early, passes=True)
+        for history, acceptance in (("1", "0"), ("0", "1"), ("0", "3"), ("", "0"), ("0", ""), ("3", "0")):
+            with self.subTest(history=history, acceptance=acceptance):
+                self.check_final_step(verdict, window, early=early, passes=False,
+                                      env={"HISTORY_CODE": history, "ACCEPTANCE_CODE": acceptance})
 
     def check_final_step(self, verdict, window, *, passes, early=None, env=None):
         steps = yaml.safe_load((ROOT / ".github/workflows/e2e-newman.yml").read_text())["jobs"]["chart-own"]["steps"]
@@ -601,13 +614,13 @@ class BindingPerformanceAcceptanceTest(unittest.TestCase):
                                    "RUNNER_TEMP": str(self.work), "GITHUB_SHA": self.sha, "GITHUB_OUTPUT": str(output),
                                    "THROUGHPUT_DIGEST": digest(throughput_file.read_text()),
                                    "VERDICT_DIGEST": digest(self.output.read_text())} | (env or {}))
-        self.assertEqual(result.returncode == 0, passes, result.stderr)
+        self.assertEqual(result.returncode, 0 if passes else 1, result.stderr)
         if passes:
             self.assertFalse(output.exists())
             self.assertEqual(window, json.loads(window_file.read_text()))
         else:
             self.assertEqual(output.read_text(), "report=unverified\n")
-            self.assertIs(json.loads(window_file.read_text())["acceptance_complete"], False)
+            self.assertEqual(json.loads(window_file.read_text()), window | {"acceptance_complete": False})
 
     def test_observed_plan_leaves_no_partial_plan_at_the_noise_threshold(self):
         for delay, expected in ((0, 3), (1000, 3), (1001, 0)):
