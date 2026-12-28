@@ -235,7 +235,10 @@ SELECT purpose, COALESCE(profile, '') FROM kaname.external_issuers WHERE id = $1
 	}, func(attempt context.Context, prepared *preparedSAKeyIssue) error {
 		var applyErr error
 		persisted, applyErr = prepared.apply(attempt, policy.bundle)
-		return applyErr
+		if applyErr != nil {
+			return applyErr
+		}
+		return shared.RecordIssue(attempt, prepared.tx, persisted)
 	})
 	if err != nil {
 		return zero, saKeyIssueError(err, row)

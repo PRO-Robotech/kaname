@@ -33,6 +33,7 @@ var operationInventoryCalls = map[string]string{
 	"operations.NewFromContext": "new", "operations.Run": "core-run", "operations.RunSync": "core-sync",
 	"shared.RunOperation": "async", "shared.RunResourceDeletion": "deletion",
 	"shared.runWithOperationTerminalGuard": "guarded-run",
+	"shared.PrepareFederationOperation":    "provider-admission",
 	"shared.StartOperation":                "sync", "shared.RunCredentialIssue": "credential",
 	"shared.AdmitResourceCreation": "create-proof", "admitProjectChange": "project-proof",
 	"createSignedUserOperation": "signed-admit", "shared.DoWithOperationTx": "effect-tx",
@@ -113,7 +114,7 @@ func TestOperationExecutionInventory(t *testing.T) {
 			t.Errorf("%s has no concrete handler reaching its operation use case", route)
 		}
 	}
-	if asyncRPC != 40 || syncRPC != 16 || len(declared) != 55 || len(unit.metadata) != 53 {
+	if asyncRPC != 40 || syncRPC != 24 || len(declared) != 62 || len(unit.metadata) != 60 {
 		t.Errorf("RPC census is %d async, %d sync, %d distinct routes and %d metadata types", asyncRPC, syncRPC, len(declared), len(unit.metadata))
 	}
 	if slices.Contains(unit.functions["cmd/grpc_register.go#registerInternalServices"].calls, "operationpb.RegisterOperationServiceServer") {
@@ -226,6 +227,9 @@ func operationInventoryHandlerWired(source map[string]operationInventoryBody, me
 	for key, body := range source {
 		if !strings.HasPrefix(key, "api/") || !strings.HasSuffix(key, "."+method) || body.request != request {
 			continue
+		}
+		if strings.HasPrefix(key, "api/identity_provider/handler.go#Handler.") {
+			return slices.Contains(body.calls, "h.executeCommand")
 		}
 		for _, call := range body.calls {
 			for _, entry := range []string{"*.Execute", "*.execute", "*.CreateMembership", "*.changeAccess", "*.apply", "operations.NewFromContext"} {
@@ -549,6 +553,8 @@ api/role/create.go#CreateRoleUseCase.Execute new create-proof async
 api/role/delete.go#DeleteRoleUseCase.Execute new admit async
 api/role/delete.go#DeleteRoleUseCase.doDelete effect-tx-void
 api/role/update.go#UpdateRoleUseCase.Execute new admit async
+api/account/external_issuers.go#UpdateAccountUseCase.executeExternalIssuerChange new provider-admission MarkError MarkError MarkError MarkDone
+api/identity_provider/service.go#Handler.executeCommand new provider-admission MarkError MarkError
 api/sa_keys/usecases.go#IssueSAKeyUseCase.Execute new admit async credential
 api/sa_keys/usecases.go#IssueSAKeyUseCase.commitMapping issue(tx):checked commit(tx):handled
 api/sa_keys/usecases.go#RevokeSAKeyUseCase.Execute new admit async
@@ -606,6 +612,9 @@ pg/operation_revocation.go#confirmRevocation confirm
 pg/reset_second_factor_staged.go#ResetSecondFactorWriter.ApplyOperation effect(tx):return@pgx.BeginTxFunc#4
 pg/role_gen1_execute.go#enrolledRoleMutations.execute effect(a.tx):return@executePreparedAttempts#3
 pg/sa_key_issue_writer.go#SAKeyIssueWriter.IssueSAKey issue(prepared.tx):return@executePreparedAttempts#3
+pg/sa_key_issue_writer.go#SAKeyIssueWriter.IssueProviderRefSAKey issue(prepared.tx):return@executePreparedAttempts#3
+pg/workload_federation_repo.go#WorkloadFederationRepo.IssueProviderRefBinding issue(tx):return@pgx.BeginTxFunc#4
+pg/workload_federation_repo.go#WorkloadFederationRepo.RevokeProviderRefBinding effect(tx):return@pgx.BeginTxFunc#4
 pg/service_account_creation_writer.go#enrolledServiceAccountCreation.CreateServiceAccount effect(a.Tx):return@executePreparedAttempts#3
 pg/user_metadata_operation.go#userAccessLabelsWriter.UpdateUserAccessLabels effect(a.Tx):return@executePreparedAttempts#3
 pg/user_token_issue_writer.go#UserTokenIssueWriter.IssueUserToken issue(prepared.tx):return@executePreparedAttempts#3
@@ -668,7 +677,15 @@ var operationInventoryBoundaries = []operationInventoryBoundary{
 	{site: "shared/operation_execution.go#ConfirmOperationFailure", calls: []string{"proof.ConfirmFailure"}},
 	{site: "shared/operation_execution.go#ConfirmOperationCancellation", calls: []string{"proof.ConfirmCancellation"}},
 	{site: "shared/operation_creation.go#AdmitResourceCreation", calls: []string{"r.AdmitResourceCreation", "repo.Create"}},
-	{site: "pg/operation_admission.go#OperationRepo.create", calls: []string{"authzguard.VerifiedPublicPrincipal", "authzguard.ResolveOperationLogin", "shared.OperationCommandAtAdmission", "tx.QueryRow", "tx.Exec", "tx.Commit"}, refs: []string{"lockAdmissionScopeSQL", "admitOperationSQL"}},
+	{site: "pg/operation_admission.go#OperationRepo.create", calls: []string{"authzguard.VerifiedPublicPrincipal", "authzguard.ResolveOperationLogin", "shared.OperationCommandAtAdmission"}, ordered: []string{"admitOperation", "r.pool.BeginTx", "admitOperation", "tx.Commit"}},
+	{site: "pg/operation_admission.go#admitOperation", ordered: []string{"tx.QueryRow", "tx.Exec"}, refs: []string{"lockAdmissionScopeSQL", "admitOperationSQL"}},
+	{site: "pg/operation_admission.go#OperationRepo.AdmitFederationOperation", ordered: []string{"ctx.Value", "r.create"}},
+	{site: "shared/operation_reply.go#PrepareFederationOperation", ordered: []string{"txStore.SupportsFederationOperationAdmission", "admission.AdmitFederationOperation", "repo.Create"}},
+	{site: "api/identity_provider/service.go#Handler.executeCommand", ordered: []string{"operations.NewFromContext", "shared.PrepareFederationOperation", "h.store.ExecuteExternalIssuerCommandAtomic"}},
+	{site: "api/account/external_issuers.go#UpdateAccountUseCase.executeExternalIssuerChange", ordered: []string{"operations.NewFromContext", "shared.PrepareFederationOperation", "atomicStore.ExecuteExternalIssuerCommandAtomic"}},
+	{site: "pg/workload_federation_wave4_repo.go#WorkloadFederationRepo.ExecuteExternalIssuerCommandAtomic",
+		ordered:  []string{"buildResponse", "tx.Exec", "tx.Exec", "pgx.BeginTxFunc", "req.AdmitOperation", "pgx.BeginFunc", "verifyAuthority", "apply"},
+		literals: []string{"UPDATE kaname.operations", "response_type = $3", "response_data = $4", "WHERE id = $1 AND done = false", "INSERT INTO kaname.external_issuer_command_idempotency"}},
 	{site: "pg/operation_project_change.go#OperationRepo.AdmitProjectChange", calls: []string{"r.Create", "lockProjectChange"}},
 	{site: "pg/operation_execution.go#executingOperation", literals: []string{"FOR NO KEY UPDATE", "NOT p.response_review_pending", "clock_timestamp()"}},
 	{site: "pg/operation_execution.go#operationExecution.ClaimForExecution", literals: []string{"a.execution_token IS NULL OR a.execution_token=$2", "a.execution_due_at>a.observed", "a.execution_effect IS NULL"}},
@@ -757,6 +774,11 @@ var operationInventoryEffects = []operationInventoryBoundary{
 	{site: "api/role/update.go#UpdateRoleUseCase.doUpdate", calls: []string{"u.policy.runUpdate", "w.RolesW().UpdateCAS"}},
 	{site: "api/role/authority_policy.go#rolePolicySelection.runPrepared", calls: []string{"s.command.ApplyRoleMutation", "shared.DoWithOperationTx", "shared.RecordOperationEffect"}},
 	{site: "api/role/delete.go#DeleteRoleUseCase.doDelete", calls: []string{"w.RolesW().Delete", "w.EmitAuditEvent"}},
+	{site: "api/sa_keys/usecases.go#IssueSAKeyUseCase.Execute", ordered: []string{"u.opsRepo.Create", "shared.CheckCredentialAdmission", "shared.RunOperation", "shared.WithIssueAdmission", "u.doIssueProviderRef", "u.doIssueFederated"}},
+	{site: "api/sa_keys/provider_ref.go#IssueSAKeyUseCase.doIssueProviderRef", ordered: []string{"shared.NewIssueWitness", "u.providerRefWriter.IssueProviderRefSAKey", "witness.Resolve", "shared.NewIssueWitness", "u.workloadFed.IssueProviderRefBinding", "witness.Resolve"}},
+	{site: "pg/sa_key_issue_writer.go#SAKeyIssueWriter.IssueProviderRefSAKey", ordered: []string{"executePreparedAttempts", "prepared.apply", "shared.RecordIssue"}},
+	{site: "pg/workload_federation_repo.go#WorkloadFederationRepo.IssueProviderRefBinding", ordered: []string{"pgx.BeginTxFunc", "insertAuditEventTx", "shared.RecordIssue"}},
+	{site: "pg/workload_federation_repo.go#WorkloadFederationRepo.RevokeProviderRefBinding", ordered: []string{"pgx.BeginTxFunc", "insertInvalidationEventTx", "insertAuditEventTx", "shared.RecordOperationEffect"}},
 	{site: "api/sa_keys/usecases.go#IssueSAKeyUseCase.commitMapping", calls: []string{"u.issueWriter.IssueSAKey", "u.repo.Insert", "shared.RecordIssue"}},
 	{site: "api/sa_keys/usecases.go#RevokeSAKeyUseCase.doRevoke", calls: []string{"u.repo.DeleteOwnedByID", "u.audit.EmitTx", "tx.Commit"}},
 	{site: "api/service_account/create.go#CreateServiceAccountUseCase.doCreate", calls: []string{"*.CreateServiceAccount", "u.createWithWriter"}},
@@ -786,6 +808,22 @@ func TestOperationExecutionInventoryRejectsMissingAndExtraWiring(t *testing.T) {
 	for _, check := range []struct {
 		name, path, function, before, after, finding string
 	}{
+		{
+			name: "provider binding without its receipt", path: "internal/repo/kaname/pg/workload_federation_repo.go", function: "WorkloadFederationRepo.IssueProviderRefBinding",
+			before: "return shared.RecordIssue(ctx, tx, out)", after: "return nil", finding: "expected operation wiring",
+		},
+		{
+			name: "provider revoke loses effect", path: "internal/repo/kaname/pg/workload_federation_repo.go", function: "WorkloadFederationRepo.RevokeProviderRefBinding",
+			before: "return shared.RecordOperationEffect(ctx, tx)", after: "return nil", finding: "expected operation wiring",
+		},
+		{
+			name: "provider command without admission", path: "internal/repo/kaname/pg/workload_federation_wave4_repo.go", function: "WorkloadFederationRepo.ExecuteExternalIssuerCommandAtomic",
+			before: "req.AdmitOperation(context.WithValue(", after: "fakeAdmission(context.WithValue(", finding: "missing ordered calls",
+		},
+		{
+			name: "provider command loses response", path: "internal/repo/kaname/pg/workload_federation_wave4_repo.go", function: "WorkloadFederationRepo.ExecuteExternalIssuerCommandAtomic",
+			before: "response_data = $4", after: "response_data = NULL", finding: "missing SQL guard",
+		},
 		{
 			name: "unfenced dispatch", path: "internal/apps/kaname/api/access_binding/create.go", function: "CreateAccessBindingUseCase.Execute",
 			before: "shared.RunOperation(ctx, u.opsRepo, op.ID,", after: "operations.Run(ctx, u.opsRepo, op.ID,", finding: "expected operation wiring",

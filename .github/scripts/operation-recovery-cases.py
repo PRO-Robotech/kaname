@@ -84,6 +84,8 @@ ENTRY = {
         "TestCatalogPublicationOperationReceiptSurvivesCommitReplyLoss": (),
         "TestOperationExecutionInventory": (),
         "TestOperationExecutionInventoryRejectsMissingAndExtraWiring": """
+            provider_binding_without_its_receipt provider_revoke_loses_effect
+            provider_command_without_admission provider_command_loses_response
             unfenced_dispatch bypass_terminal_guard dispatcher_drops_cleanup_outcome
             unconditional_terminal_failure cleanup_marker_is_dropped_during_panic
             cleanup_canceled_with_caller recovery_walks_new_deadlines_forever

@@ -7,12 +7,12 @@ SPDX-License-Identifier: AGPL-3.0-or-later
 
 Карта дополняет [карту конкурентных путей](active-active-inventory.md) для
 [L01](../acceptance/active-active-operation-recovery.md). Дескрипторы объявляют
-55 RPC с ответом `Operation` и 53 типа метаданных. `ClusterService` и
+62 RPC с ответом `Operation` и 60 типов метаданных. `ClusterService` и
 `InternalClusterService` делят два типа. Уникальных RPC с отложенным запуском
 40, а точек запуска 41, включая 39 вызовов `RunOperation` и два вызова
 `RunResourceDeletion`. Число точек учитывает общие реализации и раздельные
-signed/совместимые ветви. Синхронных RPC 16, включая `SAKeyService.Issue`,
-у которого также есть отложенный federated-путь. Установочное делегирование
+signed/совместимые ветви. Синхронных RPC 24. У `SAKeyService.Issue` и `AccountService.Update`
+режим зависит от выбранной команды. Установочное делегирование
 использует глагол создания и тот же тип метаданных, без отдельного публичного RPC.
 
 `A` — фоновый, `S` — синхронный. В колонке «Допуск» используются общие пути:
@@ -32,6 +32,14 @@ signed/совместимые ветви. Синхронных RPC 16, вклю�
 - `signed` — зарезервированная закрытым писателем команда, если она выбрана;
   совместимый путь проходит обычный допуск. Signed `Unblock` использует
   обычный допуск и закрытое тело эффекта.
+- `provider` — [общий писатель реестра](../../../internal/repo/kaname/pg/workload_federation_wave4_repo.go).
+  Синхронный вызов проверяет область и ключ повтора под блокировкой.
+  Новая операция получает допуск в этой же транзакции. Изменение, аудит,
+  точный ответ и при наличии ключа ссылка на операцию фиксируются вместе.
+  При отказе тело изменения откатывается к точке сохранения. Если допуск
+  уже зафиксирован, сохраняется ошибка. При потере процесса до этой записи
+  восстановление видит допуск без эффекта. Повтор с тем же ключом сначала
+  сверяет автора, область и команду. При совпадении читает исходный результат.
 - `access` — отдельный допуск `AccountSuspensionControl`, фиксирующий аккаунт,
   оператора, действие, ключ идемпотентности и ожидаемую редакцию.
 - `revoke` — специальный `AdmitRevocation` проверенного шлюза. Допуск
@@ -61,7 +69,7 @@ signed/совместимые ветви. Синхронных RPC 16, вклю�
 | `AccountService.Delete` | `DeleteAccountMetadata` | `google.protobuf.Empty` | `A` | `delete` | [account/delete.go](../../../internal/apps/kaname/api/account/delete.go). FULL CRUD или обычный writer через `DoWithOperationTxVoid`. Удаление, снятие прав и аудит. | `E` |
 | `AccountService.Resume` | `ResumeAccountMetadata` | `google.protobuf.Empty` | `S` | `access` | [account/suspension.go](../../../internal/apps/kaname/api/account/suspension.go). `AccountSuspensionControl.complete` → `account_access_command` на строке аккаунта; проверка ожидаемой редакции и ключа. | `T` |
 | `AccountService.Suspend` | `SuspendAccountMetadata` | `google.protobuf.Empty` | `S` | `access` | [account/suspension.go](../../../internal/apps/kaname/api/account/suspension.go). `AccountSuspensionControl.complete` → `account_access_command`; проверка ключа и запись отсечки, статуса и аудита. | `T` |
-| `AccountService.Update` | `UpdateAccountMetadata` | `Account` | `A` | `generic` | [account/update.go](../../../internal/apps/kaname/api/account/update.go). `AccountMetadataWriter` или FULL `AccountAccessLabelsWriter`, legacy update. Метаданные, аудит и событие меток. | `E` |
+| `AccountService.Update` | `UpdateAccountMetadata` | `Account` | `A/S` | `generic/provider` | [account/update.go](../../../internal/apps/kaname/api/account/update.go). `AccountMetadataWriter` или FULL `AccountAccessLabelsWriter`, legacy update. Метаданные, аудит и событие меток. [Изменение провайдера](../../../internal/apps/kaname/api/account/external_issuers.go) использует общий синхронный писатель. | `E/T` |
 | `CatalogPublicationService.ApplyPublication` | `ApplyCatalogPublicationMetadata` | `ApplyCatalogPublicationResponse` | `S` | `generic` | [module/catalog_publication.go](../../../internal/apps/kaname/api/module/catalog_publication.go). `RunInCatalogPublicationTx`; повторы и публикация получают ответ из того же допуска. Каталог, модель, отзыв и аудит. | `T` |
 | `ClusterService.GrantAdmin` | `GrantClusterAdminMetadata` | `ClusterAdminGrant` | `S` | `generic` | [cluster/grant_admin.go](../../../internal/apps/kaname/api/cluster/grant_admin.go). `runAdminOperation` → `RunAdminDecision`/`Begin`. Выдача, FGA и при изменении аудит. | `T` |
 | `ClusterService.RevokeAdmin` | `RevokeClusterAdminMetadata` | `ClusterAdminGrant` | `S` | `generic` | [cluster/revoke_admin.go](../../../internal/apps/kaname/api/cluster/revoke_admin.go). `runAdminOperation` → `RunAdminDecision`/`Begin`. Отзыв, FGA, аудит и гарантия последнего администратора. | `T` |
@@ -73,6 +81,13 @@ signed/совместимые ветви. Синхронных RPC 16, вклю�
 | `GroupService.Delete` | `DeleteGroupMetadata` | `google.protobuf.Empty` | `A` | `generic` | [group/delete.go](../../../internal/apps/kaname/api/group/delete.go). `GroupLifecycleWriter` либо обычный writer. Снятие прав и durable обязанности. | `E` |
 | `GroupService.RemoveMember` | `RemoveGroupMemberMetadata` | `google.protobuf.Empty` | `A` | `generic` | [group/remove_member.go](../../../internal/apps/kaname/api/group/remove_member.go). `GroupMembershipWriter` либо обычный writer. Факт снятия, аудит и subject-change. | `E` |
 | `GroupService.Update` | `UpdateGroupMetadata` | `Group` | `A` | `generic` | [group/update.go](../../../internal/apps/kaname/api/group/update.go). Gen1 `EnrolledGroupMetadataWriter.updateOnce`, FULL prepared metadata и обычный writer. Метаданные, аудит и reconcile. | `E` |
+| `IdentityProviderService.Create` | `CreateIdentityProviderMetadata` | `IdentityProvider` | `S` | `provider` | [Создание](../../../internal/apps/kaname/api/identity_provider/handler.go) через `Handler.executeCommand`. | `T` |
+| `IdentityProviderService.Disable` | `DisableIdentityProviderMetadata` | `IdentityProvider` | `S` | `provider` | [Отключение](../../../internal/apps/kaname/api/identity_provider/handler.go) через `Handler.executeCommand`. | `T` |
+| `IdentityProviderService.Enable` | `EnableIdentityProviderMetadata` | `IdentityProvider` | `S` | `provider` | [Включение](../../../internal/apps/kaname/api/identity_provider/handler.go) через `Handler.executeCommand`. | `T` |
+| `IdentityProviderService.PreparePolicy` | `PrepareIdentityProviderPolicyMetadata` | `IdentityProvider` | `S` | `provider` | [Подготовка политики](../../../internal/apps/kaname/api/identity_provider/handler.go) через `Handler.executeCommand`. | `T` |
+| `IdentityProviderService.Retire` | `RetireIdentityProviderMetadata` | `IdentityProvider` | `S` | `provider` | [Вывод из эксплуатации](../../../internal/apps/kaname/api/identity_provider/handler.go) через `Handler.executeCommand`. | `T` |
+| `IdentityProviderService.RevokeKey` | `RevokeIdentityProviderKeyMetadata` | `IdentityProvider` | `S` | `provider` | [Отзыв ключа](../../../internal/apps/kaname/api/identity_provider/handler.go) через `Handler.executeCommand`. | `T` |
+| `IdentityProviderService.UpdateConfig` | `UpdateIdentityProviderConfigMetadata` | `IdentityProvider` | `S` | `provider` | [Изменение конфигурации](../../../internal/apps/kaname/api/identity_provider/handler.go) через `Handler.executeCommand`. | `T` |
 | `InternalClusterService.GrantAdmin` | `GrantClusterAdminMetadata` | `ClusterAdminGrant` | `S` | `machine` | [cluster/grant_admin.go](../../../internal/apps/kaname/api/cluster/grant_admin.go). Тот же `runAdminOperation` с внутренним допуском и типизированной квитанцией. | `T` |
 | `InternalClusterService.RevokeAdmin` | `RevokeClusterAdminMetadata` | `ClusterAdminGrant` | `S` | `machine` | [cluster/revoke_admin.go](../../../internal/apps/kaname/api/cluster/revoke_admin.go). Тот же `runAdminOperation` с внутренним допуском и типизированной квитанцией. | `T` |
 | `InternalIAMService.ForceLogout` | `ForceLogoutMetadata` | `ForceLogoutResult` | `S` | `generic` | [internal_iam/force_logout.go](../../../internal/apps/kaname/api/internal_iam/force_logout.go). `forceLogoutOwnSessions`: cutoff и bulk закрытие сессий; подтверждённая отсечка при отказе teardown сохраняется с частичной ошибкой и аудитом. | `T/P` |
@@ -89,8 +104,8 @@ signed/совместимые ветви. Синхронных RPC 16, вклю�
 | `RoleService.Create` | `CreateRoleMetadata` | `Role` | `A` | `create` | [role/create.go](../../../internal/apps/kaname/api/role/create.go). Gen1 `enrolledRoleMutations.execute`; prepared и legacy через `rolePolicySelection.runPrepared`. Роль, проекции, аудит и reconcile. | `E` |
 | `RoleService.Delete` | `DeleteRoleMetadata` | `google.protobuf.Empty` | `A` | `generic` | [role/delete.go](../../../internal/apps/kaname/api/role/delete.go). FULL CRUD или обычный writer в `DoWithOperationTxVoid`. Удаление, снятие и аудит. | `E` |
 | `RoleService.Update` | `UpdateRoleMetadata` | `Role` | `A` | `generic` | [role/update.go](../../../internal/apps/kaname/api/role/update.go). Gen1 raw и prepared/legacy через `rolePolicySelection.runPrepared`. Версия роли, правила, проекции и обязанности. | `E` |
-| `SAKeyService.Issue` | `IssueSAKeyMetadata` | `IssueSAKeyResponse` | `A/S` | `generic` | [sa_keys/usecases.go](../../../internal/apps/kaname/api/sa_keys/usecases.go). Federated — `shared.RunOperation`, подготовленный writer или raw mapping. Secret/keypair — `RunCredentialIssue`, квота, владелец и writer выпуска; квитанция без секрета. | `E/T` |
-| `SAKeyService.Revoke` | `RevokeSAKeyMetadata` | `RevokeSAKeyResponse` | `A` | `generic` | [sa_keys/usecases.go](../../../internal/apps/kaname/api/sa_keys/usecases.go). `doRevoke` в raw транзакции удаления ключа и аудита; точный revoked_at при успешном callback. | `E` |
+| `SAKeyService.Issue` | `IssueSAKeyMetadata` | `IssueSAKeyResponse` | `A/S` | `generic` | [sa_keys/usecases.go](../../../internal/apps/kaname/api/sa_keys/usecases.go). Обе формы федерации проходят `shared.RunOperation`. [Ссылка на провайдера](../../../internal/apps/kaname/api/sa_keys/provider_ref.go) и привязка сохраняются с квитанцией в транзакции выбранного писателя. Secret/keypair — `RunCredentialIssue`, квота, владелец и writer выпуска; квитанция без секрета. | `E/T` |
+| `SAKeyService.Revoke` | `RevokeSAKeyMetadata` | `RevokeSAKeyResponse` | `A` | `generic` | [sa_keys/usecases.go](../../../internal/apps/kaname/api/sa_keys/usecases.go). `doRevoke` фиксирует удаление и аудит. В [пути провайдера](../../../internal/repo/kaname/pg/workload_federation_repo.go) вместе с ними фиксируются граница повторной привязки, инвалидация и результат исполнения; точный revoked_at при успешном callback. | `E` |
 | `ServiceAccountService.Create` | `CreateServiceAccountMetadata` | `ServiceAccount` | `A` | `create` | [service_account/create.go](../../../internal/apps/kaname/api/service_account/create.go). Gen1/FULL `enrolledServiceAccountCreation.CreateServiceAccount` либо `DoWithOperationTx`. Запись, права, аудит. | `E` |
 | `ServiceAccountService.Delete` | `DeleteServiceAccountMetadata` | `google.protobuf.Empty` | `A` | `generic` | [service_account/delete.go](../../../internal/apps/kaname/api/service_account/delete.go). Gen1 policy/FULL CRUD или legacy. Удаление, отзыв ключей и аудит. | `E` |
 | `ServiceAccountService.Disable` | `DisableServiceAccountMetadata` | `ServiceAccount` | `A` | `generic` | [service_account/set_enabled.go](../../../internal/apps/kaname/api/service_account/set_enabled.go). Gen1/FULL `ServiceAccountStateWriter` или legacy. Погашение действующих полномочий, статус и аудит. | `E` |

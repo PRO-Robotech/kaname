@@ -11,9 +11,11 @@ import (
 
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
+	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/types/known/anypb"
 
 	corevalidate "github.com/PRO-Robotech/corelib/validate"
+	"github.com/PRO-Robotech/kaname/internal/apps/kaname/shared"
 	"github.com/PRO-Robotech/kaname/internal/authzguard"
 	"github.com/PRO-Robotech/kaname/internal/domain"
 	"github.com/PRO-Robotech/kaname/internal/grantpolicy"
@@ -80,166 +82,82 @@ func (u *IssueSAKeyUseCase) doIssueProviderRef(
 	in IssueInput,
 	actor string,
 ) (*anypb.Any, error) {
-	auds := declaredAudiences(in)
-	name := corevalidate.NameOrDefault(in.Name, string(keyID))
-	exp := u.resolveExpiry(in)
 	ref := in.FederatedReference
 	constraints := protoToProfileConstraints(ref)
-
-	var persisted domain.ServiceAccountOAuthClient
-	var binding workloadfed.SubjectBinding
-	if u.requiresIssueWriter {
-		switch {
-		case u.providerRefWriter != nil:
-			subject := grantpolicy.Actor(ctx)
-			if string(subject.ID) != actor {
-				return nil, authzguard.PermissionDenied()
-			}
-			row := domain.ServiceAccountOAuthClient{
-				ID:                keyID,
-				SvaID:             in.ServiceAccountID,
-				Description:       domain.Description(in.Description),
-				CreatedByUserID:   domain.UserID(in.CreatedByUserID),
-				ExpiresAt:         exp,
-				Name:              domain.OAuthClientName(name),
-				Labels:            in.Labels,
-				DeclaredAudiences: auds,
-				CredentialKind:    domain.CredentialKindFederated,
-			}
-			var err error
-			persisted, err = u.providerRefWriter.IssueProviderRefSAKey(ctx, subject, row, workloadfed.ProviderRefBindingSpec{
-				ProviderID:    ref.GetProviderId(),
-				PolicyVersion: ref.GetPolicyVersion(),
-				PolicyDigest:  ref.GetPolicyDigest(),
-				Subject:       ref.GetSubject(),
-				Constraints:   constraints,
-				NotAfter:      exp,
-				ReplacesKeyID: in.ReplacesKeyID,
+	row := domain.ServiceAccountOAuthClient{
+		ID: keyID, SvaID: in.ServiceAccountID, Description: domain.Description(in.Description),
+		CreatedByUserID: domain.UserID(in.CreatedByUserID), ExpiresAt: u.resolveExpiry(in),
+		Name:   domain.OAuthClientName(corevalidate.NameOrDefault(in.Name, string(keyID))),
+		Labels: in.Labels, DeclaredAudiences: declaredAudiences(in), CredentialKind: domain.CredentialKindFederated,
+	}
+	// Both writers record the same public projection that the caller will
+	// receive. Only the SQL writer has the row that actually survived apply.
+	if u.requiresIssueWriter && u.providerRefWriter != nil {
+		subject := grantpolicy.Actor(ctx)
+		if string(subject.ID) != actor {
+			return nil, authzguard.PermissionDenied()
+		}
+		project := func(saved domain.ServiceAccountOAuthClient) proto.Message {
+			return providerRefReceipt(saved, workloadfed.SubjectBinding{
+				ProviderID: ref.GetProviderId(), PolicyVersion: ref.GetPolicyVersion(),
+				PolicyDigest: ref.GetPolicyDigest(), Subject: ref.GetSubject(), ProfileConstraints: constraints,
 			})
-			if err != nil {
-				return nil, mapProviderRefErr(ctx, u, err)
-			}
-			binding = workloadfed.SubjectBinding{
-				CredentialID:       string(persisted.ID),
-				ProviderID:         ref.GetProviderId(),
-				PolicyVersion:      ref.GetPolicyVersion(),
-				PolicyDigest:       ref.GetPolicyDigest(),
-				SvaID:              string(persisted.SvaID),
-				Subject:            ref.GetSubject(),
-				ProfileConstraints: constraints,
-				NotAfter:           exp,
-				ObjectRevision:     1,
-				CreatedAt:          persisted.CreatedAt,
-			}
-		case u.providerRefGrant != nil:
-			if u.workloadFed == nil {
-				return nil, status.Error(codes.Unavailable, "workload federation store unavailable")
-			}
-			subject := grantpolicy.Actor(ctx)
-			if string(subject.ID) != actor {
-				return nil, authzguard.PermissionDenied()
-			}
-			if err := u.providerRefGrant.AuthorizeProviderRefIssue(ctx, subject, in.ServiceAccountID); err != nil {
-				return nil, mapPGErrLogged(ctx, u.logger, "sa_keys.Issue.providerRefGrant", err)
-			}
-			var err error
-			binding, err = u.workloadFed.IssueProviderRefBinding(ctx, workloadfed.IssueProviderRefBindingInput{
-				CredentialID:      keyID,
-				SvaID:             in.ServiceAccountID,
-				CreatedByUserID:   domain.UserID(in.CreatedByUserID),
-				Name:              name,
-				Description:       in.Description,
-				DeclaredAudiences: auds,
-				ExpiresAt:         exp,
-				ProviderID:        ref.GetProviderId(),
-				PolicyVersion:     ref.GetPolicyVersion(),
-				PolicyDigest:      ref.GetPolicyDigest(),
-				Subject:           ref.GetSubject(),
-				Constraints:       constraints,
-				NotAfter:          exp,
-				ReplacesKeyID:     in.ReplacesKeyID,
-				Actor:             actor,
-			})
-			if err != nil {
-				return nil, mapProviderRefErr(ctx, u, err)
-			}
-			persisted = domain.ServiceAccountOAuthClient{
-				ID:                keyID,
-				SvaID:             in.ServiceAccountID,
-				Description:       domain.Description(in.Description),
-				CreatedByUserID:   domain.UserID(in.CreatedByUserID),
-				CreatedAt:         binding.CreatedAt,
-				ExpiresAt:         exp,
-				Name:              domain.OAuthClientName(name),
-				Labels:            in.Labels,
-				DeclaredAudiences: auds,
-				CredentialKind:    domain.CredentialKindFederated,
-			}
-		default:
-			return nil, status.Error(codes.Unavailable, "protected provider_ref grant checker unavailable")
 		}
-	} else {
-		if u.workloadFed == nil {
-			return nil, status.Error(codes.Unavailable, "workload federation store unavailable")
-		}
-		if u.providerRefGrant != nil {
-			subject := grantpolicy.Actor(ctx)
-			if string(subject.ID) != actor {
-				return nil, authzguard.PermissionDenied()
-			}
-			if err := u.providerRefGrant.AuthorizeProviderRefIssue(ctx, subject, in.ServiceAccountID); err != nil {
-				return nil, mapPGErrLogged(ctx, u.logger, "sa_keys.Issue.providerRefGrant", err)
-			}
-		}
-		var err error
-		binding, err = u.workloadFed.IssueProviderRefBinding(ctx, workloadfed.IssueProviderRefBindingInput{
-			CredentialID:      keyID,
-			SvaID:             in.ServiceAccountID,
-			CreatedByUserID:   domain.UserID(in.CreatedByUserID),
-			Name:              name,
-			Description:       in.Description,
-			DeclaredAudiences: auds,
-			ExpiresAt:         exp,
-			ProviderID:        ref.GetProviderId(),
-			PolicyVersion:     ref.GetPolicyVersion(),
-			PolicyDigest:      ref.GetPolicyDigest(),
-			Subject:           ref.GetSubject(),
-			Constraints:       constraints,
-			NotAfter:          exp,
-			ReplacesKeyID:     in.ReplacesKeyID,
-			Actor:             actor,
+		ctx, witness := shared.NewIssueWitness(ctx, project)
+		saved, err := u.providerRefWriter.IssueProviderRefSAKey(ctx, subject, row, workloadfed.ProviderRefBindingSpec{
+			ProviderID: ref.GetProviderId(), PolicyVersion: ref.GetPolicyVersion(),
+			PolicyDigest: ref.GetPolicyDigest(), Subject: ref.GetSubject(), Constraints: constraints,
+			NotAfter: row.ExpiresAt, ReplacesKeyID: in.ReplacesKeyID,
 		})
+		saved, err = witness.Resolve(ctx, saved, err)
 		if err != nil {
 			return nil, mapProviderRefErr(ctx, u, err)
 		}
-		persisted = domain.ServiceAccountOAuthClient{
-			ID:                keyID,
-			SvaID:             in.ServiceAccountID,
-			Description:       domain.Description(in.Description),
-			CreatedByUserID:   domain.UserID(in.CreatedByUserID),
-			CreatedAt:         binding.CreatedAt,
-			ExpiresAt:         exp,
-			Name:              domain.OAuthClientName(name),
-			Labels:            in.Labels,
-			DeclaredAudiences: auds,
-			CredentialKind:    domain.CredentialKindFederated,
+		return anypb.New(project(saved))
+	}
+	if u.requiresIssueWriter && u.providerRefGrant == nil {
+		return nil, status.Error(codes.Unavailable, "protected provider_ref grant checker unavailable")
+	}
+	if u.workloadFed == nil {
+		return nil, status.Error(codes.Unavailable, "workload federation store unavailable")
+	}
+	if u.providerRefGrant != nil {
+		subject := grantpolicy.Actor(ctx)
+		if string(subject.ID) != actor {
+			return nil, authzguard.PermissionDenied()
+		}
+		if err := u.providerRefGrant.AuthorizeProviderRefIssue(ctx, subject, in.ServiceAccountID); err != nil {
+			return nil, mapPGErrLogged(ctx, u.logger, "sa_keys.Issue.providerRefGrant", err)
 		}
 	}
-
-	pbKey := saClientToProto(persisted)
-	pbKey.FederatedReference = subjectBindingToProto(binding)
-
-	resp := &iamv1.IssueSAKeyResponse{
-		Key:           pbKey,
-		ClientId:      string(keyID),
-		ClientSecret:  "",
-		PrivateKeyPem: "",
-		PublicKeyPem:  "",
-		Algorithm:     "",
-		KeyId:         string(keyID),
-		Audiences:     auds,
+	project := func(saved workloadfed.SubjectBinding) proto.Message {
+		key := row
+		key.ID = domain.SAOAuthClientID(saved.CredentialID)
+		key.SvaID = domain.ServiceAccountID(saved.SvaID)
+		key.CreatedAt = saved.CreatedAt
+		return providerRefReceipt(key, saved)
 	}
-	return anypb.New(resp)
+	ctx, witness := shared.NewIssueWitness(ctx, project)
+	binding, err := u.workloadFed.IssueProviderRefBinding(ctx, workloadfed.IssueProviderRefBindingInput{
+		CredentialID: keyID, SvaID: in.ServiceAccountID, CreatedByUserID: row.CreatedByUserID,
+		Name: string(row.Name), Description: in.Description, DeclaredAudiences: row.DeclaredAudiences,
+		ExpiresAt: row.ExpiresAt, ProviderID: ref.GetProviderId(), PolicyVersion: ref.GetPolicyVersion(),
+		PolicyDigest: ref.GetPolicyDigest(), Subject: ref.GetSubject(), Constraints: constraints,
+		NotAfter: row.ExpiresAt, ReplacesKeyID: in.ReplacesKeyID, Actor: actor,
+	})
+	binding, err = witness.Resolve(ctx, binding, err)
+	if err != nil {
+		return nil, mapProviderRefErr(ctx, u, err)
+	}
+	return anypb.New(project(binding))
+}
+
+func providerRefReceipt(saved domain.ServiceAccountOAuthClient, binding workloadfed.SubjectBinding) *iamv1.IssueSAKeyResponse {
+	key := saClientToProto(saved)
+	key.FederatedReference = subjectBindingToProto(binding)
+	return &iamv1.IssueSAKeyResponse{
+		Key: key, ClientId: string(saved.ID), KeyId: string(saved.ID), Audiences: saved.DeclaredAudiences,
+	}
 }
 
 func mapProviderRefErr(ctx context.Context, u *IssueSAKeyUseCase, err error) error {

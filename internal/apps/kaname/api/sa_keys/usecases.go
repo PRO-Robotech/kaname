@@ -431,21 +431,19 @@ func (u *IssueSAKeyUseCase) Execute(ctx context.Context, in IssueInput) (*operat
 	// principal (anti-spoofing, acceptance 5.2-40), never a request-body field.
 	actor := authzguard.PrincipalUserID(ctx)
 
-	if in.FederatedReference != nil {
-		principal := operations.PrincipalFromContext(ctx)
-		operations.Run(ctx, u.opsRepo, op.ID, func(ctx context.Context) (*anypb.Any, error) {
-			ctx = operations.WithPrincipal(ctx, principal)
-			return u.doIssueProviderRef(ctx, keyID, in, actor)
-		})
-		return &op, nil
-	}
-	if len(in.TrustedSubjects) > 0 {
-		// Федеративное удостоверение не содержит одноразового материала.
+	if in.FederatedReference != nil || len(in.TrustedSubjects) > 0 {
+		// Both federated paths must bind the admitted author and record
+		// their public receipt before committing the credential.
 		if err := shared.CheckCredentialAdmission(ctx, u.opsRepo, &op); err != nil {
 			return nil, err
 		}
+		principal := operations.PrincipalFromContext(ctx)
 		shared.RunOperation(ctx, u.opsRepo, op.ID, func(ctx context.Context) (*anypb.Any, error) {
-			return u.doIssueFederated(shared.WithIssueAdmission(ctx, op.Metadata), keyID, in, actor)
+			ctx = shared.WithIssueAdmission(ctx, op.Metadata)
+			if in.FederatedReference != nil {
+				return u.doIssueProviderRef(operations.WithPrincipal(ctx, principal), keyID, in, actor)
+			}
+			return u.doIssueFederated(ctx, keyID, in, actor)
 		})
 		return &op, nil
 	}

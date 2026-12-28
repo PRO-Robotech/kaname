@@ -15,6 +15,7 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/PRO-Robotech/kaname/internal/apps/kaname/shared"
 	"github.com/PRO-Robotech/kaname/internal/domain"
 	"github.com/PRO-Robotech/kaname/internal/service"
 	"github.com/PRO-Robotech/kaname/internal/workloadfed"
@@ -889,7 +890,7 @@ RETURNING created_at`,
 			ObjectRevision:     nextRev,
 			CreatedAt:          createdAt,
 		}
-		return nil
+		return shared.RecordIssue(ctx, tx, out)
 	})
 	return out, err
 }
@@ -960,7 +961,7 @@ RETURNING provider_id, subject, previous_sva_id, min_iat, retain_until, updated_
 		if err := insertInvalidationEventTx(ctx, tx, workloadfed.InvalidationBindingRevoked, accountID, string(credentialID), nextRev); err != nil {
 			return err
 		}
-		return insertAuditEventTx(ctx, tx, service.AuditEvent{
+		if err := insertAuditEventTx(ctx, tx, service.AuditEvent{
 			EventType:       "iam.workload_federation.binding_revoked",
 			TenantAccountID: accountID,
 			Payload: map[string]any{
@@ -973,7 +974,10 @@ RETURNING provider_id, subject, previous_sva_id, min_iat, retain_until, updated_
 				"fence_min_iat":   fence.MinIAT.UTC().Format(time.RFC3339Nano),
 				"object_revision": nextRev,
 			},
-		})
+		}); err != nil {
+			return err
+		}
+		return shared.RecordOperationEffect(ctx, tx)
 	})
 	return fence, err
 }
