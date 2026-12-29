@@ -1299,7 +1299,8 @@ TARGET_PROJECT_CASES = {
         "anchor anchor/first anchor/steady names names/first names/steady anchor/first/rejected "
         "anchor/first/missing_object anchor/first/ledger_without_member anchor/retained"),
     "TestBindingTargetProjectSQLMigration": "down up gen1 gen1/down gen1/up",
-    "TestBindingTargetProjectClaim": "anchor anchor/first anchor/steady names names/first names/steady",
+    "TestBindingTargetProjectClaim": (
+        "anchor anchor/first anchor/steady names names/first names/steady writer_post_commit writer_queue"),
     "TestBindingTargetProjectFallback": (
         "previous previous/rejected previous/missing_object previous/ledger_without_member "
         "previous/mismatch previous/labels previous/other_verb previous/capability "
@@ -2054,6 +2055,10 @@ def test_binding_verification_wiring_rejects_disabled_checks(own_job, mutation):
     ("wrong-log", "TestBindingProjectAdmissionProtocol/Gen1/ArmAnchor/sample-1"),
     ("nested-skip", "TestBindingTargetProjectChanges/owner-moves"),
     ("wrong-log", "TestBindingTargetProjectClaim/names/steady"),
+    ("missing", "TestBindingTargetProjectClaim/writer_post_commit"),
+    ("missing", "TestBindingTargetProjectClaim/writer_queue"),
+    ("wrong-log", "TestBindingTargetProjectClaim/writer_queue"),
+    ("nested-skip", "TestBindingTargetProjectClaim/writer_post_commit/extra"),
     ("nested-skip", "TestBindingTargetProjectSQLMigration/gen1/down"),
     ("wrong-log", "TestBindingTargetProjectSQLMigration/gen1/up"),
     ("nested-skip", "TestBindingProjectRejectedProjection/v5_continues/steady"),
