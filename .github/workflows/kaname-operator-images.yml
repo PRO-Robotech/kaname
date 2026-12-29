@@ -41,7 +41,7 @@ jobs:
           "$RUNNER_TEMP/own-workflow-tests/bin/python" -B -m pytest -q -p no:cacheprovider \
             tests/newman/scripts/operation_recovery_workflow_test.py
           "$RUNNER_TEMP/own-workflow-tests/bin/python" -B -m pytest -q -p no:cacheprovider \
-            tests/newman/scripts/own_collections_test.py tests/newman/scripts/binding_session_test.py
+            tests/newman/scripts/own_collections_test.py tests/newman/scripts/binding_session_test.py tests/newman/scripts/binding_probe*test.py
       - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e  # v7
         with:
           go-version-file: operator/go.mod

@@ -491,6 +491,28 @@ class ForceLogoutTest(unittest.TestCase):
             with self.subTest(control=control), self.assertRaisesRegex(journey.Failed, "level-two step-up"):
                 force_logout.require_step_up(reply_for_control(**control))
 
+    def test_final_snapshot_reports_each_mismatched_expected_count(self):
+        expected = {"matching_cutoffs": 1, "events": 1, "family_ends": 2, "fresh_live": 1, "neighbor_live": 1}
+        force_logout.require_final_counts(dict(reversed(expected.items())), expected)
+        actual = {"matching_cutoffs": 0, "events": True, "family_ends": 1, "neighbor_live": 1,
+                  "private-field": "private-value"}
+        with self.assertRaises(journey.Failed) as failure:
+            force_logout.require_final_counts(actual, expected)
+        self.assertEqual(str(failure.exception),
+                         "ForceLogout did not persist linked cutoffs, exact session effects and one audit event. "
+                         "matching_cutoffs (expected 1, got 0), events (expected 1, got invalid count), "
+                         "family_ends (expected 2, got 1), fresh_live (expected 1, got missing), unexpected counter fields")
+
+    def test_final_snapshot_rejects_noninteger_counts_and_unknown_fields(self):
+        expected = {"events": 1}
+        for value in (1.0, "private-value", None):
+            with self.subTest(value=value), self.assertRaisesRegex(journey.Failed, r"events \(expected 1, got invalid count\)$"):
+                force_logout.require_final_counts({"events": value}, expected)
+        with self.assertRaisesRegex(journey.Failed, r"unexpected counter fields$"):
+            force_logout.require_final_counts({"events": 1, "private-field": "private-value"}, expected)
+        with self.assertRaisesRegex(journey.Failed, r"invalid counter object\)$"):
+            force_logout.require_final_counts(["private-value"], expected)
+
     def run_scenario(self, *, old_bearer_retained=False, neighbor_replaced=False, snapshot_changes=None,
                      denied_changes=None, overlap_denied=None, lost_wait=False):
         operation = self.operation()

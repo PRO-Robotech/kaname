@@ -208,6 +208,26 @@ def snapshot(installation, target, neighbor, actor, old_sessions, neighbor_sessi
     """)
 
 
+def require_final_counts(actual, expected):
+    message = "ForceLogout did not persist linked cutoffs, exact session effects and one audit event"
+    require(isinstance(actual, dict), f"{message} (invalid counter object)")
+    differences = []
+    for counter, wanted in expected.items():
+        observed = actual.get(counter)
+        if type(observed) is int:
+            if observed == wanted:
+                continue
+        elif counter not in actual:
+            observed = "missing"
+        else:
+            observed = "invalid count"
+        differences.append(f"{counter} (expected {wanted}, got {observed})")
+    if actual.keys() - expected.keys():
+        differences.append("unexpected counter fields")
+    if differences:
+        raise journey.Failed(f"{message}. " + ", ".join(differences))
+
+
 def run(pods, env, mailbox, installation):
     b, c, d = pods
     serving = {pod: pod.instance_id() for pod in pods}
@@ -318,12 +338,12 @@ def run(pods, env, mailbox, installation):
 
     final = snapshot(installation, target, neighbor, actor, old_sessions, neighbor_session,
                      fresh_session, identifier, during_session)
-    require(final == {
+    require_final_counts(final, {
         "operations": 1, "matching_operations": 1,
         "cutoffs": 1, "minted_cutoffs": 1, "matching_cutoffs": 1, "events": 1, "matching_events": 1,
         "target_live": 2, "old_live": 0, "target_ended": 2, "old_ended": 2, "target_after_cutoff": 2,
         "family_ends": 2, "family_live": 3, "fresh_live": 1, "overlap_live": 1, "neighbor_live": 1, "same_neighbor_live": 1,
-    }, "ForceLogout did not persist linked cutoffs, exact session effects and one audit event")
+    })
     require(all(pod.instance_id() == instance for pod, instance in serving.items())
             and installation.ready(3) == {pod.name: pod.uid for pod in pods},
             "The ready replica set or a serving process changed during ForceLogout")

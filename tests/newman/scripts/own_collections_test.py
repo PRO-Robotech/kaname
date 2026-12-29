@@ -247,7 +247,7 @@ def test_active_active_keeps_one_build_and_six_kind_scenarios(own_job):
         assert f"python3 -B {script}" in check["run"].splitlines()
     assert check["run"].splitlines()[-2:] == [
         '"$RUNNER_TEMP/own-workflow-tests/bin/python" -B -m pytest -q -p no:cacheprovider \\',
-        "  tests/newman/scripts/own_collections_test.py tests/newman/scripts/binding_session_test.py",
+        "  tests/newman/scripts/own_collections_test.py tests/newman/scripts/binding_session_test.py tests/newman/scripts/binding_probe*test.py",
     ]
     kind = jobs("kaname-operator-e2e.yml")
     assert set(kind) == {"build", "kubernetes"}

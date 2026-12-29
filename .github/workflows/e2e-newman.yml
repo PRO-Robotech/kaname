@@ -3565,6 +3565,41 @@ jobs:
           path: ${{ runner.temp }}/kaname-active-active.json
           if-no-files-found: error
 
+      - name: AA-11 — фиксация и материализация новых прав на 1, 3 и 5 репликах
+        id: binding_creation
+        if: >-
+          !cancelled() && matrix.half == 'keys' &&
+          (steps.active_active.outcome == 'success' || steps.active_active.outcome == 'failure')
+        timeout-minutes: 20
+        run: |
+          set -euo pipefail
+          out="$RUNNER_TEMP/kaname-binding-creation.json"
+          rc=0
+          python3 -B operator/test/kind/binding-probe.py \
+            --environment tests/newman/environments/local.postman_environment.json > "$out" || rc=$?
+          jq -e --arg sha "$GITHUB_SHA" '
+            .report_type=="binding_creation" and .schema_version==1 and .head_sha==$sha
+            and (.topologies|type=="array") and
+            (.status|IN("bracketed","no_passing_rate","unbounded","incomplete"))
+          ' "$out" >/dev/null
+          echo "report=true" >> "$GITHUB_OUTPUT"
+          test "$rc" = 0
+          jq -e '.status=="bracketed" and .restored and [.topologies[].replicas]==[1,3,5]
+            and (.topologies[0].limits | all(.[]; .bounded==true))
+            and all(.topologies[]; (.measurements|length)>=4 and
+              all(.measurements[]; .monitor_ok and .receipt_ids_match and
+                .resources.status=="observed" and .resources.topology=="stable"))
+          ' "$out" >/dev/null
+
+      - name: AA-11 — результаты создания привязок
+        if: >-
+          !cancelled() && matrix.half == 'keys' && steps.binding_creation.outputs.report == 'true'
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a  # v7
+        with:
+          name: kaname-binding-creation-${{ github.sha }}
+          path: ${{ runner.temp }}/kaname-binding-creation.json
+          if-no-files-found: error
+
       - name: Диагностика KanameInstallation
         if: failure() && env.KUBECONFIG != ''
         run: operator/test/kind/product.sh diagnostics
