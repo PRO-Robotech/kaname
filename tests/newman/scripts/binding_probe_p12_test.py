@@ -4,7 +4,9 @@
 """The supplemental P12 plan must never qualify as a normal own run."""
 
 from copy import deepcopy
+from contextlib import redirect_stdout
 from importlib import import_module
+from io import StringIO
 import json
 import os
 from pathlib import Path
@@ -111,6 +113,116 @@ class DispatchTests(unittest.TestCase):
         self.assertEqual(result["ownRestBaseUrl"], "https://localhost:4100")
         self.assertEqual(result["standMailboxUrl"], "http://127.0.0.1:4103")
         self.assertNotIn("ownRestBaseUrl", data)
+
+
+class CollectTests(unittest.TestCase):
+    def setUp(self):
+        base = Path(self.enterContext(TemporaryDirectory()))
+        work = base / "kaname-own.test"
+        work.mkdir(mode=0o700)
+        self.directory = work / "p12"
+        self.plan = p12.Plan.parse("Gen1/ArmAnchor/1/short/0.25/0")
+        self.enterContext(patch.dict(os.environ, {
+            "GITHUB_SHA": "a" * 40, "GITHUB_RUN_ID": "7", "GITHUB_RUN_ATTEMPT": "1",
+            "GITHUB_EVENT_NAME": "workflow_dispatch", "KANAME_KIND_PROFILE": "own",
+            "KANAME_BINDING_LOAD": "true", "KANAME_KIND_CLUSTER": "kaname-own-keys-7-1",
+            "KANAME_BINDING_AUTHORITY_MODE": self.plan.mode, "KANAME_KIND_WORKDIR": str(work),
+            "RUNNER_TEMP": str(base),
+        }))
+        self.initial = p12.new_report(p12.report_identity(self.plan, 7, 1))
+
+    def collect_timeout(self):
+        output = StringIO()
+        with (redirect_stdout(output), patch.object(p12.time, "monotonic", side_effect=[0, 1490]),
+              self.assertRaisesRegex(p12.InvalidRun, "^incomplete$")):
+            p12.dispatch("collect", self.plan)
+        return json.loads(output.getvalue())
+
+    def test_public_prepare_failure_never_starts_a_worker(self):
+        output = StringIO()
+        with (redirect_stdout(output), patch.object(p12, "wait_for") as wait,
+              self.assertRaisesRegex(p12.InvalidRun, "^incomplete$")):
+            p12.dispatch("collect", self.plan)
+        wait.assert_not_called()
+        self.assertFalse(self.directory.exists())
+        self.assertEqual(json.loads(output.getvalue()), {**self.initial, "failure": "worker_not_started"})
+
+    def test_worker_stops_after_first_window(self):
+        self.directory.mkdir(mode=0o700)
+        p12.boundary(self.directory, "start")
+        report = deepcopy(self.initial)
+        report["stage"] = "measurement"
+        topo = SimpleNamespace(probe=runner, site=object(), plan=self.plan, report=report,
+                               replace_one=lambda: "new", peers=lambda *args, **kwargs: [SimpleNamespace(front=None)])
+        series = p12.Series(topo)
+        series.front = SimpleNamespace(reconnect=lambda _: None)
+
+        def capture(phase, peers, size, rate, seconds, repetition=0):
+            if repetition == 2:
+                raise SystemExit("private data")
+            report["measurements"].append({"phase": phase, "repeat": repetition, "status": "failed"})
+
+        with (patch.object(series, "capture", side_effect=capture), patch.object(p12, "refresh_p12"),
+              patch.object(runner.session, "Forwarding"), self.assertRaises(SystemExit)):
+            series.run(None, object(), self.directory)
+
+        # Even a final file written before an unobserved done marker cannot pass.
+        (self.directory / "report.json").write_text(json.dumps({
+            **report, "stage": "finished", "status": "observed", "restored": True,
+        }))
+        result = self.collect_timeout()
+        self.assertEqual(result, {**report, "failure": "deadline_done"})
+        self.assertEqual([(step["phase"], step["repeat"], step["status"]) for step in result["measurements"]],
+                         [("first", 0, "failed"), ("replacement", 0, "failed"), ("window", 1, "failed")])
+
+    def test_timeout_keeps_valid_setup_or_prepared_stage(self):
+        self.directory.mkdir(mode=0o700)
+        for stage in ("setup", "prepared"):
+            with self.subTest(stage=stage):
+                progress = {**self.initial, "stage": stage}
+                p12.save_progress(self.directory, progress)
+                self.assertEqual(self.collect_timeout(), {**progress, "failure": "deadline_done"})
+                self.assertTrue((self.directory / "cancel").is_file())
+                (self.directory / "cancel").unlink()
+
+    def test_foreign_or_invalid_checkpoint_is_never_reused(self):
+        self.directory.mkdir(mode=0o700)
+        p12.boundary(self.directory, "start")
+        corruptions = ({"head_sha": "b" * 40}, {"run_id": 8}, {"attempt": 2}, {"attempt": True},
+                       {"plan": {**self.initial["plan"], "repetition": 2}}, {"schema_version": 2},
+                       {"status": "observed"}, {"restored": True}, {"stage": "finished"},
+                       {"database_limit_confirmed": True})
+        expected = {**self.initial, "failure": "deadline_done"}
+        for wrong in corruptions:
+            with self.subTest(wrong=wrong):
+                progress = {**self.initial, "stage": "measurement", "measurements": ["private data"], **wrong}
+                p12.save_progress(self.directory, progress)
+                self.assertEqual(self.collect_timeout(), expected)
+        (self.directory / "checkpoint.json").write_text('{"private data":')
+        self.assertEqual(self.collect_timeout(), expected)
+
+    def test_failed_checkpoint_write_preserves_last_complete_file(self):
+        self.directory.mkdir(mode=0o700)
+        p12.save_progress(self.directory, self.initial)
+
+        def interrupted(value, stream, **kwargs):
+            stream.write('{"stage":"prepared"')
+            raise OSError("write interrupted")
+
+        with patch.object(p12.json, "dump", side_effect=interrupted), self.assertRaises(OSError):
+            p12.save_progress(self.directory, {**self.initial, "stage": "prepared"})
+        self.assertEqual(json.loads((self.directory / "checkpoint.json").read_text()), self.initial)
+
+    def test_done_returns_original_full_report(self):
+        self.directory.mkdir(mode=0o700)
+        p12.boundary(self.directory, "start")
+        full = {**self.initial, "stage": "finished", "restored": True, "status": "observed"}
+        with patch.object(p12, "experiment", side_effect=lambda directory, plan, result: result.update(full)):
+            p12.serve(self.directory, self.plan, 7, 1)
+        output = StringIO()
+        with redirect_stdout(output):
+            p12.dispatch("collect", self.plan)
+        self.assertEqual(json.loads(output.getvalue()), full)
 
 
 class Primary:
@@ -241,9 +353,9 @@ class ExperimentTests(unittest.TestCase):
             series.next_index += size
 
         series.entries = list(range(plan.total))
-        with (patch.object(series, "capture", side_effect=capture),
+        with (TemporaryDirectory() as folder, patch.object(series, "capture", side_effect=capture),
               patch.object(p12, "refresh_p12") as renew):
-            series.run(None, object())
+            series.run(None, object(), Path(folder))
             renew.assert_called_once_with(series.front, [1], min_token_seconds=600)
         self.assertEqual(attached, ["new"])
         self.assertEqual(captures, [("first", "first", 1, 1, 1, 0), ("replacement", "new", 1, 1, 1, 0),

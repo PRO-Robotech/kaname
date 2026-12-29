@@ -16,11 +16,12 @@ from types import SimpleNamespace
 
 from binding_p12 import InvalidRun, Plan, coverage, release_ledger
 from binding_p12_archives import load_attempt, strict_json
-from binding_p12_bounds import LONG_CRITERIA, summarize_bounds
+from binding_p12_bounds import LONG_CRITERIA, LONG_LATENCY, summarize_bounds, window_latency
 from binding_p12_preflight import BATCH_SIZE
 from binding_p12_resources import verify_resources
-from binding_p12_topology import verify_topology
-from binding_p12_verify import verify_window
+from binding_p12_topology import _images, _pods, _survivors, verify_topology
+from binding_p12_verify import _backend, _bound, _census, _debt, _success, verify_window
+from binding_probe_stats import DB_FIELDS, NS, OWNER_FIELDS, ROW_FIELDS, _is_clock, measure_step
 
 MODES = ("Gen1", "FULL")
 ARMS = ("ArmAnchor", "ArmNames")
@@ -90,21 +91,30 @@ def windows(plan):
         offset += size
 
 
+def _prepared(raw, plan):
+    schema = raw["schema_version"]
+    cohort = COHORT_V3 if schema == 3 else {"owners": 8, "readers": 16}
+    _check(_same(raw["cohort"], cohort) and _same(raw["prepared"], plan.total)
+           and _same(raw["preflight"], _cohort(plan, schema)), "cohort")
+
+
+def _window_plan(step, slot):
+    _check(_same([step[key] for key in ("phase", "repeat", "size", "seconds", "offset")],
+                 [slot[key] for key in ("expected_phase", "repetition", "size", "seconds", "offset")])
+           and type(step["rate"]) in (int, float) and step["rate"] == slot["rate"], "window plan")
+
+
 def _measurements(raw, plan):
     if not plan.windows:
         _check(raw["status"] == "scale_verified" and raw["measurements"] == []
                and not ({"cohort", "prepared", "preflight", "criterion_coverage"} & raw.keys()), "scale")
         return True
     schema = raw["schema_version"]
-    cohort = COHORT_V3 if schema == 3 else {"owners": 8, "readers": 16}
-    _check(_same(raw["cohort"], cohort) and _same(raw["prepared"], plan.total)
-           and _same(raw["preflight"], _cohort(plan, schema)), "cohort")
+    _prepared(raw, plan)
     completed = []
     previous = 0
     for step, slot in zip(raw["measurements"], windows(plan), strict=True):
-        _check(_same([step[key] for key in ("phase", "repeat", "size", "seconds", "offset")],
-                     [slot[key] for key in ("expected_phase", "repetition", "size", "seconds", "offset")])
-               and type(step["rate"]) in (int, float) and step["rate"] == slot["rate"], "window plan")
+        _window_plan(step, slot)
         timing = step["resources"]["window"]
         _check(timing["sending_start_ns"] > previous, "overlap")
         previous = timing["drain_observed_ns"]
@@ -174,6 +184,159 @@ def _experiment(raw, plan, images, release, seen, platforms):
             "operator_digest": raw["operator_digest"], "schema_version": raw["schema_version"]}
 
 
+def _partial_checkpoint(point, phase, count, revision, previous):
+    _check(point.keys() == {"revision", "replicas", "pods", "phase"}
+           and point["revision"] == revision
+           and _same([point["phase"], point["replicas"]], [phase, count]), "partial checkpoint")
+    pods = _pods(point["pods"], count)
+    survivors = _survivors(previous, pods)
+    retained = count - 1 if phase == "replacement" else len(previous)
+    _check(len(survivors) == retained and survivors == _survivors(pods, previous), "partial pod transition")
+    return pods
+
+
+def _partial_routes(raw, plan, images, steps):
+    _images(raw, images)
+    points = raw["topology"]
+    expected = [("initial", 1)] + [("scale", size) for size in SIZES[1:] if size <= plan.replicas]
+    _check(type(points) is list and len(points) >= len(expected), "partial checkpoints")
+    before, revision = [], points[0]["revision"]
+    _check(_hex(revision), "partial revision")
+    for point, (phase, count) in zip(points, expected):
+        before = _partial_checkpoint(point, phase, count, revision, before)
+    first = _pods(steps[0]["resource_pods"], plan.replicas)
+    _check(set(first) == set(before), "partial first pod order")
+    legacy = raw["schema_version"] == 1
+    yield steps[0].get("route_pods", first if legacy else None) == first
+    if len(steps) == 1:
+        return
+    try:
+        after = _partial_checkpoint(points[len(expected)], "replacement", plan.replicas, revision, before)
+        _check(_survivors(first, after) == first[1:], "partial replaced pod")
+        new, = set(after) - set(first)
+        replacement = _pods(steps[1]["resource_pods"], plan.replicas)
+        _check(set(replacement) == set(after) and _survivors(replacement, first) == first[1:],
+               "partial replacement pod order")
+    except (AttributeError, IndexError, KeyError, TypeError, ValueError):
+        yield from (False for _ in steps[1:])
+        return
+    routes = [new, *first[1:]]
+    for step in steps[1:]:
+        yield (type(step) is dict and step.get("resource_pods") == replacement
+               and step.get("route_pods", routes if legacy else None) == routes)
+
+
+def _partial_sample(step, plan, slot, schema):
+    """Recompute only the HTTP and primary sample, without requiring later diagnostics."""
+    _window_plan(step, slot)
+    p12, size = step["p12"], slot["size"]
+    schedule = p12["schedule"]
+    start, end = schedule["window_start_ns"], schedule["window_end_ns"]
+    initial = step["debt_start"]
+    _check(step["monitor_ok"] is True and step.get("receipt_ids_match", True) is True
+           and _same(step["replicas"], plan.replicas)
+           and _is_clock(start) and _is_clock(end) and end == start + slot["seconds"] * NS
+           and _debt(initial, size, initial=True)
+           and all(_census(row, index, "empty") for index, row in enumerate(initial["rows"])), "partial sample")
+
+    resources, backend = step.get("resources", {}), step.get("backend", {})
+    _check(resources.get("topology") != "changed" and backend.get("authority_stable", True) is True,
+           "partial authority")
+    window = resources.get("window")
+    drain_start = step.get("drain_start_ns", end if schema == 1 else None)
+    _check(_is_clock(drain_start) and end <= drain_start <= end + 1200 * NS, "partial drain start")
+    if window is None:
+        drain = drain_start + 90 * NS
+    else:
+        drain = window["drain_observed_ns"]
+        _check(_same(window, {"sending_start_ns": start, "sending_end_ns": end, "drain_observed_ns": drain}),
+               "partial resource window")
+    _check(_is_clock(drain) and drain_start <= drain <= drain_start + 90 * NS, "partial drain")
+
+    source = p12["commit_evidence"]
+    joined = source == "primary_intersect_driver"
+    _check(joined or source == "primary_visibility_interval", "partial commit evidence")
+    requests = p12["requests"]
+    _check(type(requests) is list and len(requests) == size, "partial requests")
+    if joined:
+        slots = backend["slots"]
+        _check(type(slots) is list and len(slots) == size and _backend(backend, slots, size, True),
+               "partial driver capture")
+    rows, states = [], []
+    latest = drain_start
+    for index, request in enumerate(requests):
+        if request["submission"] == "missing_row":
+            continue
+        row = {key: request[key] for key in request.keys() & (ROW_FIELDS | OWNER_FIELDS)}
+        bounds = request["latency_bounds_ns_from_post"]
+        post = row.get("start")
+        _check(not bounds or _is_clock(post) and all(_bound(pair) and post + pair[1] <= drain
+                                                     for pair in bounds.values()), "partial intervals")
+        if joined:
+            driver = slots[index]
+            _check(_same(driver["ordinal"], index) and driver["outcome"] == "verified"
+                   and _success(driver, row, bounds, True)
+                   and post + driver["offsets_ns_from_post"]["effect_commit_ack_ns"] <= drain,
+                   "partial driver intersection")
+        state = {key: [post + value for value in bounds[key]] for key in DB_FIELDS if key in bounds}
+        if state:
+            _check("binding" in bounds and bounds["binding"] == bounds.get("subject"), "partial subject")
+            state["same_subject"] = True
+        if bounds:
+            latest = max(latest, post + max(pair[1] for pair in bounds.values()))
+        rows.append(row)
+        states.append(state)
+    replay = measure_step(rate=slot["rate"], window_start_ns=start, rows=rows, states=states,
+                          replicas=plan.replicas, offered=size, strict_p12=True, window_ns=end - start)
+    measured = replay["p12"]
+    _check(replay["status"] != "invalid" and all(_same(p12[key], measured[key])
+                                                 for key in ("requests", "schedule", "criteria")), "partial replay")
+    sample = {
+        "phase": slot["expected_phase"], "repeat": slot["repetition"], "rate": slot["rate"],
+        "size": size, "seconds": slot["seconds"], "offset": slot["offset"], "commit_evidence": source,
+        "schedule": measured["schedule"]["counts"],
+        "thresholds_ms": {name: item["thresholds_ms"] for name, item in measured["criteria"].items()},
+        "outcomes": {key: replay["outcomes"][key] for key in
+                     ("settled", "rejected", "failed_rows", "unsettled", "observed_effect_without_receipt")},
+        "first_request_from_send_ms": replay["first_request_from_send_ms"],
+    }
+    if joined:
+        sample["latency_thresholds_ms"] = {
+            name: entry["thresholds_ms"]
+            for name, entry in window_latency({**replay, "backend": backend})["criteria"].items()
+        }
+    return start, drain if window is not None else latest, sample
+
+
+def _partial_observations(raw, plan, images, release):
+    if not plan.windows or raw["stage"] not in ("measurement", "finished"):
+        return []
+    # An interrupted stage can end before its first POST. Earlier verified
+    # measurements are retained even if the following slot has no sample.
+    try:
+        _prepared(raw, plan)
+        _check(_hex(raw["installation"]), "partial installation")
+        _primary(raw["postgres"], release, plan)
+        steps, slots = raw["measurements"], list(windows(plan))
+        _check(type(steps) is list and 0 < len(steps) <= len(slots), "partial measurements")
+        routed = list(_partial_routes(raw, plan, images, steps))
+    except (AttributeError, IndexError, KeyError, TypeError, ValueError):
+        return []
+
+    observations, previous = [], 0
+    for step, slot, route_ok in zip(steps, slots, routed):
+        if not route_ok:
+            continue
+        try:
+            start, drain, observation = _partial_sample(step, plan, slot, raw["schema_version"])
+            _check(start > previous, "partial overlap")
+        except (AttributeError, IndexError, KeyError, OverflowError, TypeError, ValueError):
+            continue
+        observations.append(observation)
+        previous = drain
+    return observations
+
+
 def _attempts(directory, entries, releases):
     seen = set()
     trials = set()
@@ -206,6 +369,10 @@ def _attempts(directory, entries, releases):
             _check(recipe == raw["schema_version"], "different reader assignment")
         info = {**entry, "index": idx, "eligible": facts is not None,
                 "stage": raw["stage"], "status": raw["status"], "evidence": facts}
+        if facts is None:
+            observations = _partial_observations(raw, plan, images, releases[sha])
+            if observations:
+                info["partial_observations"] = observations
         yield info, plan, _summary(raw) if facts and plan.windows else {}
 
 
@@ -217,6 +384,7 @@ def _summary(raw):
         p12 = step["p12"]
         compact.append({"p12": {"criteria": p12["criteria"],
                                 "schedule": {"counts": p12["schedule"]["counts"]}},
+                        "latency": window_latency(step),
                         "first_request_from_send_ms": step["first_request_from_send_ms"],
                         "outcomes": step["outcomes"]})
     return {"criterion_coverage": raw["criterion_coverage"], "measurements": compact}
@@ -245,9 +413,10 @@ def _replay(directory, manifest):
             records = grouped[(sha, mode, arm, size)]
             result = summarize_bounds(records)
             # Cold controls are reported individually and do not enter the warm rate.
-            complete &= result["next"] is None and all(
-                result["steady"][name]["status"] in ("bracketed", "unbounded", "no_passing_rate")
-                for name in LONG_CRITERIA)
+            for grid, required in ((result, LONG_CRITERIA), (result["latency"], LONG_LATENCY)):
+                complete &= grid["next"] is None and all(
+                    grid["steady"][name]["status"] in ("bracketed", "unbounded", "no_passing_rate")
+                    for name in required)
             limits.append({"sha": sha, "mode": mode, "arm": arm, "replicas": size,
                            "indices": [record["index"] for record in records], **result})
     return {"format": 1, "releases": manifest["releases"], "attempts": attempts, "scales": scales,

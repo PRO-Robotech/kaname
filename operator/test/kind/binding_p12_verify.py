@@ -271,7 +271,8 @@ def _verify(step, plan, phase, repetition, size, seconds, rate, offset):
         if any(not _bound(value) or value[1] + post > drain for value in bounds.values()):
             return False
         if after["outcome"] == "completed":
-            if slot["outcome"] != "verified" or not _success(slot, row, bounds, joined):
+            if (slot["outcome"] != "verified" or not _success(slot, row, bounds, joined)
+                    or post + slot["offsets_ns_from_post"]["effect_commit_ack_ns"] > drain):
                 return False
             state = {key: [point + post for point in bounds[key]] for key in DB_FIELDS}
             state["same_subject"] = True

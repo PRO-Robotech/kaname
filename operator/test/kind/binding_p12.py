@@ -503,14 +503,16 @@ class Series:
         require(not self.unsettled, "unsettled")
         require(step.get("debt_end", {}).get("complete"), "pending_debt")
 
-    def run(self, files, permanent):
+    def run(self, files, permanent, directory):
         site, topo, probe = self.topo.site, self.topo, self.probe
         with ExitStack() as stack:
             initial = probe.session.Forwarding(site, files, stack)
             self.capture("first", topo.peers(initial), 1, 1, 1)
+            save_progress(directory, self.report)
         # Renew the next pair on the previous backend before deleting it.
         refresh_p12(self.front, self.entries[self.next_index:self.next_index + 1], min_token_seconds=600)
         new = topo.replace_one()
+        save_progress(directory, self.report)
         # kubectl chose one backend at port-forward startup. Reattach to the
         # verified replacement before renewing or cleaning up the same sessions.
         self.front.reconnect(topo.peers(permanent, first=new)[0].front)
@@ -518,8 +520,10 @@ class Series:
             current = probe.session.Forwarding(site, files, stack)
             peers = topo.peers(current, first=new)
             self.capture("replacement", peers, 1, 1, 1)
+            save_progress(directory, self.report)
             for repeat, seconds, size in self.plan.windows:
                 self.capture("window", peers, size, self.plan.rate, seconds, repeat)
+                save_progress(directory, self.report)
         require(self.next_index == self.plan.total, "coverage")
 
     def cleanup(self, deadline):
@@ -542,6 +546,19 @@ def boundary(directory, phase):
     # Signal files carry no credentials. The harness owns the directory and
     # never reads shell commands, object names or data from another step.
     (directory / phase).touch(mode=0o600, exist_ok=False)
+
+
+def save_progress(directory, report):
+    # Only the public report is written, after capture and drain have returned.
+    # If the worker stops mid-write, collect can still read the previous copy.
+    stream = tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=directory, delete=False)
+    pending = Path(stream.name)
+    try:
+        with stream:
+            json.dump(report, stream, sort_keys=True, allow_nan=False)
+        pending.replace(directory / "checkpoint.json")
+    finally:
+        pending.unlink(missing_ok=True)
 
 
 def wait_for(directory, phase, deadline):
@@ -644,6 +661,7 @@ def experiment(directory, plan, report):
     require(product != operator, "imported_images")
     report["imported_images"] = {"product": digest(product), "operator": digest(operator)}
     topo = Topology(probe, site, plan, report)
+    save_progress(directory, report)
     series = None
     cleanup_by = None
     with tempfile.TemporaryDirectory(dir=site.work, prefix="p12-") as files, ExitStack() as stack:
@@ -655,19 +673,22 @@ def experiment(directory, plan, report):
             topo.verify()
             require(time.monotonic() < prepare_deadline(), "setup_time")
             report["stage"] = "prepared"
+            save_progress(directory, report)
             boundary(directory, "ready")
             wait_for(directory, "start", min(time.monotonic() + 90, prepare_deadline() + 90))
             report["stage"] = "measurement"
+            save_progress(directory, report)
             begin = time.monotonic()
             for count in (3, 5):
                 if plan.replicas >= count:
                     topo.scale(count)
+                    save_progress(directory, report)
             if series:
                 # The permanent forwarding still targets the original pod.
                 # Cover the first control after both scale transitions; no
                 # exchange is allowed on the subsequent replacement.
                 refresh_p12(series.front, series.entries[:1], min_token_seconds=600)
-                series.run(files, forwards)
+                series.run(files, forwards, directory)
             require(time.monotonic() - begin < 1200, "measurement_time")
             boundary(directory, "measured")
         finally:
@@ -725,12 +746,31 @@ def record_failure(report, error):
     report["locations"] = frames[-8:]
 
 
+def report_identity(plan, run, attempt):
+    return {"schema_version": 3, "report_type": "binding_p12", "supplemental": True,
+            "head_sha": os.environ["GITHUB_SHA"], "run_id": run, "attempt": attempt, "plan": asdict(plan),
+            "clock": "monotonic_ns"}
+
+
+def new_report(identity):
+    return {**identity, "stage": "setup", "topology": [], "restored": False, "measurements": [],
+            "status": "incomplete", "database_limit_confirmed": False}
+
+
+def read_report(path, identity):
+    require(not path.is_symlink(), "report")
+    report = json.loads(path.read_text(encoding="utf-8"))
+    # Compare JSON types too: true and 1 have different meanings in this identity.
+    require(type(report) is dict and
+            json.dumps({key: report.get(key) for key in identity}, sort_keys=True) ==
+            json.dumps(identity, sort_keys=True), "report")
+    return report
+
+
 def serve(directory, plan, run, attempt):
-    report = {"schema_version": 3, "report_type": "binding_p12", "supplemental": True,
-              "head_sha": os.environ["GITHUB_SHA"], "run_id": run, "attempt": attempt, "plan": asdict(plan),
-              "clock": "monotonic_ns", "stage": "setup", "topology": [], "restored": False, "measurements": [],
-              "status": "incomplete", "database_limit_confirmed": False}
+    report = new_report(report_identity(plan, run, attempt))
     try:
+        save_progress(directory, report)
         experiment(directory, plan, report)
     except InvalidRun as exc:
         report["failure"] = str(exc)
@@ -741,6 +781,36 @@ def serve(directory, plan, run, attempt):
     with (directory / "report.json").open("x", encoding="utf-8") as stream:
         json.dump(report, stream, sort_keys=True, allow_nan=False)
     boundary(directory, "done")
+
+
+def collect(directory, identity):
+    require(not directory.is_symlink(), "workdir")
+    if not directory.exists():
+        report = new_report(identity)
+        report["failure"] = "worker_not_started"
+    else:
+        require(directory.is_dir() and not directory.stat().st_mode & 0o077, "workdir")
+        if not (directory / "start").exists():
+            boundary(directory, "cancel")
+        try:
+            wait_for(directory, "done", time.monotonic() + 1490)
+        except InvalidRun as exc:
+            if exc.args != ("deadline_done",):
+                raise
+            try:
+                report = read_report(directory / "checkpoint.json", identity)
+                require(report.get("stage") in ("setup", "prepared", "measurement")
+                        and report.get("status") == "incomplete" and report.get("restored") is False
+                        and report.get("database_limit_confirmed") is False
+                        and type(report.get("topology")) is list and type(report.get("measurements")) is list,
+                        "checkpoint")
+            except (InvalidRun, OSError, ValueError, RecursionError):
+                report = new_report(identity)
+            report["failure"] = "deadline_done"
+        else:
+            report = read_report(directory / "report.json", identity)
+    print(json.dumps(report, sort_keys=True, allow_nan=False))
+    require(report["restored"] and report["status"] in ("observed", "scale_verified"), "incomplete")
 
 
 def dispatch(command, plan):
@@ -776,14 +846,7 @@ def dispatch(command, plan):
         boundary(directory, "start")
         wait_for(directory, "measured", time.monotonic() + 1195)
     elif command == "collect":
-        if not (directory / "start").exists():
-            boundary(directory, "cancel")
-        wait_for(directory, "done", time.monotonic() + 1490)
-        report = json.loads((directory / "report.json").read_text(encoding="utf-8"))
-        require((report["head_sha"], report["run_id"], report["attempt"], report["plan"]) ==
-                (os.environ["GITHUB_SHA"], run, attempt, asdict(plan)), "report")
-        print(json.dumps(report, sort_keys=True, allow_nan=False))
-        require(report["restored"] and report["status"] in ("observed", "scale_verified"), "incomplete")
+        collect(directory, report_identity(plan, run, attempt))
     else:
         raise InvalidRun("command")
 

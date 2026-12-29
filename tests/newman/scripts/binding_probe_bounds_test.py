@@ -65,6 +65,105 @@ def long(rate, repetition, **changes):
     return record(rate, changes, series="long", rep=repetition)
 
 
+class WindowLatencyTests(unittest.TestCase):
+    def dispatch(self, *, ack_ns=80_000_000, last_ack_ns=None, ledger=None, get=None, variants=None,
+                 spec="FULL/ArmNames/3/short/0.25/0", index=1):
+        # Use the ordinary synthetic POST, timing join and independent replay.
+        # Make exactly one late delivery distinguishable from fast responses.
+        import binding_probe_verify_test as samples
+        from binding_probe_report_test import _attempt
+
+        original = samples._sample
+
+        def delivery(ordinal, post, *args):
+            row, state, binding, operation, record, outcome = original(ordinal, post, *args)
+            if outcome == "completed":
+                ack = last_ack_ns if last_ack_ns is not None and ordinal == 9 else ack_ns
+                record["attempts"][-1]["end_ns"] = post + ack
+                if ordinal == 9 and ledger:
+                    state["ledger"] = [post + offset for offset in ledger]
+                if ordinal == 9 and get:
+                    row["access"] = post + get
+            return row, state, binding, operation, record, outcome
+
+        with patch.object(samples, "_sample", side_effect=delivery):
+            return _attempt(spec=spec, variants=variants, index=index)
+
+    def limits(self, *attempts):
+        from binding_probe_report_test import _limits, _replay
+        return _limits(_replay(*attempts))
+
+    def test_primary_visibility_cannot_replace_driver_ack(self):
+        at = self.limits(self.dispatch())
+        self.assertEqual(at["latency"]["short"]["commit_ack"]["last_passed_rps"], .25)
+        late = self.limits(self.dispatch(last_ack_ns=80_000_001))
+        self.assertEqual(late["short"]["commit"]["last_passed_rps"], .25)
+        self.assertEqual(late["latency"]["short"]["commit_ack"]["first_failed_rps"], .25)
+        self.assertEqual(late["latency"]["short"]["materialization"]["last_passed_rps"], .25)
+        self.assertEqual(late["latency"]["short"]["joint"]["first_failed_rps"], .25)
+        for window in late["attempts"][0]["windows"]:
+            timing = window["latency"]
+            self.assertEqual(timing["metrics"]["commit_ack"]["upper_ms"]["max"], 80.000001)
+            self.assertEqual(timing["criteria"]["commit_ack"]["thresholds_ms"]["80"]["over"], 1)
+            self.assertEqual(timing["criteria"]["commit_ack"]["thresholds_ms"]["50"]["over"], 10)
+            self.assertEqual(timing["visibility"]["binding"]["upper_ms"]["max"], 80)
+            self.assertEqual([r["stages"]["submitted"]["observed"] for r in timing["routes"]], [4, 3, 3])
+            self.assertEqual(timing["stages"]["confirmed"]["observed"], 10)
+            self.assertEqual(timing["stages"]["commit_ack"]["per_s"], [.25, .25])
+            self.assertEqual([r["stages"]["commit_ack"]["observed"] for r in timing["routes"]], [4, 3, 3])
+            self.assertEqual(timing["phase_durations"]["commit_round_trip"]["upper_ms"]["max"], 35.000001)
+            self.assertEqual(timing["from_commit_ack"]["own_v_get"]["lower_ms"]["p50"], -34)
+            self.assertEqual(timing["from_commit_ack"]["materialization"]["upper_ms"]["p50"], 40)
+            self.assertNotIn("requests", json.dumps(timing))
+
+    def test_own_ledger_and_get_response_are_required_for_each_post(self):
+        for ledger, get, expected in (
+            ((120_000_000, 200_000_000), 200_000_000, "passed"),
+            ((200_000_001, 210_000_000), 200_000_000, "failed"),
+            ((120_000_000, 200_000_000), 200_000_001, "failed"),
+            ((199_999_999, 200_000_001), 200_000_000, "indeterminate"),
+        ):
+            with self.subTest(ledger=ledger, get=get):
+                result = self.limits(self.dispatch(ledger=ledger, get=get))
+                timing = result["attempts"][0]["windows"][0]["latency"]
+                self.assertEqual(timing["criteria"]["commit_ack"]["outcome"], "passed")
+                for key in ("materialization", "joint"):
+                    self.assertEqual(timing["criteria"][key]["outcome"], expected)
+                    self.assertEqual(result["latency"]["short"][key]["rates"][0]["outcome"], expected)
+
+    def test_refusal_disqualifies_service_without_inventing_a_latency_breach(self):
+        for reason in ("synchronous_refusal", "terminal_refusal"):
+            result = self.limits(self.dispatch(variants={2: reason}))
+            self.assertEqual(result["short"]["commit"]["status"], "no_passing_rate")
+            for key, limit in result["latency"]["short"].items():
+                self.assertIsNone(limit["first_failed_rps"])
+                self.assertIsNone(limit["last_passed_rps"])
+                self.assertEqual(limit["first_unresolved_rps"], .25)
+                self.assertEqual(result["attempts"][0]["windows"][0]["latency"]["criteria"][key]
+                                 ["thresholds_ms"][bounds.THRESHOLD[key]]["missing"], 1)
+            self.assertTrue(result["latency"]["next"]["retry"])
+            mixed = self.limits(self.dispatch(variants={2: reason}, last_ack_ns=80_000_001))
+            self.assertEqual(mixed["latency"]["short"]["commit_ack"]["first_failed_rps"], .25)
+            self.assertIsNone(mixed["latency"]["short"]["materialization"]["first_failed_rps"])
+
+    def test_driver_confirmation_must_have_arrived_by_the_end_of_observation(self):
+        with self.assertRaisesRegex(ValueError, "invalid P12 evidence"):
+            self.limits(self.dispatch(last_ack_ns=6_000_000_000))
+
+    def test_one_late_ack_above_p99_survives_two_long_repeats(self):
+        first = self.dispatch(last_ack_ns=80_000_001, spec="FULL/ArmNames/3/long/1/1")
+        one = self.limits(first)
+        ack = one["attempts"][0]["windows"][0]["latency"]["metrics"]["commit_ack"]
+        self.assertEqual(ack["count"], 300)
+        self.assertEqual(ack["upper_ms"]["p99"], 80)
+        self.assertEqual(ack["upper_ms"]["max"], 80.000001)
+        self.assertIsNone(one["latency"]["steady"]["commit_ack"]["first_failed_rps"])
+        both = self.limits(first, self.dispatch(spec="FULL/ArmNames/3/long/1/2", index=2))
+        self.assertEqual(both["latency"]["steady"]["commit_ack"]["first_failed_rps"], 1)
+        self.assertEqual(both["latency"]["steady"]["commit_ack"]["rates"][-1]["repetitions"],
+                         ["failed", "passed"])
+
+
 class BoundsTests(unittest.TestCase):
     def required(self, result, rate, *, series="short", repetition=0, retry=False):
         self.assertEqual(result["next"], {"series": series, "rate": rate, "repetition": repetition, "retry": retry})

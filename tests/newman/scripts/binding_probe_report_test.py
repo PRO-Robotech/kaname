@@ -164,6 +164,7 @@ class P12ReportTest(unittest.TestCase):
         raw.update(stage="setup", failure="setup_time", status="incomplete", restored=False)
         result = _replay((entry, raw))
         self.assertFalse(result["attempts"][0]["eligible"])
+        self.assertNotIn("partial_observations", result["attempts"][0])
         self.assertIsNone(_limits(result)["short"]["joint"]["last_passed_rps"])
         second = _attempt(index=2)
         second[0]["retry_reason"] = "setup"
@@ -179,12 +180,83 @@ class P12ReportTest(unittest.TestCase):
         for item in raw["criterion_coverage"].values():
             item["outcomes"][-1] = "invalid"
             item["complete"] = False
-        self.assertFalse(_replay(first)["attempts"][0]["eligible"])
+        attempt = _replay(first)["attempts"][0]
+        self.assertFalse(attempt["eligible"])
+        self.assertEqual(len(attempt["partial_observations"]), 4)
         repeat = _attempt(index=2)
         repeat[0]["retry_reason"] = "observation"
         result = _replay(first, repeat)
         self.assertEqual([trial["eligible"] for trial in result["attempts"]], [False, True])
         self.assertEqual(_limits(result)["short"]["joint"]["last_passed_rps"], .25)
+
+    def test_interrupted_series_replays_primary_sample_with_a_late_and_an_unsent_post(self):
+        entry, raw = _attempt(version=3)
+        plan = p12.Plan.parse(entry["plan"])
+        raw.update(stage="measurement", status="incomplete", failure="experiment_failed", restored=False)
+        raw["topology"].pop()
+        raw["measurements"].pop()
+        step = raw["measurements"][-1]
+        start = step["p12"]["schedule"]["window_start_ns"]
+        duration, offsets, _ = samples.stats.open_schedule(plan.rate, step["size"], step["seconds"] * samples.NS)
+        rows, states = [], []
+        for index, offset in enumerate(offsets):
+            due = start + offset
+            post = due + (11 * samples.MS if index == 9 else 0)
+            row, state, *_ = samples._sample(index, post, plan.replicas, samples.FULL_ENTRY,
+                                             "failed" if index == 9 else "pass", False)
+            row["due"] = due
+            if index == 8:
+                row = dict(due=due, route=index % plan.replicas, gets=0, polls=0,
+                           errors={"post": "generator_capacity"})
+                state = {}
+            rows.append(row)
+            states.append(state)
+        step.update(samples.stats.measure_step(rate=plan.rate, window_start_ns=start, rows=rows, states=states,
+                                               replicas=plan.replicas, offered=step["size"], strict_p12=True,
+                                               window_ns=duration))
+        del step["resources"], step["backend"], step["debt_end"], step["receipt_ids_match"]
+        step["outcomes"]["private"] = "unpublished-data"
+        result = _replay((entry, raw))
+        attempt = result["attempts"][0]
+        self.assertFalse(attempt["eligible"])
+        self.assertIsNone(attempt["evidence"])
+        window = attempt["partial_observations"][-1]
+        self.assertEqual(window["commit_evidence"], "primary_visibility_interval")
+        self.assertEqual((window["repeat"], window["schedule"]["late"], window["schedule"]["unsent"]), (1, 1, 1))
+        self.assertEqual(window["thresholds_ms"]["commit"]["80"],
+                         {"within": 8, "over": 1, "straddles": 0, "missing": 1})
+        self.assertNotIn("unpublished-data", repr(result))
+        limits = _limits(result)
+        self.assertIsNone(limits["short"]["commit"]["first_failed_rps"])
+        self.assertIsNone(limits["short"]["commit"]["last_passed_rps"])
+        self.assertEqual(limits["next"], {"series": "short", "rate": .25, "repetition": 0, "retry": True})
+
+    def test_partial_measurement_rejects_unverified_routes_and_counts(self):
+        for change in ("route", "ordinal", "count", "overlap", "window_shape", "replacement"):
+            entry, raw = _attempt(variants={9: "failed"})
+            raw.update(stage="measurement", status="incomplete", failure="cleanup_time")
+            steps = raw["measurements"]
+            step = steps[-1]
+            if change == "route":
+                step["route_pods"].reverse()
+            elif change == "ordinal":
+                step["p12"]["requests"][-1]["ordinal"] = 0
+            elif change == "count":
+                step["p12"]["criteria"]["commit"]["thresholds_ms"]["80"]["over"] = 100
+            elif change == "overlap":
+                steps[-2]["resources"]["window"]["drain_observed_ns"] = step["p12"]["schedule"]["window_start_ns"]
+                # Keep the previous drain bracket consistent with its local start.
+                steps[-2]["drain_start_ns"] = steps[-2]["resources"]["window"]["drain_observed_ns"] - samples.NS
+            elif change == "window_shape":
+                steps[-1] = None
+            else:
+                raw["topology"][2]["revision"] = "a" * 64
+            with self.subTest(change=change):
+                result = _replay((entry, raw))
+                observed = result["attempts"][0]["partial_observations"]
+                expected = [("first", 0), ("replacement", 0), ("window", 1)]
+                self.assertEqual([(window["phase"], window["repeat"]) for window in observed],
+                                 expected[:1] if change == "replacement" else expected)
 
     def test_different_reader_distributions_cannot_share_the_same_grid(self):
         old = _attempt(version=1)
