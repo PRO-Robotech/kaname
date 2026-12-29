@@ -173,6 +173,40 @@ class OperationRecoveryCasesTest(unittest.TestCase):
             VERIFY(stream, TESTS)
         self.assertNotIn("fixture output", str(raised.exception))
 
+    def test_transfer_failure_reports_only_the_first_known_source_position_in_this_case(self):
+        root = "TestOperationWriterLiveTransferPostgreSQL"
+        first, second = "delivery-drain-retains-expired-claim", "delivery-drain-refuses-late-idle"
+        packages = {"cmd/migrator": {root: (first, second)}}
+        first, second = f"{root}/{first}", f"{root}/{second}"
+        valid = "    operation_transfer_live_integration_test.go:227: \n"
+        prefix = [
+            launcher_event("start", None), launcher_event("run", root),
+            launcher_event("output", second, Output=valid), launcher_event("run", first),
+            launcher_event("output", first, Output=valid), launcher_event("pass", first),
+            launcher_event("run", second),
+        ]
+        for malformed in (valid + "private", valid.replace("227", "0"), valid.replace("227", "1234567"),
+                          valid.replace("live_integration", "other"), valid.replace(".go", ".go/private"),
+                          valid.replace("operation", "/private/operation"), None):
+            prefix.append(launcher_event("output", second, Output=malformed))
+        with self.assertRaises(VerificationError) as raised:
+            VERIFY([*prefix, launcher_event("fail", second)], packages)
+        self.assertEqual(str(raised.exception), f"{MIGRATOR}: {second} reported fail")
+        prefix.extend([
+            launcher_event("output", second, Output="    operation_transfer_live_delivery_test.go:53: \n"),
+            launcher_event("output", second, Output=valid),
+        ])
+        with self.assertRaises(VerificationError) as raised:
+            VERIFY([*prefix, launcher_event("fail", second)], packages)
+        self.assertEqual(str(raised.exception).splitlines(), [
+            f"{MIGRATOR}: {second} reported fail", "transfer assertion at operation_transfer_live_delivery_test.go:53",
+        ])
+        with self.assertRaises(VerificationError) as raised:
+            VERIFY([*prefix, launcher_event("skip", second)], packages)
+        self.assertEqual(str(raised.exception), f"{MIGRATOR}: {second} reported skip")
+        self.assertEqual(VERIFY([*prefix, launcher_event("pass", second),
+                                 launcher_event("pass", root), launcher_event("pass", None)], packages), 3)
+
     def test_launcher_failure_reports_only_allowed_diagnostics(self):
         unavailable = LAUNCHER_COUNTERS.replace("20261228044326", "-1").replace("observed-count=0", "observed-count=-1")
         messages = [LAUNCHER_ASSERTION, LAUNCHER_COUNTERS, unavailable, LAUNCHER_TIMEOUT]

@@ -6,7 +6,9 @@
 from collections import Counter, defaultdict
 
 from binding_p12 import CRITERIA
-from binding_probe_stats import MS, _evidence as _interval_evidence, _latency, _stage
+from binding_probe_stats import (
+    MS, TARGETS_MS, _drain, _evidence as _interval_evidence, _latency, _peak_debt, _percentiles_ms, _stage,
+)
 
 RATES = (.25, 1, 2, 4, 8, 16, 32)
 LONG_CRITERIA = ("commit", "materialization", "joint")
@@ -33,6 +35,8 @@ def window_latency(step):
     schedule = step["p12"]["schedule"]
     begin, end = schedule["window_start_ns"], schedule["window_end_ns"]
     completions = [[] for _ in step["routes"]]
+    access_and_materialization = [[] for _ in step["routes"]]
+    visibility_and_ledger = [[] for _ in step["routes"]]
     rows, slots = step["p12"]["requests"], step["backend"]["slots"]
     joint = {"50/100": Counter(), "80/200": Counter()}
     for row, slot in zip(rows, slots, strict=True):
@@ -61,12 +65,15 @@ def window_latency(step):
         observed = row["latency_bounds_ns_from_post"]
         response = observed["access"]
         ack.append((confirmed, confirmed))
-        rights.append(tuple(map(max, zip(response, observed["ledger"], strict=True))))
+        materialization = tuple(map(max, zip(response, observed["ledger"], strict=True)))
+        rights.append(materialization)
+        access_and_materialization[row["route"]].append(tuple(row["start"] + point for point in materialization))
+        visibility_and_ledger[row["route"]].append(tuple(row["start"] + t for t in observed["access_and_ledger"]))
         for name, pair in (("project_get_response", response), ("own_v_get", observed["ledger"]),
-                           ("materialization", rights[-1])):
+                           ("materialization", materialization)):
             after_ack[name].append(tuple(point - confirmed for point in pair))
         for commit_ms, rights_ms in ((50, 100), (80, 200)):
-            outcome = "over" if confirmed > commit_ms * MS else _interval_evidence(rights[-1], rights_ms * MS)
+            outcome = "over" if confirmed > commit_ms * MS else _interval_evidence(materialization, rights_ms * MS)
             joint[f"{commit_ms}/{rights_ms}"][outcome] += 1
 
     size = len(rows)
@@ -89,20 +96,47 @@ def window_latency(step):
         # timings can neither establish a latency violation nor count as fast.
         outcome = "failed" if counts["over"] else "passed" if counts["within"] == size else "indeterminate"
         criteria[key] = {"outcome": outcome, "thresholds_ms": limits}
-    def confirmed_stage(events):
-        return _stage(events, end, end - begin, window_start=begin)
+
+    widths = dict(step["observation_width_ms"])
+    visibility = {k: step["latencies"][k] for k in ("binding", "project_visibility", "access_and_ledger")}
+    if step["p12"]["commit_evidence"] == "primary_intersect_driver":
+        visibility["binding_intersection"] = visibility["binding"]
+        primary_bounds = [slot["primary_bounds_ns_from_post"] for slot in slots]
+        visibility["binding"] = _latency(primary_bounds, size, TARGETS_MS["binding"])
+        for key in ("binding", "subject"):
+            widths[key + "_intersection"] = widths[key]
+            widths[key] = {"count": len(primary_bounds),
+                           "percentiles": _percentiles_ms(hi - lo for lo, hi in primary_bounds)}
+
+    # The sampler tracks when a reader could see the project. Keep that
+    # interval separate from the time the reader actually received a reply.
+    def stages(source, acks, ready, visible):
+        return {**source, "project_visibility_and_ledger": _stage(visible, end, end - begin, window_start=begin),
+                "commit_ack": _stage(acks, end, end - begin, window_start=begin),
+                "access_and_materialization": _stage(ready, end, end - begin, window_start=begin)}
+
+    acks, ready = sum(completions, []), sum(access_and_materialization, [])
+    submitted = [(row["start"], row["start"]) for row in rows if "start" in row]
+    peaks = dict(step["debt"]["peak_in_window"])
+    drains = dict(step["debt"]["drain_after_window_ms"])
+    for series in (peaks, drains):
+        series["project_visibility_and_ledger"] = series["access_and_materialization"]
+    for key, events in (("commit_ack", acks), ("access_and_materialization", ready)):
+        peaks[key] = _peak_debt(submitted, events, end)
+        drains[key] = _drain(events, size, end)
 
     return {
         "criteria": criteria, "metrics": metrics,
         "phase_durations": {key: _latency(values, size) for key, values in phases.items()},
         "from_commit_ack": {key: _latency(values, size) for key, values in after_ack.items()},
-        "visibility": {k: step["latencies"][k] for k in ("binding", "project_visibility", "access_and_ledger")},
-        "observation_width_ms": step["observation_width_ms"],
-        "stages": {**step["stages"], "commit_ack": confirmed_stage(sum(completions, []))},
-        "routes": [{**route, "stages": {**route["stages"], "commit_ack": confirmed_stage(events)}}
-                   for route, events in zip(step["routes"], completions, strict=True)],
-        "peak_in_window": step["debt"]["peak_in_window"],
-        "drain_after_window_ms": step["debt"]["drain_after_window_ms"],
+        "visibility": visibility,
+        "observation_width_ms": widths,
+        "stages": stages(step["stages"], acks, ready, sum(visibility_and_ledger, [])),
+        "routes": [{**route, "stages": stages(route["stages"], route_acks, route_ready, route_visible)}
+                   for route, route_acks, route_ready, route_visible in zip(
+                       step["routes"], completions, access_and_materialization, visibility_and_ledger, strict=True)],
+        "peak_in_window": peaks,
+        "drain_after_window_ms": drains,
     }
 
 
@@ -325,7 +359,10 @@ def _latency_grid(groups, rates):
                for attempt in attempts]
         for slot, attempts in groups.items()
     }
-    short, next_short = _short(timed, rates, LATENCY)
+    # Only the three required boundaries determine which experiments to run.
+    required, next_short = _short(timed, rates, LONG_LATENCY)
+    diagnostic, _ = _short(timed, rates, tuple(name for name in LATENCY if name not in LONG_LATENCY))
+    short = required | diagnostic
     steady, next_long = _long(timed, rates, short, next_short is not None, LONG_LATENCY)
     return {"short": short, "steady": steady, "next": next_short or next_long}
 

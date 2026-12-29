@@ -15,7 +15,7 @@ import subprocess
 import sys
 from tempfile import TemporaryDirectory
 import unittest
-from unittest.mock import Mock, patch
+from unittest.mock import ANY, Mock, call, patch
 from urllib.parse import parse_qs, urlencode, urlsplit
 
 KIND = Path(__file__).resolve().parents[3] / "operator" / "test" / "kind"
@@ -114,7 +114,7 @@ class TargetProjectTest(unittest.TestCase):
              api.probe, "_active_membership", api.rights.OperationFailed(UNSAFE_TEXT, 200, 503, 14, False)),
             ("membership", "operation accept_http=200 poll_http=200 rpc_status=10 serialization_conflict=false",
              api.probe, "_active_membership", api.rights.OperationFailed(UNSAFE_TEXT, 200, 200, 10, False)),
-            ("projects", "timeout", api, "create_project", TimeoutError(UNSAFE_TEXT)),
+            ("project-target", "timeout", api, "create_project", TimeoutError(UNSAFE_TEXT)),
             ("baseline-access", "check http=500", api, "observe_access",
              api.ProofFailed(UNSAFE_TEXT, http_status=500)),
             ("role", "operation accept_http=200 poll_http=200 rpc_status=10 serialization_conflict=true",
@@ -143,10 +143,54 @@ class TargetProjectTest(unittest.TestCase):
                     if (module, name) != (target, method):
                         mocks.enter_context(patch.object(module, name, **mock_args))
                 fail = mocks.enter_context(patch.object(target, method, side_effect=error))
-                after_barrier = stage in ("membership", "projects", "baseline-access", "grant-create", "grant-read",
+                after_barrier = stage in ("membership", "project-target", "baseline-access", "grant-create", "grant-read",
                                           "state-write")
                 self.check_cli_failure("fixture", f"stage={stage} kind={kind}", marker=after_barrier)
                 fail.assert_called_once()
+
+    def test_project_serialization_conflict_stops_fixture_without_resubmission(self):
+        owner = {"accounts": [{"accountId": FIXTURE["account"], "roles": ["owner"]}]}
+        foreign = {"accounts": [{"accountId": FOREIGN["accountId"], "roles": ["owner"]}]}
+        controls = {"target": (TARGET, OWNER), "sibling": (SIBLING, OWNER), "foreign": (FOREIGN, OUTSIDER)}
+        create_project = api.create_project
+        for index, (suffix, (project, actor)) in enumerate(controls.items()):
+            with self.subTest(control=suffix), ExitStack() as mocks:
+                front = Mock()
+                front.json.side_effect = [
+                    (200, {"id": "iop123", "done": False}),
+                    (200, {"id": "iop123", "done": True,
+                           "error": {"code": 10, "message": api.rights.SERIALIZATION_CONFLICT_TERMINAL_TEXT}}),
+                ]
+                names = [f"aa-{RUN}-{control}" for control in controls]
+                failing_name = names[index]
+                completed = {name: row for name, (row, _) in zip(names, controls.values()) if name != failing_name}
+
+                def submit(front, bearer, account, name):
+                    if name == failing_name:
+                        return create_project(front, bearer, account, name)
+                    return completed[name]
+
+                mocks.enter_context(patch.object(api, "PodFront", return_value=front))
+                mocks.enter_context(patch.object(api.rights, "LaneHttp"))
+                mocks.enter_context(patch.object(api.rights, "Mailbox"))
+                mocks.enter_context(patch.object(api, "new_actor",
+                    side_effect=((OWNER, owner), (MEMBER, {}), (OUTSIDER, foreign))))
+                mocks.enter_context(patch.object(api.probe, "_role", return_value=FIXTURE["role"]))
+                membership = mocks.enter_context(patch.object(api.probe, "_active_membership"))
+                projects = mocks.enter_context(patch.object(api, "create_project", side_effect=submit))
+                state = mocks.enter_context(patch.object(api, "state_file"))
+                self.check_cli_failure(
+                    "fixture", f"stage=project-{suffix} kind=operation accept_http=200 poll_http=200 "
+                    "rpc_status=10 serialization_conflict=true", marker=True,
+                )
+                self.assertEqual([request.args[-1] for request in projects.call_args_list], names[:index + 1])
+                self.assertEqual(front.json.call_args_list, [
+                    call("POST", api.rights.PROJECTS, actor["token"],
+                         body={"accountId": project["accountId"], "name": failing_name}, timeout=ANY),
+                    call("GET", "/operations/iop123", actor["token"], timeout=ANY),
+                ])
+                membership.assert_not_called()
+                state.assert_not_called()
 
     def test_fixture_ceremony_reports_distinct_stages(self):
         for stage, target, method in (
@@ -244,6 +288,14 @@ class TargetProjectTest(unittest.TestCase):
             self.assertEqual((account, bearer, run), (FIXTURE["account"], OWNER["token"], RUN))
             return FIXTURE["role"]
 
+        def add_membership(*_):
+            self.assertEqual(projects.call_args_list, [
+                call(front, OWNER["token"], TARGET["accountId"], f"aa-{RUN}-target"),
+                call(front, OWNER["token"], SIBLING["accountId"], f"aa-{RUN}-sibling"),
+                call(front, OUTSIDER["token"], FOREIGN["accountId"], f"aa-{RUN}-foreign"),
+            ])
+            self.assertEqual(front.project_calls, [])
+
         def create_grant(_front, collection, bearer, body, query, expected, _timeout):
             self.assertEqual((collection, bearer), ("accessBindings", OWNER["token"]))
             self.assertEqual(body, {
@@ -258,9 +310,9 @@ class TargetProjectTest(unittest.TestCase):
 
         with patch.object(api, "new_actor", side_effect=((OWNER, owner_identity), (MEMBER, {}),
                                                          (OUTSIDER, foreign_identity))) as new_actor, \
-             patch.object(api.probe, "_active_membership") as membership, \
+             patch.object(api.probe, "_active_membership", side_effect=add_membership) as membership, \
              patch.object(api.probe, "_role", side_effect=create_role) as role, \
-             patch.object(api, "create_project", side_effect=(TARGET, SIBLING, FOREIGN)), \
+             patch.object(api, "create_project", side_effect=(TARGET, SIBLING, FOREIGN)) as projects, \
              patch.object(api.rights, "create", side_effect=create_grant), \
              patch.object(sys, "stdin", StringIO("owner-grants-ready\n")), redirect_stdout(StringIO()) as stdout:
             state = api.create_fixture(front, "lane", "mailbox", RUN, "public-client")

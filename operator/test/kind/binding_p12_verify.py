@@ -115,7 +115,7 @@ def _driver(slot, row):
         return False
     send, ack = timings[-2:]
     if (offsets["admission_end_ns"] + row["start"] > row["admit"]
-            or any(send + row["start"] > row[key] for key in ("receipt", "access", "binding_get"))):
+            or any(send + row["start"] > row[key] for key in ("receipt", "access", "binding_get") if key in row)):
         return False
     thresholds = {
         str(ms): {"send_within": send <= ms * MS, "ack_within": ack <= ms * MS,
@@ -126,14 +126,18 @@ def _driver(slot, row):
             and _equal(slot["commit_thresholds_ms"], thresholds))
 
 
-def _success(slot, row, bounds, joined):
-    if (row.get("settled") is not True or row.get("rejected", False) is not False
-            or row["errors"] or bounds.keys() != SUCCESS_BOUNDS
-            or not _count(row["gets"]) or not _count(row["binding_gets"])
-            or not row["gets"] or not row["binding_gets"]
-            or (row["gets"] > 1) != ("last_denied" in row)
-            or (row["binding_gets"] > 1) != ("binding_get_last_denied" in row)
-            or bounds["binding"] != bounds["subject"] or not _driver(slot, row)):
+def _confirmed_post(row):
+    post, admit, receipt = (row.get(key) for key in ("start", "admit", "receipt"))
+    return (row.get("settled") is True and row.get("rejected", False) is False
+            and not ({"post", "receipt"} & row["errors"].keys())
+            and all(_is_clock(point) for point in (post, admit, receipt)) and post <= admit <= receipt)
+
+
+def _commit_proof(slot, row, bounds, joined):
+    """Validate the driver and primary evidence for one confirmed POST."""
+    if (not _confirmed_post(row)
+            or not _bound(bounds.get("binding")) or not _equal(bounds["binding"], bounds.get("subject"))
+            or not _driver(slot, row)):
         return False
     base_keys = {"ordinal", "outcome", "offsets_ns_from_post", "attempt_counts",
                  "commit_bounds_ns_from_post", "commit_thresholds_ms"}
@@ -147,10 +151,21 @@ def _success(slot, row, bounds, joined):
     intersection = [max(primary[0], send), min(primary[1], ack)]
     if not _bound(intersection):
         return False
-    if any(bounds[key][1] < intersection[0] for key in ("ledger", "object", "binding_get", "project_visibility")):
+    if any(bounds[key][1] < intersection[0] for key in ("ledger", "object", "binding_get", "project_visibility")
+           if key in bounds):
         return False
     return (not joined or (slot["intersection"] == "consistent"
             and _equal(slot["joined_bounds_ns_from_post"], intersection) and bounds["binding"] == intersection))
+
+
+def _success(slot, row, bounds, joined):
+    return (not row["errors"] and bounds.keys() == SUCCESS_BOUNDS
+            and {"access", "binding_get"} <= row.keys()
+            and _count(row["gets"]) and _count(row["binding_gets"])
+            and row["gets"] > 0 and row["binding_gets"] > 0
+            and (row["gets"] > 1) == ("last_denied" in row)
+            and (row["binding_gets"] > 1) == ("binding_get_last_denied" in row)
+            and _commit_proof(slot, row, bounds, joined))
 
 
 def _refusal(slot, row, bounds, outcome):
@@ -175,9 +190,8 @@ def _backend(backend, slots, size, joined):
         return False
     outcomes = Counter(slot["outcome"] for slot in slots)
     verified, synchronous, terminal = (outcomes[key] for key in ("verified", "rejected", "unconfirmed"))
-    issues = backend["counts"]["record_issues"]
-    unlinked = issues.get("unlinked_record", 0)
-    if not _count(unlinked) or not _equal(issues, {"unlinked_record": unlinked} if unlinked else {}):
+    unlinked = backend["counts"]["record_issues"].get("unlinked_record", 0)
+    if not _count(unlinked):
         return False
 
     # Each refusal can emit a timing record without a confirmed binding ID.
@@ -195,9 +209,13 @@ def _backend(backend, slots, size, joined):
         return False
     if not capture_ok or backend["capture_complete"] is not (reason == "complete"):
         return False
-    return _equal(backend["counts"], {
-        "offered": size, "records": verified + unlinked, "slot_outcomes": outcomes,
-        "record_issues": issues, "input_issues": {},
+    return _backend_counts(backend["counts"], slots, size, outcomes, verified, unlinked)
+
+
+def _backend_counts(counts, slots, size, outcomes, linked, unlinked):
+    return _equal(counts, {
+        "offered": size, "records": linked + unlinked, "slot_outcomes": outcomes,
+        "record_issues": {"unlinked_record": unlinked} if unlinked else {}, "input_issues": {},
         "commit_thresholds_ms": {
             str(ms): Counter(slot["commit_thresholds_ms"][str(ms)]["outcome"] for slot in slots
                              if slot["outcome"] == "verified")
@@ -229,7 +247,7 @@ def _widths(actual, replay, joined):
     return True
 
 
-def _verify(step, plan, phase, repetition, size, seconds, rate, offset):
+def _verify(step, plan, phase, repetition, size, seconds, rate, offset, *, incomplete_rights):
     if (not all(_count(value) for value in (repetition, size, seconds, offset))
             or type(rate) not in (int, float)
             or not _matches_plan(plan, phase, repetition, size, seconds, rate, offset)):
@@ -259,6 +277,9 @@ def _verify(step, plan, phase, repetition, size, seconds, rate, offset):
     joined = p12["commit_evidence"] == "primary_intersect_driver"
     if not joined and p12["commit_evidence"] != "primary_visibility_interval":
         return False
+    if incomplete_rights and (not joined or step["status"] != "indeterminate"):
+        return False
+    completed_proof = _commit_proof if incomplete_rights else _success
     rows, states = [], []
     for ordinal, (request, slot, before, after) in enumerate(zip(requests, slots, initial["rows"], final["rows"])):
         if (not _equal(request["ordinal"], ordinal) or not _equal(slot["ordinal"], ordinal)
@@ -271,10 +292,12 @@ def _verify(step, plan, phase, repetition, size, seconds, rate, offset):
         if any(not _bound(value) or value[1] + post > drain for value in bounds.values()):
             return False
         if after["outcome"] == "completed":
-            if (slot["outcome"] != "verified" or not _success(slot, row, bounds, joined)
+            if (slot["outcome"] != "verified" or not completed_proof(slot, row, bounds, joined)
+                    or any(field in row and phase in row["errors"]
+                           for field, phase in (("access", "read"), ("binding_get", "binding_get")))
                     or post + slot["offsets_ns_from_post"]["effect_commit_ack_ns"] > drain):
                 return False
-            state = {key: [point + post for point in bounds[key]] for key in DB_FIELDS}
+            state = {key: [point + post for point in bounds[key]] for key in DB_FIELDS if key in bounds}
             state["same_subject"] = True
         else:
             if joined or not _refusal(slot, row, bounds, after["outcome"]):
@@ -297,14 +320,17 @@ def _verify(step, plan, phase, repetition, size, seconds, rate, offset):
             and _widths(step["observation_width_ms"], replay["observation_width_ms"], joined))
 
 
-def verify_window(step, *, plan, expected_phase, repetition, size, seconds, rate, offset):
+def verify_window(step, *, plan, expected_phase, repetition, size, seconds, rate, offset, incomplete_rights=False):
     """Return whether a measurement supports its published criterion outcomes.
 
     Complete observations can show a violation or an interval across a
     threshold. The caller retains every report and handles plan-wide coverage.
     Private join keys and authority evidence are checked by the producer.
+    The incomplete_rights option verifies an indeterminate joined window
+    for the catalogue while the caller excludes it from rate calculations.
     """
     try:
-        return _verify(step, plan, expected_phase, repetition, size, seconds, rate, offset)
+        return _verify(step, plan, expected_phase, repetition, size, seconds, rate, offset,
+                       incomplete_rights=incomplete_rights)
     except (AttributeError, IndexError, KeyError, OverflowError, TypeError, ValueError):
         return False

@@ -28,6 +28,10 @@ LAUNCHER_DIAGNOSTIC = re.compile(
 )
 # The launcher emits up to eight assertions, eight counters and one timeout.
 LAUNCHER_DIAGNOSTIC_LIMIT = 17
+TRANSFER_DRAIN_PREFIX = "TestOperationWriterLiveTransferPostgreSQL/delivery-"
+TRANSFER_ASSERTION = re.compile(
+    r"[ \t]+(operation_transfer_live_(?:integration|delivery)_test\.go:[1-9][0-9]{0,5}):[ \t]*\n?"
+)
 
 
 def paths(*levels):
@@ -255,6 +259,8 @@ KEYS = {
         "TestOperationLiveTransferEndpointKeepsTLSHostVerification": (),
         "TestOperationWriterLiveTransferPostgreSQL": (
             "delivery-drain-retains-expired-claim",
+            "delivery-drain-refuses-late-idle",
+            "delivery-drain-bounds-slow-poll",
             "delivery-seal-refuses-legacy-claim-after-drain",
             "CancelOwned-refuses-confirmation-before-activation",
             "RecoverOperation-refuses-confirmation-before-activation",
@@ -466,6 +472,7 @@ def verify_go_results(lines, packages):
     running = {package: set() for package in expected}
     passed = {package: set() for package in expected}
     launcher_diagnostics = []
+    transfer_locations = {}
 
     for number, line in enumerate(lines, start=1):
         try:
@@ -493,13 +500,23 @@ def verify_go_results(lines, packages):
             package == f"{MODULE}/cmd/migrator" and test == LAUNCHER_FROM_210
             and test in running[package]
         )
+        transfer_run = (
+            package == f"{MODULE}/cmd/migrator" and test in running[package]
+            and test in expected[package] and test.startswith(TRANSFER_DRAIN_PREFIX)
+        )
         if action in ("fail", "skip"):
             message = f"{package}: {target} reported {action}"
             if action == "fail" and launcher_run and launcher_diagnostics:
                 message += "\n" + "\n".join(launcher_diagnostics)
+            if action == "fail" and transfer_run and test in transfer_locations:
+                message += "\ntransfer assertion at " + transfer_locations[test]
             raise VerificationError(message)
         if action == "output":
             output = event.get("Output")
+            if transfer_run and test not in transfer_locations and isinstance(output, str):
+                match = TRANSFER_ASSERTION.fullmatch(output)
+                if match:
+                    transfer_locations[test] = match[1]
             if launcher_run and len(launcher_diagnostics) < LAUNCHER_DIAGNOSTIC_LIMIT and isinstance(output, str):
                 match = LAUNCHER_DIAGNOSTIC.fullmatch(output)
                 if match:

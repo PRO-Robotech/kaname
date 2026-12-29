@@ -66,8 +66,8 @@ def long(rate, repetition, **changes):
 
 
 class WindowLatencyTests(unittest.TestCase):
-    def dispatch(self, *, ack_ns=80_000_000, last_ack_ns=None, ledger=None, get=None, variants=None,
-                 spec="FULL/ArmNames/3/short/0.25/0", index=1):
+    def dispatch(self, *, ack_ns=80_000_000, last_ack_ns=None, last_send_ns=None, primary=None,
+                 ledger=None, get=None, variants=None, spec="FULL/ArmNames/3/short/0.25/0", index=1, get_ordinal=9):
         # Use the ordinary synthetic POST, timing join and independent replay.
         # Make exactly one late delivery distinguishable from fast responses.
         import binding_probe_verify_test as samples
@@ -79,10 +79,16 @@ class WindowLatencyTests(unittest.TestCase):
             row, state, binding, operation, record, outcome = original(ordinal, post, *args)
             if outcome == "completed":
                 ack = last_ack_ns if last_ack_ns is not None and ordinal == 9 else ack_ns
-                record["attempts"][-1]["end_ns"] = post + ack
-                if ordinal == 9 and ledger:
-                    state["ledger"] = [post + offset for offset in ledger]
-                if ordinal == 9 and get:
+                effect = record["attempts"][-1]
+                effect["end_ns"] = post + ack
+                if ordinal == 9:
+                    if last_send_ns is not None:
+                        effect["send_ns"] = post + last_send_ns
+                    if primary is not None:
+                        state["binding"] = state["subject"] = [post + offset for offset in primary]
+                    if ledger is not None:
+                        state["ledger"] = [post + offset for offset in ledger]
+                if get is not None and ordinal == get_ordinal:
                     row["access"] = post + get
             return row, state, binding, operation, record, outcome
 
@@ -115,6 +121,48 @@ class WindowLatencyTests(unittest.TestCase):
             self.assertEqual(timing["from_commit_ack"]["own_v_get"]["lower_ms"]["p50"], -34)
             self.assertEqual(timing["from_commit_ack"]["materialization"]["upper_ms"]["p50"], 40)
             self.assertNotIn("requests", json.dumps(timing))
+
+    def test_primary_visibility_keeps_its_threshold_separate_from_driver_intersection(self):
+        result = self.limits(self.dispatch(last_send_ns=70_000_000, primary=(60_000_000, 100_000_000)))
+        self.assertEqual(result["short"]["commit"]["last_passed_rps"], .25)
+        for window in result["attempts"][0]["windows"]:
+            visibility = window["latency"]["visibility"]
+            primary = visibility["binding"]
+            intersection = visibility["binding_intersection"]
+            self.assertEqual((primary["lower_ms"]["max"], primary["upper_ms"]["max"]), (60, 100))
+            self.assertEqual(primary["thresholds_ms"]["80"], {"within": 9, "over": 0, "straddles": 1})
+            widths = window["latency"]["observation_width_ms"]
+            self.assertEqual(widths["binding"]["percentiles"]["max"], 40)
+            self.assertEqual(widths["binding_intersection"]["percentiles"]["max"], 34)
+            self.assertEqual(widths["subject"], widths["binding"])
+            self.assertEqual(widths["subject_intersection"], widths["binding_intersection"])
+            self.assertEqual((intersection["lower_ms"]["max"], intersection["upper_ms"]["max"]), (70, 80))
+            self.assertEqual(intersection["thresholds_ms"]["80"], {"within": 10, "over": 0, "straddles": 0})
+
+    def test_joint_stage_excludes_late_get_from_total_and_route_counts(self):
+        result = self.limits(self.dispatch(get=4_000_000_001))
+        for window in result["attempts"][0]["windows"]:
+            timing = window["latency"]
+            self.assertEqual(timing["visibility"]["access_and_ledger"]["thresholds_ms"]["200"]["straddles"], 1)
+            stage = "access_and_materialization"
+            self.assertEqual(timing["stages"][stage], {"observed": 10, "in_window": [9, 9], "per_s": [.225, .225]})
+            self.assertEqual(timing["drain_after_window_ms"][stage], [.000001, .000001])
+            self.assertEqual(timing["drain_after_window_ms"]["project_visibility_and_ledger"], [0, .000001])
+            self.assertEqual(timing["stages"]["project_visibility_and_ledger"]["in_window"], [9, 10])
+            self.assertEqual(timing["drain_after_window_ms"]["commit_ack"], [0, 0])
+            self.assertEqual([route["stages"][stage] for route in timing["routes"]], [
+                {"observed": 4, "in_window": [3, 3], "per_s": [.075, .075]},
+                {"observed": 3, "in_window": [3, 3], "per_s": [.075, .075]},
+                {"observed": 3, "in_window": [3, 3], "per_s": [.075, .075]},
+            ])
+
+    def test_peak_counts_a_waiting_client_even_if_the_project_may_already_be_visible(self):
+        result = self.limits(self.dispatch(get=4_000_000_001, get_ordinal=1))
+        for window in result["attempts"][0]["windows"]:
+            peak = window["latency"]["peak_in_window"]
+            self.assertEqual(peak["access_and_materialization"], [2, 2])
+            self.assertEqual(peak["project_visibility_and_ledger"], [1, 2])
+            self.assertEqual(peak["commit_ack"], [1, 1])
 
     def test_own_ledger_and_get_response_are_required_for_each_post(self):
         for ledger, get, expected in (
@@ -149,6 +197,36 @@ class WindowLatencyTests(unittest.TestCase):
     def test_driver_confirmation_must_have_arrived_by_the_end_of_observation(self):
         with self.assertRaisesRegex(ValueError, "invalid P12 evidence"):
             self.limits(self.dispatch(last_ack_ns=6_000_000_000))
+
+    def test_undecided_get_latency_does_not_block_required_long_repeats(self):
+        failure = dict(last_ack_ns=81_000_000, ledger=(201_000_000, 210_000_000),
+                       variants={2: "synchronous_refusal"})
+        short_attempt = self.dispatch(**failure)
+        first = self.dispatch(**failure, spec="FULL/ArmNames/3/long/0.25/1", index=2)
+        second = self.dispatch(**failure, spec="FULL/ArmNames/3/long/0.25/2", index=3)
+
+        for attempts, expected in (((short_attempt,), 1), ((short_attempt, first), 2)):
+            result = self.limits(*attempts)
+            required = {"series": "long", "rate": .25, "repetition": expected, "retry": False}
+            self.assertEqual(result["next"], required)
+            self.assertEqual(result["latency"]["next"], required)
+
+        result = self.limits(short_attempt, first, second)
+        self.assertIsNone(result["next"])
+        latency = result["latency"]
+        self.assertIsNone(latency["next"])
+        get = latency["short"]["project_get_response"]
+        self.assertEqual(get["first_unresolved_rps"], .25)
+        self.assertIsNone(get["first_failed_rps"])
+        for window in result["attempts"][0]["windows"]:
+            self.assertEqual(window["latency"]["criteria"]["project_get_response"]["thresholds_ms"]["200"],
+                             {"within": 9, "over": 0, "straddles": 0, "missing": 1})
+        for key in bounds.LONG_LATENCY:
+            self.assertEqual(latency["short"][key]["first_failed_rps"], .25)
+            steady = latency["steady"][key]
+            self.assertEqual(steady["status"], "no_passing_rate")
+            self.assertEqual(steady["first_failed_rps"], .25)
+            self.assertEqual(steady["rates"][0]["repetitions"], ["failed", "failed"])
 
     def test_one_late_ack_above_p99_survives_two_long_repeats(self):
         first = self.dispatch(last_ack_ns=80_000_001, spec="FULL/ArmNames/3/long/1/1")

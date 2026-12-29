@@ -208,22 +208,43 @@ func TestOperationWriterLiveTransferPostgreSQL(t *testing.T) {
 	commitChecks.startRecovery(t, ctx, source)
 
 	admit(transferTestWork)
-	t.Run("delivery-drain-retains-expired-claim", func(t *testing.T) {
+	if !t.Run("delivery-drain-retains-expired-claim", func(t *testing.T) {
 		managedUpTestExec(t, source, `INSERT INTO kaname.invite_mail_delivery(mail_id,lease_token,lease_until)
 			VALUES (1289,gen_random_uuid(),clock_timestamp()-interval '1 second')`)
+		readAttempt := func() string {
+			var snapshot string
+			err := source.QueryRow(ctx, `SELECT jsonb_build_array(d.xmin::text,to_jsonb(d))::text
+				FROM ONLY kaname.invite_mail_delivery d WHERE mail_id=1289`).Scan(&snapshot)
+			require.NoError(t, err)
+			return snapshot
+		}
+		beforeClaim := readAttempt()
 		before := readOperationTransferTestSnapshot(t, ctx, source)
 		review, err := transfer(sourceNode.dsn, "inspect-source")
 		require.NoError(t, err)
 		out, err := transfer(sourceNode.dsn, "seal", "--review", review, "--confirm-planned-switchover")
 		require.ErrorIs(t, err, errTransferDeliveryInFlight)
 		require.Empty(t, out)
-		require.True(t, before == readOperationTransferTestSnapshot(t, ctx, source))
 		checkLiveTransferClaimGateReleased(t, ctx, workerPool)
+		require.True(t, before == readOperationTransferTestSnapshot(t, ctx, source))
+		require.True(t, beforeClaim == readAttempt(), "expired claim must remain intact")
 		tag, err := source.Exec(ctx, `DELETE FROM kaname.invite_mail_delivery
 			WHERE mail_id=1289 AND lease_token IS NOT NULL AND lease_until<=clock_timestamp()`)
 		require.NoError(t, err)
 		require.EqualValues(t, 1, tag.RowsAffected())
-	})
+	}) {
+		t.FailNow()
+	}
+	if !t.Run("delivery-drain-refuses-late-idle", func(t *testing.T) {
+		checkTransferLateIdle(t, ctx, source, workerPool)
+	}) {
+		t.FailNow()
+	}
+	if !t.Run("delivery-drain-bounds-slow-poll", func(t *testing.T) {
+		checkTransferSlowIdle(t, ctx, source, workerPool)
+	}) {
+		t.FailNow()
+	}
 	if !t.Run("delivery-seal-refuses-legacy-claim-after-drain", func(t *testing.T) {
 		const event = "evt_00000000000000000000001290"
 		managedUpTestExec(t, source, `INSERT INTO kaname.audit_outbox(id,event_type,event_payload)
@@ -265,15 +286,16 @@ func TestOperationWriterLiveTransferPostgreSQL(t *testing.T) {
 		require.NoError(t, err)
 		require.Nil(t, receipt)
 		require.NoError(t, validateOperationLiveSource(state, receipt, seal))
-		require.ErrorIs(t, sealOperationTransferWithMode(ctx, tx, state, seal, true), errTransferDeliveryInFlight)
-		require.NoError(t, tx.Rollback(ctx))
+		err = sealOperationTransferWithMode(ctx, tx, state, seal, true)
+		require.ErrorIs(t, err, errTransferDeliveryInFlight)
+		require.ErrorIs(t, refuseTransferDrain(ctx, tx, err), errTransferDeliveryInFlight)
+		checkLiveTransferClaimGateReleased(t, ctx, workerPool)
 
 		var preservedAttempt string
 		require.NoError(t, source.QueryRow(ctx, `SELECT to_jsonb(d)::text
 			FROM ONLY kaname.audit_delivery d WHERE event_id=$1`, event).Scan(&preservedAttempt))
 		require.Equal(t, legacyAttempt, preservedAttempt)
 		require.Equal(t, before, readOperationTransferTestSnapshot(t, ctx, source), "refusal must leave the seal receipt and source authority unchanged")
-		checkLiveTransferClaimGateReleased(t, ctx, workerPool)
 		managedUpTestExec(t, source, `DELETE FROM ONLY kaname.audit_delivery WHERE event_id=$1`, event)
 		managedUpTestExec(t, source, `DELETE FROM ONLY kaname.audit_outbox WHERE id=$1`, event)
 	}) {

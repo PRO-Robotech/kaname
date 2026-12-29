@@ -241,14 +241,19 @@ def create_fixture(front, lane, mailbox, run, client):
                 "Synthetic owner accounts must be distinct")
     with failure_stage("owner-grants-ready"):
         await_owner_grants()
-    with failure_stage("membership"):
-        probe._active_membership(front, bearer, account, member["user"], email_for(run, "member"))
-    with failure_stage("projects"):
+    # Joining the existing member queues reconciliation for that user. Create
+    # the projects before publishing this work, then verify access as a member.
+    with failure_stage("project-target"):
         target = create_project(front, bearer, account, f"aa-{run}-target")
+    with failure_stage("project-sibling"):
         sibling = create_project(front, bearer, account, f"aa-{run}-sibling")
+    with failure_stage("project-foreign"):
         foreign = create_project(front, outsider["token"], foreign_account, f"aa-{run}-foreign")
+    with failure_stage("project-controls"):
         require(len({target["id"], sibling["id"], foreign["id"]}) == 3,
                 "Synthetic project controls must be distinct")
+    with failure_stage("membership"):
+        probe._active_membership(front, bearer, account, member["user"], email_for(run, "member"))
     state = {"run": run, "actors": {"owner": owner, "member": member, "foreign": outsider},
              "projects": [target, sibling, foreign]}
     with failure_stage("baseline-access"):

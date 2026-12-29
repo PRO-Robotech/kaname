@@ -18,6 +18,7 @@ from binding_probe_topology_test import IMAGES, _fixture, p12
 
 ROOT = Path(__file__).resolve().parents[3]
 with patch.object(sys, "path", [str(ROOT / "operator/test/kind"), *sys.path]):
+    capture = import_module("binding_p12_capture")
     reports = import_module("binding_p12_report")
 
 SHA = "c" * 40
@@ -74,6 +75,55 @@ def _replay(*fixtures):
 def _limits(result):
     return next(item for item in result["limits"] if item["mode"] == "FULL"
                 and item["arm"] == "ArmNames" and item["replicas"] == 3)
+
+
+def _partial_attempt(gap, *, finished=False):
+    sample = samples._sample
+    ms = samples.MS
+    check_coverage = capture.TimingCapture._check_coverage
+
+    def capture_with_gap(observer, expected):
+        if gap == "execution_missing":
+            events = []
+            for index, (route, final) in enumerate(observer.records):
+                admission = dict(final, claim_ns=0, worker_ns=0, attempts=final["attempts"][:1])
+                events.append((route, admission["admission_end_ns"], capture.ADMISSION, admission))
+                if index != 0:
+                    events.append((route, final["attempts"][-1]["end_ns"], capture.MESSAGE, final))
+            observer.records = observer._paired_records(events)
+        check_coverage(observer, expected)
+
+    def observe(ordinal, post, replicas, entry, variant, trace_refusal):
+        row, state, binding, operation, record, outcome = sample(
+            ordinal, post, replicas, entry, variant, trace_refusal)
+        if ordinal == 0 and gap == "unsent":
+            row = {key: row[key] for key in ("due", "route")}
+            row.update(gets=0, polls=0, errors={"post": "generator_capacity"})
+            return row, {}, None, None, None, "no_admission"
+        if record is not None:
+            record["attempts"][-1]["end_ns"] = post + 80 * ms + (ordinal == 9)
+        if ordinal == 0 and gap == "missing_record":
+            record = None
+        if ordinal == 0 and gap == "invalid_evidence":
+            record["attempts"][-1]["outbox"] = False
+        if ordinal == 7:
+            state["ledger"] = [post + 200 * ms + 1, post + 210 * ms]
+        if ordinal == 8:
+            row["access"] = post + 200 * ms + 1
+        if ordinal == 9 and gap == "missing_ledger":
+            del state["ledger"]
+        if ordinal == 9 and gap == "read_error":
+            del row["access"]
+            row["errors"]["read"] = "timeout"
+        return row, state, binding, operation, record, outcome
+
+    variants = {0: "synchronous_refusal"} if gap == "refusal" else None
+    with (patch.object(samples, "_sample", side_effect=observe),
+          patch.object(capture.TimingCapture, "_check_coverage", capture_with_gap)):
+        fixture = _attempt(variants=variants)
+    if not finished:
+        fixture[1].update(stage="measurement", status="incomplete", failure="observation", restored=False)
+    return fixture
 
 
 class P12ReportTest(unittest.TestCase):
@@ -257,6 +307,109 @@ class P12ReportTest(unittest.TestCase):
                 expected = [("first", 0), ("replacement", 0), ("window", 1)]
                 self.assertEqual([(window["phase"], window["repeat"]) for window in observed],
                                  expected[:1] if change == "replacement" else expected)
+
+    def test_partial_window_keeps_verified_ack_get_response_and_own_contribution(self):
+        for gap in ("refusal", "unsent", "missing_record", "invalid_evidence", "execution_missing"):
+            with self.subTest(gap=gap):
+                fixture = _partial_attempt(gap)
+                if gap in ("invalid_evidence", "execution_missing"):
+                    backend = fixture[1]["measurements"][-1]["backend"]
+                    self.assertEqual(backend["counts"]["records"], 10)
+                    self.assertEqual(backend["counts"]["slot_outcomes"], {"verified": 9, "invalid_evidence": 1})
+                    self.assertEqual(backend["capture_reason"],
+                                     "complete" if gap == "invalid_evidence" else "execution_missing")
+                result = _replay(fixture)
+                attempt = result["attempts"][0]
+                self.assertFalse(attempt["eligible"])
+                window = attempt["partial_observations"][-1]
+                self.assertEqual(window["commit_evidence"], "primary_visibility_interval")
+                self.assertEqual(window["thresholds_ms"]["commit"]["80"]["over"], 0)
+                self.assertEqual(window["thresholds_ms"]["project_get"]["200"]["over"], 0)
+                latency = window["latency_thresholds_ms"]
+                self.assertEqual(latency["commit_ack"]["80"],
+                                 {"within": 8, "over": 1, "straddles": 0, "missing": 1})
+                rights_missing = int(gap in ("refusal", "unsent"))
+                for criterion in ("project_get_response", "own_v_get"):
+                    self.assertEqual(latency[criterion]["200"],
+                                     {"within": 9 - rights_missing, "over": 1, "straddles": 0,
+                                      "missing": rights_missing})
+                self.assertEqual(latency["joint"]["80/200"]["over"], 3)
+                for grid in (_limits(result), _limits(result)["latency"]):
+                    for criterion in grid["short"].values():
+                        self.assertIsNone(criterion["last_passed_rps"])
+                        self.assertIsNone(criterion["first_failed_rps"])
+
+    def test_partial_window_preserves_rights_without_verified_driver_evidence(self):
+        fixture = _partial_attempt("refusal")
+        for defect in ("absent", "clock", "ordinal", "counts", "offset"):
+            with self.subTest(defect=defect):
+                entry, raw = deepcopy(fixture)
+                step = raw["measurements"][-1]
+                backend = step["backend"]
+                if defect == "absent":
+                    del step["backend"]
+                elif defect == "clock":
+                    backend["clock_verified"] = False
+                elif defect == "ordinal":
+                    backend["slots"][-1]["ordinal"] = 0
+                elif defect == "counts":
+                    backend["counts"]["records"] += 1
+                else:
+                    backend["slots"][-1]["offsets_ns_from_post"]["effect_commit_ack_ns"] += 1
+                window = _replay((entry, raw))["attempts"][0]["partial_observations"][-1]
+                latency = window["latency_thresholds_ms"]
+                self.assertEqual(latency["commit_ack"]["80"],
+                                 {"within": 8 if defect == "offset" else 0, "over": 0, "straddles": 0,
+                                  "missing": 2 if defect == "offset" else 10})
+                self.assertEqual(latency["project_get_response"]["200"]["over"], 1)
+                self.assertEqual(latency["own_v_get"]["200"]["over"], 1)
+
+    def test_driver_join_survives_missing_rights_on_the_same_post(self):
+        for gap, finished in (("missing_ledger", False), ("read_error", False), ("read_error", True)):
+            with self.subTest(gap=gap, finished=finished):
+                fixture = _partial_attempt(gap, finished=finished)
+                raw = fixture[1]
+                step = raw["measurements"][-1]
+                plan = p12.Plan.parse(fixture[0]["plan"])
+                self.assertTrue(step["backend"]["complete"])
+                self.assertEqual(step["p12"]["commit_evidence"], "primary_intersect_driver")
+                self.assertFalse(reports.verify_window(step, plan=plan, **list(reports.windows(plan))[-1]))
+                if finished:
+                    self.assertEqual(raw["status"], "incomplete")
+                    self.assertEqual(raw["criterion_coverage"]["joint"]["outcomes"][-1], "indeterminate")
+
+                result = _replay(fixture)
+                attempt = result["attempts"][0]
+                self.assertFalse(attempt["eligible"])
+                window = attempt["partial_observations"][-1]
+                self.assertEqual((window["phase"], window["repeat"]), ("window", 2))
+                self.assertEqual(window["commit_evidence"], "primary_intersect_driver")
+                latency = window["latency_thresholds_ms"]
+                for criterion, missing in (("commit_ack", 0), ("project_get_response", int(gap == "read_error")),
+                                           ("own_v_get", int(gap == "missing_ledger"))):
+                    target = "80" if criterion == "commit_ack" else "200"
+                    self.assertEqual(latency[criterion][target],
+                                     {"within": 9 - missing, "over": 1, "straddles": 0, "missing": missing})
+
+    def test_finished_incomplete_rights_require_consistent_full_measurement(self):
+        fixture = _partial_attempt("read_error", finished=True)
+        fixture[1]["measurements"][-1]["stages"]["offered"]["observed"] += 1
+        with self.assertRaisesRegex(ValueError, "invalid P12 evidence"):
+            _replay(fixture)
+
+    def test_partial_driver_join_rejects_missing_or_inconsistent_ack_proof(self):
+        fixture = _partial_attempt("read_error")
+        for defect in ("missing", "join"):
+            with self.subTest(defect=defect):
+                entry, raw = deepcopy(fixture)
+                slots = raw["measurements"][-1]["backend"]["slots"]
+                if defect == "missing":
+                    slots.pop()
+                else:
+                    slots[-1]["joined_bounds_ns_from_post"][0] += 1
+                observed = _replay((entry, raw))["attempts"][0]["partial_observations"]
+                self.assertEqual([(window["phase"], window["repeat"]) for window in observed],
+                                 [("first", 0), ("replacement", 0), ("window", 1)])
 
     def test_different_reader_distributions_cannot_share_the_same_grid(self):
         old = _attempt(version=1)

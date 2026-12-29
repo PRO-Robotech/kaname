@@ -4,7 +4,7 @@
 
 """Replay anonymized P12 evidence against a pinned plan and external CI digests."""
 
-from collections import defaultdict
+from collections import Counter, defaultdict
 from dataclasses import asdict
 from itertools import product
 import json
@@ -20,8 +20,13 @@ from binding_p12_bounds import LONG_CRITERIA, LONG_LATENCY, summarize_bounds, wi
 from binding_p12_preflight import BATCH_SIZE
 from binding_p12_resources import verify_resources
 from binding_p12_topology import _images, _pods, _survivors, verify_topology
-from binding_p12_verify import _backend, _bound, _census, _debt, _success, verify_window
-from binding_probe_stats import DB_FIELDS, NS, OWNER_FIELDS, ROW_FIELDS, _is_clock, measure_step
+from binding_p12_verify import (
+    _backend, _backend_counts, _bound, _census, _commit_proof, _confirmed_post, _debt, verify_window,
+)
+from binding_probe_stats import (
+    CLOCK_FIELDS, DB_FIELDS, MS, NS, OWNER_CLOCKS, OWNER_FIELDS, ROW_FIELDS,
+    _evidence, _is_clock, _latency, measure_step,
+)
 
 MODES = ("Gen1", "FULL")
 ARMS = ("ArmAnchor", "ArmNames")
@@ -130,13 +135,17 @@ def _measurements(raw, plan):
     # that dispatch in the catalogue without treating its timing as evidence.
     if any("invalid" in item["outcomes"] for item in counts.values()):
         return False
+    eligible = True
     for step, slot in zip(raw["measurements"], windows(plan), strict=True):
-        _check(verify_window(step, plan=plan, **slot), "window")
+        if not verify_window(step, plan=plan, **slot):
+            _check(status == "incomplete" and verify_window(step, plan=plan, incomplete_rights=True, **slot),
+                   "window")
+            eligible = False
         _check((schema == 1 or "drain_start_ns" in step)
                and verify_resources(step, replicas=plan.replicas)
                and step["resources"]["postgres"]["application_connection_slots"] == raw["postgres"]["ordinary"],
                "resources")
-    return True
+    return eligible
 
 
 def _primary(db, release, plan):
@@ -226,8 +235,118 @@ def _partial_routes(raw, plan, images, steps):
                and step.get("route_pods", routes if legacy else None) == routes)
 
 
+def _partial_backend(backend, slots, requests):
+    if (backend["authority_stable"] is not True or backend["clock_verified"] is not True
+            or backend["complete"] is not False):
+        return False
+    outcomes = Counter(slot["outcome"] for slot in slots)
+    gaps = {"missing_record", "invalid_evidence"}
+    if outcomes.keys() - gaps - {"verified", "rejected", "unconfirmed", "unsent"}:
+        return False
+    if any(slot["outcome"] in gaps and (slot.keys() != {"ordinal", "outcome"} or not _confirmed_post(request))
+           for slot, request in zip(slots, requests, strict=True)):
+        return False
+    counts = backend["counts"]
+    unlinked = counts["record_issues"].get("unlinked_record", 0)
+    refused, rejected = outcomes["unconfirmed"], outcomes["rejected"]
+    if type(unlinked) is not int or not 0 <= unlinked <= refused + rejected:
+        return False
+    invalid, missing = outcomes["invalid_evidence"], outcomes["missing_record"]
+    linked = outcomes["verified"] + invalid
+    admitted = linked + missing + refused
+    reason = backend["capture_reason"]
+    if reason == "complete":
+        capture_ok = admitted > 0 and not missing and refused <= unlinked
+    elif reason == "operation_coverage":
+        capture_ok = not admitted or missing > 0 or (refused > 0 and unlinked < refused + rejected)
+    elif reason == "execution_missing":
+        # A matched admission with no execution contributes an invalid
+        # evidence slot to the record counts.
+        capture_ok = invalid > 0
+    else:
+        return False
+    return (capture_ok and backend["capture_complete"] is (reason == "complete")
+            and _backend_counts(counts, slots, len(slots), outcomes, linked, unlinked))
+
+
+def _partial_driver_slots(backend, requests, joined):
+    """Check capture accounting before attributing the driver's timings to a POST."""
+    slots = backend.get("slots")
+    size = len(requests)
+    missing = (None,) * size
+    try:
+        if type(slots) is not list:
+            return missing
+        present = [request for request in requests if request["submission"] != "missing_row"]
+        aligned = requests if len(slots) == size else present
+        if (len(slots) != len(aligned)
+                or any(not _same(slot["ordinal"], index) for index, slot in enumerate(slots))):
+            return missing
+        capture_ok = (_backend(backend, slots, len(slots), True) if joined
+                      else _partial_backend(backend, slots, aligned))
+        if not capture_ok:
+            return missing
+        by_ordinal = {request["ordinal"]: slot for request, slot in zip(aligned, slots, strict=True)}
+        return [by_ordinal.get(index) for index in range(size)]
+    except (AttributeError, IndexError, KeyError, OverflowError, TypeError, ValueError):
+        return missing
+
+
+def _partial_ack(driver, row, bounds, joined, drain):
+    if driver is None or driver["outcome"] != "verified" or "start" not in row:
+        return None
+    try:
+        if not joined and driver.get("intersection") == "consistent":
+            # A sibling can prevent the window-wide join even when this
+            # slot has a consistent intersection with its primary interval.
+            if not _same(driver["primary_bounds_ns_from_post"], bounds["binding"]):
+                return None
+            pair = driver["joined_bounds_ns_from_post"]
+            bounds = {**bounds, "binding": pair, "subject": pair}
+            joined = True
+        if not _commit_proof(driver, row, bounds, joined):
+            return None
+        ack = driver["offsets_ns_from_post"]["effect_commit_ack_ns"]
+        primary = driver["primary_bounds_ns_from_post"] if joined else bounds["binding"]
+        return ack if max(ack, primary[1]) + row["start"] <= drain else None
+    except (AttributeError, IndexError, KeyError, OverflowError, TypeError, ValueError):
+        return None
+
+
+def _partial_latency(requests, acknowledgements):
+    observations = defaultdict(list)
+    joint = {f"{commit}/{rights}": Counter() for commit, rights in ((50, 100), (80, 200))}
+    for request, ack in zip(requests, acknowledgements, strict=True):
+        bounds = request["latency_bounds_ns_from_post"]
+        errors = request.get("errors", {})
+        response = bounds.get("access") if "read" not in errors else None
+        ledger = bounds.get("ledger")
+        confirmed = (ack, ack) if ack is not None else None
+        materialized = tuple(map(max, zip(response, ledger, strict=True))) if response and ledger else None
+        for name, pair in (("commit_ack", confirmed), ("project_get_response", response),
+                           ("own_v_get", ledger), ("materialization", materialized)):
+            if pair is not None:
+                observations[name].append(pair)
+        for commit, rights in ((50, 100), (80, 200)):
+            evidence = (_evidence(confirmed, commit * MS), _evidence(response, rights * MS),
+                        _evidence(ledger, rights * MS))
+            outcome = next((value for value in ("over", "missing", "straddles") if value in evidence), "within")
+            joint[f"{commit}/{rights}"][outcome] += 1
+
+    thresholds = {"joint": {
+        target: {key: counts[key] for key in ("within", "over", "straddles", "missing")}
+        for target, counts in joint.items()
+    }}
+    for name in ("commit_ack", "project_get_response", "own_v_get", "materialization"):
+        targets = (50, 80) if name == "commit_ack" else (100, 200)
+        metric = _latency(observations[name], len(requests), targets)
+        thresholds[name] = {target: {**counts, "missing": metric["missing"]}
+                            for target, counts in metric["thresholds_ms"].items()}
+    return thresholds
+
+
 def _partial_sample(step, plan, slot, schema):
-    """Recompute only the HTTP and primary sample, without requiring later diagnostics."""
+    """Recompute the observations available after an incomplete window."""
     _window_plan(step, slot)
     p12, size = step["p12"], slot["size"]
     schedule = p12["schedule"]
@@ -258,10 +377,12 @@ def _partial_sample(step, plan, slot, schema):
     _check(joined or source == "primary_visibility_interval", "partial commit evidence")
     requests = p12["requests"]
     _check(type(requests) is list and len(requests) == size, "partial requests")
-    if joined:
-        slots = backend["slots"]
-        _check(type(slots) is list and len(slots) == size and _backend(backend, slots, size, True),
-               "partial driver capture")
+    final = step.get("debt_end", {})
+    census = final["rows"] if final.get("complete") is True else None
+    _check(census is None or (type(census) is list and len(census) == size
+                             and all(row["outcome"] in ("completed", "no_admission", "refused_without_effect")
+                                     and _census(row, index, row["outcome"])
+                                     for index, row in enumerate(census))), "partial final census")
     rows, states = [], []
     latest = drain_start
     for index, request in enumerate(requests):
@@ -270,20 +391,23 @@ def _partial_sample(step, plan, slot, schema):
         row = {key: request[key] for key in request.keys() & (ROW_FIELDS | OWNER_FIELDS)}
         bounds = request["latency_bounds_ns_from_post"]
         post = row.get("start")
-        _check(not bounds or _is_clock(post) and all(_bound(pair) and post + pair[1] <= drain
-                                                     for pair in bounds.values()), "partial intervals")
-        if joined:
-            driver = slots[index]
-            _check(_same(driver["ordinal"], index) and driver["outcome"] == "verified"
-                   and _success(driver, row, bounds, True)
-                   and post + driver["offsets_ns_from_post"]["effect_commit_ack_ns"] <= drain,
-                   "partial driver intersection")
+        clocks = [row[key] for key in (*CLOCK_FIELDS[1:], *OWNER_CLOCKS) if key in row]
+        _check(all(_is_clock(value) and value <= drain for value in clocks)
+               and (not bounds or _is_clock(post) and all(_bound(pair) and post + pair[1] <= drain
+                                                         for pair in bounds.values())), "partial intervals")
+        errors = row["errors"]
+        if "access" in bounds or "ledger" in bounds:
+            _check(not row.get("rejected")
+                   and errors.get("receipt") not in ("operation_rejected", "operation_failed", "operation_conflict")
+                   and (census is None or census[index]["outcome"] == "completed"),
+                   "partial rights outcome")
+        if "access" in bounds:
+            _check("read" not in errors and (row["gets"] > 1) == ("last_denied" in row), "partial GET outcome")
         state = {key: [post + value for value in bounds[key]] for key in DB_FIELDS if key in bounds}
         if state:
             _check("binding" in bounds and bounds["binding"] == bounds.get("subject"), "partial subject")
             state["same_subject"] = True
-        if bounds:
-            latest = max(latest, post + max(pair[1] for pair in bounds.values()))
+        latest = max([latest, *clocks, *(post + pair[1] for pair in bounds.values())])
         rows.append(row)
         states.append(state)
     replay = measure_step(rate=slot["rate"], window_start_ns=start, rows=rows, states=states,
@@ -291,6 +415,15 @@ def _partial_sample(step, plan, slot, schema):
     measured = replay["p12"]
     _check(replay["status"] != "invalid" and all(_same(p12[key], measured[key])
                                                  for key in ("requests", "schedule", "criteria")), "partial replay")
+    drivers = _partial_driver_slots(backend, requests, joined)
+    acknowledgements = [
+        _partial_ack(driver, request, request["latency_bounds_ns_from_post"], joined, drain)
+        for driver, request in zip(drivers, requests, strict=True)
+    ]
+    _check(not joined or all(ack is not None for ack in acknowledgements), "partial driver intersection")
+    for request, ack in zip(requests, acknowledgements, strict=True):
+        if ack is not None:
+            latest = max(latest, request["start"] + ack)
     sample = {
         "phase": slot["expected_phase"], "repeat": slot["repetition"], "rate": slot["rate"],
         "size": size, "seconds": slot["seconds"], "offset": slot["offset"], "commit_evidence": source,
@@ -299,12 +432,8 @@ def _partial_sample(step, plan, slot, schema):
         "outcomes": {key: replay["outcomes"][key] for key in
                      ("settled", "rejected", "failed_rows", "unsettled", "observed_effect_without_receipt")},
         "first_request_from_send_ms": replay["first_request_from_send_ms"],
+        "latency_thresholds_ms": _partial_latency(requests, acknowledgements),
     }
-    if joined:
-        sample["latency_thresholds_ms"] = {
-            name: entry["thresholds_ms"]
-            for name, entry in window_latency({**replay, "backend": backend})["criteria"].items()
-        }
     return start, drain if window is not None else latest, sample
 
 
