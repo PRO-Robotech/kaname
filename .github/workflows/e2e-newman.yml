@@ -2928,7 +2928,7 @@ jobs:
             names/steady anchor/first/rejected anchor/first/missing_object anchor/first/ledger_without_member anchor/retained
           require_subtests TestBindingTargetProjectSQLMigration down up gen1 gen1/down gen1/up
           require_subtests TestBindingTargetProjectClaim anchor anchor/first anchor/steady names names/first \
-            names/steady
+            names/steady writer_post_commit writer_queue
           require_subtests TestBindingTargetProjectFallback previous previous/rejected previous/missing_object \
             previous/ledger_without_member previous/mismatch previous/labels previous/other_verb \
             previous/capability current current/rejected current/missing_object current/ledger_without_member \

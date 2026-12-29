@@ -22,6 +22,7 @@ import time
 
 from binding_p12_capture import TimingCapture
 from binding_p12_timing import verify_timings
+from binding_p12_writers import attribute_writers
 from binding_probe_fixture import P12_CLEANUP_FAILURES, P12CleanupError, cleanup_p12, prepare_p12, refresh_p12, rights
 from binding_probe_stats import NS
 
@@ -495,6 +496,9 @@ class Series:
             require("p12" in measured, "joined_intervals")
             measured["p12"]["commit_evidence"] = "primary_intersect_driver"
             step.update(measured)
+            writers = attribute_writers(step, evidence, receipts)
+            if writers is not None:
+                step["materialization_writers"] = writers
         require(authority_before == authority_after, "authority_changed")
         require(not monitor.error and matched and routed and step["resources"]["topology"] == "stable",
                 "observation")
@@ -555,7 +559,7 @@ def save_progress(directory, report):
     pending = Path(stream.name)
     try:
         with stream:
-            json.dump(report, stream, sort_keys=True, allow_nan=False)
+            json.dump(report, stream, sort_keys=True, allow_nan=False, separators=(",", ":"))
         pending.replace(directory / "checkpoint.json")
     finally:
         pending.unlink(missing_ok=True)
@@ -779,7 +783,7 @@ def serve(directory, plan, run, attempt):
         report["failure"] = "experiment_failed"
         record_failure(report, exc)
     with (directory / "report.json").open("x", encoding="utf-8") as stream:
-        json.dump(report, stream, sort_keys=True, allow_nan=False)
+        json.dump(report, stream, sort_keys=True, allow_nan=False, separators=(",", ":"))
     boundary(directory, "done")
 
 
@@ -809,7 +813,7 @@ def collect(directory, identity):
             report["failure"] = "deadline_done"
         else:
             report = read_report(directory / "report.json", identity)
-    print(json.dumps(report, sort_keys=True, allow_nan=False))
+    print(json.dumps(report, sort_keys=True, allow_nan=False, separators=(",", ":")))
     require(report["restored"] and report["status"] in ("observed", "scale_verified"), "incomplete")
 
 

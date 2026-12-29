@@ -698,12 +698,24 @@ func (u *CreateAccessBindingUseCase) afterCreatedBinding(ctx context.Context, cr
 	if u.reconciler == nil {
 		return
 	}
+	traceTiming := u.bindingTiming
+	var scheduledNS int64
+	if traceTiming {
+		scheduledNS = kanamerepo.BindingClockNS()
+	}
 	shared.GoPostCommit(ctx, u.logger, "access_binding create materialization", func(ctx context.Context) {
-		u.materializeCreatedBinding(ctx, created)
+		var timing *kanamerepo.BindingPostCommitTiming
+		if traceTiming {
+			timing = &kanamerepo.BindingPostCommitTiming{
+				ScheduledNS: scheduledNS,
+				StartedNS:   kanamerepo.BindingClockNS(),
+			}
+		}
+		u.materializeCreatedBinding(ctx, created, timing)
 	})
 }
 
-func (u *CreateAccessBindingUseCase) materializeCreatedBinding(ctx context.Context, created bindingCreationResult) {
+func (u *CreateAccessBindingUseCase) materializeCreatedBinding(ctx context.Context, created bindingCreationResult, timing *kanamerepo.BindingPostCommitTiming) {
 	bindingID := created.binding.ID
 	// The durable worker marks this exact create event sent only after both
 	// passes. A pending, missing, or unreadable receipt leaves the forward
@@ -711,8 +723,15 @@ func (u *CreateAccessBindingUseCase) materializeCreatedBinding(ctx context.Conte
 	if u.bindingCreationReconciled(ctx, bindingID, created.eventID) {
 		return
 	}
+	if timing != nil {
+		timing.ReceiptNS = kanamerepo.BindingClockNS()
+	}
 	if len(created.role.Rules.MaterializingSelectors()) > 0 {
-		if rerr := u.reconciler.ReconcileBindingForward(ctx, bindingID); rerr != nil && u.logger != nil {
+		forward := ctx
+		if timing != nil {
+			forward = kanamerepo.WithBindingPostCommitTiming(ctx, bindingID, *timing)
+		}
+		if rerr := u.reconciler.ReconcileBindingForward(forward, bindingID); rerr != nil && u.logger != nil {
 			u.logger.Error("access_binding create: rules forward reconcile failed (fga_outbox drainer + sweep will retry)",
 				"binding_id", string(bindingID), "err", rerr)
 		}

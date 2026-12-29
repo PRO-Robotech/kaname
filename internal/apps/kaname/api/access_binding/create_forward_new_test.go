@@ -36,6 +36,7 @@ import (
 	"github.com/PRO-Robotech/corelib/operations"
 
 	"github.com/PRO-Robotech/kaname/internal/domain"
+	kanamerepo "github.com/PRO-Robotech/kaname/internal/repo/kaname"
 	"github.com/PRO-Robotech/kaname/internal/testsupport/catalogfixture"
 )
 
@@ -229,7 +230,7 @@ func TestCreateBindingMaterializationUsesExactEventReceipt(t *testing.T) {
 					{Module: "iam", Resources: []string{"accessBinding"}, Verbs: []string{"get"}},
 				}},
 				eventID: tt.eventID,
-			})
+			}, nil)
 			if tt.eventID == 0 {
 				require.Zero(t, reads)
 			} else {
@@ -237,5 +238,73 @@ func TestCreateBindingMaterializationUsesExactEventReceipt(t *testing.T) {
 			}
 			require.Equal(t, tt.wantCalls, rec.trace())
 		})
+	}
+}
+
+type materializationTimingReconciler struct {
+	recordingReconciler
+	forward func(context.Context, domain.AccessBindingID)
+	object  func(context.Context, domain.AccessBindingID)
+}
+
+func (r *materializationTimingReconciler) ReconcileBindingForward(ctx context.Context, id domain.AccessBindingID) error {
+	r.forward(ctx, id)
+	return nil
+}
+
+func (r *materializationTimingReconciler) ReconcileObjectForwardNoStale(ctx context.Context, _ string, id string) error {
+	r.object(ctx, domain.AccessBindingID(id))
+	return nil
+}
+
+func TestCreateBindingMaterializationTimingMarksOnlyDirectForward(t *testing.T) {
+	if kanamerepo.BindingClockNS() == 0 {
+		t.Skip("the monotonic clock is unavailable")
+	}
+	const id = domain.AccessBindingID("test-binding")
+	for _, enabled := range []bool{false, true} {
+		var receiptFinishedNS int64
+		repo := bindingCreationReceiptRepo{read: func(_ context.Context, _ domain.AccessBindingID, _ int64) (bool, error) {
+			receiptFinishedNS = kanamerepo.BindingClockNS()
+			return false, nil
+		}}
+		type observation struct {
+			marks             kanamerepo.BindingPostCommitTiming
+			forwardHasMarker  bool
+			objectHasMarker   bool
+			receiptFinishedNS int64
+		}
+		var got observation
+		objectDone := make(chan observation, 1)
+		rec := &materializationTimingReconciler{
+			forward: func(ctx context.Context, bindingID domain.AccessBindingID) {
+				got.marks, got.forwardHasMarker = kanamerepo.BindingPostCommitTimingFromContext(ctx, bindingID)
+				got.receiptFinishedNS = receiptFinishedNS
+			},
+			object: func(ctx context.Context, bindingID domain.AccessBindingID) {
+				_, got.objectHasMarker = kanamerepo.BindingPostCommitTimingFromContext(ctx, bindingID)
+				objectDone <- got
+			},
+		}
+		u := NewCreateAccessBindingUseCase(repo, nil, nil).WithReconciler(rec)
+		u.bindingTiming = enabled
+		u.afterCreatedBinding(t.Context(), bindingCreationResult{
+			binding: domain.AccessBinding{ID: id},
+			role:    domain.Role{Rules: domain.Rules{{Module: "iam", Resources: []string{"project"}, Verbs: []string{"get"}}}},
+			eventID: 1,
+		})
+		select {
+		case observed := <-objectDone:
+			require.Equal(t, enabled, observed.forwardHasMarker)
+			require.False(t, observed.objectHasMarker)
+			if enabled {
+				require.Positive(t, observed.marks.ScheduledNS)
+				require.LessOrEqual(t, observed.marks.ScheduledNS, observed.marks.StartedNS)
+				require.LessOrEqual(t, observed.marks.StartedNS, observed.receiptFinishedNS)
+				require.LessOrEqual(t, observed.receiptFinishedNS, observed.marks.ReceiptNS)
+			}
+		case <-time.After(2 * time.Second):
+			t.Fatal("post-commit pass did not reach object reconciliation")
+		}
 	}
 }

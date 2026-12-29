@@ -29,8 +29,16 @@ MAX_BYTES = 512 * 1024 * 1024
 MAX_SECONDS = 1200
 MESSAGE = "binding create timing"
 ADMISSION = "binding admission timing"
+MATERIALIZATION = "binding materialization timing"
 MESSAGES = (ADMISSION, MESSAGE)
 MESSAGE_BYTES = tuple(message.encode() for message in MESSAGES)
+MATERIALIZATION_BYTES = MATERIALIZATION.encode()
+MATERIALIZATION_CLOCKS = (
+    "scheduled_ns", "started_ns", "receipt_ns", "reconcile_ns", "attempt_ns",
+    "primary_ready_ns", "verify_ns", "verified_ns", "fence_ns", "fenced_ns",
+    "apply_ns", "inserted_ns", "send_ns", "ack_ns",
+)
+MATERIALIZATION_FIELDS = frozenset((*MATERIALIZATION_CLOCKS, "binding_sha256", "source", "attempt"))
 POD_NAME = re.compile(r"kaname-api-[a-z0-9]+-[a-z0-9]+")
 UID = re.compile(r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}")
 CONTAINER_ID = re.compile(r"containerd://[0-9a-f]{64}")
@@ -38,7 +46,16 @@ STAMP = re.compile(rb"(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d)(?:\.(\d{1,9}))?(Z|\+00:00
 ENTRY_NAMES = frozenset(("", *(name for entries in ENTRIES.values() for name in entries)))
 
 
+def materialization_limit(size, replicas):
+    # Leave room for a late writer per replica from the preceding window.
+    return min(MAX_RECORDS, size + replicas)
+
+
 class _InvalidEvidence(ValueError):
+    pass
+
+
+class _InvalidMaterialization(_InvalidEvidence):
     pass
 
 
@@ -77,6 +94,24 @@ def _timing_record(value):
     return value
 
 
+def valid_materialization(record) -> bool:
+    """Validate one successful, closed materialization timing record."""
+    if (type(record) is not dict or record.keys() != MATERIALIZATION_FIELDS
+            or not _clocks(record, MATERIALIZATION_CLOCKS)):
+        return False
+    binding, source, attempt = record["binding_sha256"], record["source"], record["attempt"]
+    if (not _sha(binding) or not binding or type(source) is not str
+            or source not in ("post_commit", "queue", "sweep", "other")
+            or type(attempt) is not int or not 1 <= attempt <= 32):
+        return False
+    clocks = [record[key] for key in MATERIALIZATION_CLOCKS]
+    if source != "post_commit":
+        if any(clocks[:3]):
+            return False
+        clocks = clocks[3:]
+    return clocks[0] > 0 and all(left <= right for left, right in zip(clocks, clocks[1:]))
+
+
 def _timestamp(stamp):
     match = STAMP.fullmatch(stamp)
     if match is None:
@@ -92,28 +127,40 @@ def _since_time(wall_ns):
 
 
 def _decode(line, wall_start, wall_end, mono_start):
-    if not any(message in line for message in MESSAGE_BYTES):
+    paired = any(message in line for message in MESSAGE_BYTES)
+    if not paired and MATERIALIZATION_BYTES not in line:
         return None
-    stamp, separator, body = line.partition(b" ")
-    if not separator:
-        raise _InvalidEvidence()
     try:
+        stamp, separator, body = line.partition(b" ")
+        if not separator:
+            raise _InvalidEvidence()
         at = _timestamp(stamp)
         if at < wall_start or (wall_end is not None and at > wall_end):
             return None
         event = json.loads(body, object_pairs_hook=_closed_json)
-        if type(event) is not dict or event.get("msg") not in MESSAGES or event.get("level") != "INFO":
-            return None
-        record = _timing_record(event.get("timing"))
     except (ValueError, RecursionError):
-        raise _InvalidEvidence() from None
+        if paired:
+            raise _InvalidEvidence() from None
+        raise _InvalidMaterialization() from None
+    if type(event) is not dict or event.get("level") != "INFO":
+        return None
+    message, value = event.get("msg"), event.get("timing")
+    if message == MATERIALIZATION:
+        if not valid_materialization(value):
+            raise _InvalidMaterialization()
+        if mono_start is not None and value["ack_ns"] < mono_start:
+            return None
+        return at, message, value
+    if message not in MESSAGES:
+        return None
+    record = _timing_record(value)
     if mono_start is not None:
         stamps = [record[key] for key in RECORD_CLOCKS]
         stamps.extend(attempt[key] for attempt in record["attempts"] or () for key in ATTEMPT_CLOCKS)
         observed = [stamp for stamp in stamps if stamp]
         if observed and max(observed) < mono_start:
             return None
-    return at, event["msg"], record
+    return at, message, record
 
 
 def _matches_admission(admission, final):
@@ -306,6 +353,58 @@ class _Logs:
         self.done.set()
 
 
+class _LogRecords:
+    """Track bounded event occurrences shared by a follower and its snapshot."""
+
+    def __init__(self):
+        self.events = []
+        self.occurrences = defaultdict(list)
+        self.positions = {True: Counter(), False: Counter()}
+        self.follow = []
+        self.snapshot = []
+
+    def append(self, follow, observation, signature, *, limit):
+        # Replaying a line refers to the same in-memory event. Keep the
+        # multiplicity of identical lines within either source.
+        position = self.positions[follow][signature]
+        occurrences = self.occurrences.get(signature, ())
+        if position == len(occurrences):
+            if len(self.events) >= limit:
+                return "record_limit"
+            index = len(self.events)
+            self.events.append(observation)
+            self.occurrences[signature].append(index)
+        else:
+            index = occurrences[position]
+            if self.events[index] != observation:
+                return "log_coverage"
+        self.positions[follow][signature] += 1
+        destination = self.follow if follow else self.snapshot
+        destination.append(index)
+        return None
+
+    def trim_follow(self, upper_ns):
+        self.follow[:] = [index for index in self.follow if self.events[index][1] <= upper_ns]
+
+    def join(self, routes):
+        matched = True
+        for route in range(routes):
+            live = [index for index in self.follow if self.events[index][0] == route]
+            snapshot = [index for index in self.snapshot if self.events[index][0] == route]
+            if (snapshot and live[-len(snapshot):] != snapshot) or (not snapshot and live):
+                matched = False
+        already = set(self.follow)
+        unseen = [index for index in self.snapshot if index not in already]
+        return [self.events[index] for index in (*self.follow, *unseen)], matched
+
+    def clear(self):
+        self.events.clear()
+        self.occurrences.clear()
+        self.positions.clear()
+        self.follow.clear()
+        self.snapshot.clear()
+
+
 class TimingCapture:
     """Collect timestamped INFO diagnostics from the exact P12 route population.
 
@@ -315,6 +414,8 @@ class TimingCapture:
 
     def __init__(self, site, peers, *, max_records):
         self.records = []
+        self.materializations = []
+        self.materializations_complete = False
         self.clock_verified = False
         self.complete = False
         self.reason = "unfinished"
@@ -324,13 +425,11 @@ class TimingCapture:
         self._condition = Condition()
         self._streams = None
         self._failure = None
+        self._materialization_invalid = False
         self._finished = False
         self._upper_ns = None
-        self._events = []
-        self._occurrences = defaultdict(list)
-        self._positions = {True: Counter(), False: Counter()}
-        self._follow = []
-        self._snapshot = []
+        self._pairs = _LogRecords()
+        self._materialization = _LogRecords()
 
     def _fail(self, reason):
         with self._condition:
@@ -378,6 +477,10 @@ class TimingCapture:
         try:
             evidence = _decode(line, self._wall_start, self._upper_ns,
                                self._mono_start if self.clock_verified else None)
+        except _InvalidMaterialization:
+            with self._condition:
+                self._materialization_invalid = True
+            return
         except _InvalidEvidence:
             self._fail("invalid_record")
             return
@@ -389,25 +492,15 @@ class TimingCapture:
         with self._condition:
             if self._upper_ns is not None and at > self._upper_ns:
                 return
-            # Replaying a line refers to the same in-memory event. Keep the
-            # multiplicity of identical lines within either source.
-            position = self._positions[follow][signature]
-            occurrences = self._occurrences.get(signature, ())
-            if position == len(occurrences):
-                if len(self._events) >= 2 * self._max_records:
-                    self._fail("record_limit")
-                    return
-                index = len(self._events)
-                self._events.append(observation)
-                self._occurrences[signature].append(index)
-            else:
-                index = occurrences[position]
-                if self._events[index] != observation:
-                    self._fail("log_coverage")
-                    return
-            self._positions[follow][signature] += 1
-            destination = self._follow if follow else self._snapshot
-            destination.append(index)
+            if message == MATERIALIZATION:
+                if not self._materialization_invalid:
+                    limit = materialization_limit(self._max_records, len(self._peers))
+                    error = self._materialization.append(follow, observation, signature, limit=limit)
+                    self._materialization_invalid = error is not None
+                return
+            error = self._pairs.append(follow, observation, signature, limit=2 * self._max_records)
+            if error is not None:
+                self._fail(error)
             self._condition.notify_all()
 
     def _expected(self, operations):
@@ -436,14 +529,15 @@ class TimingCapture:
             while not self._failure:
                 seen.update((message, record["operation_sha256"])
                             for _, _, message, record in
-                            (self._events[index] for index in self._follow[scanned:]))
-                scanned = len(self._follow)
+                            (self._pairs.events[index] for index in self._pairs.follow[scanned:]))
+                scanned = len(self._pairs.follow)
                 remaining = deadline - reserve - time.monotonic()
                 if expected_events <= seen or remaining <= 0:
                     break
                 self._condition.wait(min(0.1, remaining))
             self._upper_ns = time.time_ns()
-            self._follow[:] = [index for index in self._follow if self._events[index][1] <= self._upper_ns]
+            self._pairs.trim_follow(self._upper_ns)
+            self._materialization.trim_follow(self._upper_ns)
         # kubelet can expose only the current file after rotation. The finite
         # read is an independent suffix check, never a replacement for the live stream.
         snapshot = self._logs(follow=False)
@@ -453,16 +547,6 @@ class TimingCapture:
                 self._fail("log_deadline")
         finally:
             snapshot.close()
-
-    def _join_logs(self):
-        for route in range(len(self._peers)):
-            live = [index for index in self._follow if self._events[index][0] == route]
-            snapshot = [index for index in self._snapshot if self._events[index][0] == route]
-            if (snapshot and live[-len(snapshot):] != snapshot) or (not snapshot and live):
-                self._fail("log_coverage")
-        already = set(self._follow)
-        unseen = [index for index in self._snapshot if index not in already]
-        return [self._events[index] for index in (*self._follow, *unseen)]
 
     def _paired_records(self, events):
         groups = defaultdict(lambda: {ADMISSION: [], MESSAGE: []})
@@ -496,11 +580,8 @@ class TimingCapture:
                 if index not in paired_admissions]
 
     def _discard_sources(self):
-        self._events.clear()
-        self._occurrences.clear()
-        self._positions.clear()
-        self._follow.clear()
-        self._snapshot.clear()
+        self._pairs.clear()
+        self._materialization.clear()
 
     def _check_coverage(self, expected):
         operations = Counter(record["operation_sha256"] for _, record in self.records
@@ -531,7 +612,11 @@ class TimingCapture:
             self._fail("capture_failed")
         finally:
             self._streams.close()
-            self.records = self._paired_records(self._join_logs())
+            events, matched = self._pairs.join(len(self._peers))
+            if not matched:
+                self._fail("log_coverage")
+            self.records = self._paired_records(events)
+            materializations, materializations_matched = self._materialization.join(len(self._peers))
             self._discard_sources()
         try:
             if self._before != _pods(self._site, self._peers, deadline):
@@ -550,11 +635,14 @@ class TimingCapture:
         self._check_coverage(expected)
         self.complete = self._failure is None and self.clock_verified
         self.reason = self._failure or "complete"
+        if self.complete and materializations_matched and not self._materialization_invalid:
+            self.materializations = [(route, record) for route, _, _, record in materializations]
+            self.materializations_complete = True
 
     def __exit__(self, *_exc):
         if self._streams is not None and not self._finished:
             self._streams.close()
-            self.records = self._paired_records([self._events[index] for index in self._follow])
+            self.records = self._paired_records([self._pairs.events[index] for index in self._pairs.follow])
             self._discard_sources()
             self.clock_verified = False
         self.reason = self._failure or self.reason

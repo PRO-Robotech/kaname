@@ -56,7 +56,7 @@ func TestBindingStageRetryWaitsWithoutConnection(t *testing.T) {
 		defer cancel()
 		done := make(chan error, 1)
 		go func() {
-			done <- p.once(ctx, "binding", bindingStageSweep, nil, &bindingSnapshotConflict{})
+			done <- p.once(ctx, "binding", bindingStageSweep, nil, &bindingSnapshotConflict{}, nil)
 		}()
 		synctest.Wait()
 		require.False(t, p.maintenance.TryAcquire(1), "queued retry has priority over the next ordinary scan")

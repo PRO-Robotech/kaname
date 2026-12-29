@@ -39,7 +39,7 @@ func SweepBindingTargetProjectBudgetForTest(t *testing.T, ctx context.Context, r
 	p, err := owner.NewBindingStageParticipant(ctx, slog.Default())
 	require.NoError(t, err)
 	budget := bindingTargetProjectTestBudget(t, rows, reads)
-	err = p.onceWithBudget(ctx, id, bindingStageSweep, nil, nil, budget)
+	err = p.onceWithBudget(ctx, id, bindingStageSweep, nil, nil, budget, nil)
 	return budget.RemainingRows(), budget.RemainingReads(), err
 }
 

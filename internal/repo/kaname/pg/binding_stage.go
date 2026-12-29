@@ -189,6 +189,11 @@ func (p *BindingStageParticipant) reconcileStagedBinding(ctx context.Context, id
 	if p == nil || p.owner == nil || id == "" {
 		return kaname.ErrInvalidAuthorityFencePlan
 	}
+	logger := kaname.BindingMaterializationLoggerFromContext(ctx)
+	var observation bindingMaterializationTiming
+	if logger != nil && logger.Enabled(ctx, slog.LevelInfo) {
+		observation = newBindingMaterializationTiming(ctx, id, mode)
+	}
 	var last error
 	var conflict *bindingSnapshotConflict
 	for attempt := 0; mode.canAttempt(attempt, conflict); attempt++ {
@@ -202,7 +207,14 @@ func (p *BindingStageParticipant) reconcileStagedBinding(ctx context.Context, id
 				return err
 			}
 		}
-		last = p.once(ctx, id, mode, recorder, conflict)
+		var materialization *bindingMaterializationAttempt
+		if observation.Source != "" {
+			materialization = observation.startAttempt(attempt + 1)
+		}
+		last = p.once(ctx, id, mode, recorder, conflict, materialization)
+		if last == nil && materialization != nil {
+			materialization.logCommitted(ctx, logger, id)
+		}
 		if last == nil || preparedCleanupFailed(last) || errors.Is(last, seed.ErrBindingClaimLost) {
 			return last
 		}
@@ -308,11 +320,11 @@ func resetBindingSession(ctx context.Context, lease *pgxpool.Conn, timing *bindi
 	return err == nil && tag.String() == "DISCARD TEMP" && reset.Err() == nil && idle()
 }
 
-func (p *BindingStageParticipant) once(ctx context.Context, id domain.AccessBindingID, mode bindingStageMode, recorder reconcile.SizeRecorder, conflict *bindingSnapshotConflict) error {
-	return p.onceWithBudget(ctx, id, mode, recorder, conflict, &relverdict.AdministrativeReadBudget{})
+func (p *BindingStageParticipant) once(ctx context.Context, id domain.AccessBindingID, mode bindingStageMode, recorder reconcile.SizeRecorder, conflict *bindingSnapshotConflict, materialization *bindingMaterializationAttempt) error {
+	return p.onceWithBudget(ctx, id, mode, recorder, conflict, &relverdict.AdministrativeReadBudget{}, materialization)
 }
 
-func (p *BindingStageParticipant) onceWithBudget(ctx context.Context, id domain.AccessBindingID, mode bindingStageMode, recorder reconcile.SizeRecorder, conflict *bindingSnapshotConflict, budget *relverdict.AdministrativeReadBudget) (result error) {
+func (p *BindingStageParticipant) onceWithBudget(ctx context.Context, id domain.AccessBindingID, mode bindingStageMode, recorder reconcile.SizeRecorder, conflict *bindingSnapshotConflict, budget *relverdict.AdministrativeReadBudget, materialization *bindingMaterializationAttempt) (result error) {
 	timing := newBindingTimer(ctx, "snapshot")
 	defer func() {
 		result = bindingStageBudgetFailure(result)
@@ -326,7 +338,7 @@ func (p *BindingStageParticipant) onceWithBudget(ctx context.Context, id domain.
 		}
 		defer p.maintenance.Release(weight)
 	}
-	stage, err := p.stageAttempt(ctx, id, mode == bindingStageConverge, conflict, timing, budget)
+	stage, err := p.stageAttempt(ctx, id, mode == bindingStageConverge, conflict, timing, budget, materialization)
 	if err != nil {
 		return atBindingSnapshotConflict(err, seed.BindingConflictStageSnapshotCapture)
 	}
@@ -390,7 +402,13 @@ func (p *BindingStageParticipant) onceWithBudget(ctx context.Context, id domain.
 		return atBindingSnapshotConflict(err, seed.BindingConflictStagePreAdmissionEpoch)
 	}
 	timing.waitForFence(stage.global)
+	if materialization != nil {
+		materialization.timing.FenceNS = kaname.BindingClockNS()
+	}
 	w, err := p.owner.repo.coordinatedAuthorityWriterWithBegin(ctx, in, "participant", stage.conn.BeginTx)
+	if materialization != nil {
+		materialization.timing.FencedNS = kaname.BindingClockNS()
+	}
 	timing.fenceAcquired(err)
 	if err != nil {
 		return err
@@ -507,6 +525,10 @@ func (p *BindingStageParticipant) onceWithBudget(ctx context.Context, id domain.
 			return reconcileAdmission(err)
 		}
 	}
+	if materialization != nil {
+		materialization.setTarget(id, stage.binding, current)
+		materialization.timing.ApplyNS = kaname.BindingClockNS()
+	}
 	timing.applying()
 	batchedRejections, err := stage.sequence.applyRejectionBatch(ctx, w.tx)
 	if err != nil {
@@ -557,7 +579,7 @@ func (p *BindingStageParticipant) onceWithBudget(ctx context.Context, id domain.
 			}
 			timing.executingCommands(len(commands) > 0)
 			for _, command := range commands {
-				if e = applyBindingCommand(ctx, &preparedBindingStageStore{reconcileStore: store, at: at.UTC()}, command); e != nil {
+				if e = applyBindingCommand(ctx, &preparedBindingStageStore{reconcileStore: store, at: at.UTC(), materialization: materialization}, command); e != nil {
 					return e
 				}
 			}
@@ -582,8 +604,14 @@ func (p *BindingStageParticipant) onceWithBudget(ctx context.Context, id domain.
 		return err
 	}
 	timing.markApply(applyCommit)
+	if materialization != nil {
+		materialization.timing.SendNS = kaname.BindingClockNS()
+	}
 	if err = w.Commit(ctx); err != nil {
 		return err
+	}
+	if materialization != nil {
+		materialization.timing.AckNS = kaname.BindingClockNS()
 	}
 	timing.released()
 	if timing != nil {
@@ -630,7 +658,7 @@ func lockBindingStageEpoch(ctx context.Context, tx pgx.Tx, accounts []string, ex
 }
 
 func (p *BindingStageParticipant) stage(ctx context.Context, id domain.AccessBindingID, converge bool) (*bindingStage, error) {
-	return p.stageAttempt(ctx, id, converge, nil, nil, &relverdict.AdministrativeReadBudget{})
+	return p.stageAttempt(ctx, id, converge, nil, nil, &relverdict.AdministrativeReadBudget{}, nil)
 }
 
 // The verifier runs as the function owner on the same backend after the
@@ -759,11 +787,14 @@ func (s *bindingStageCommandSpool) emit(ctx context.Context, command reconcile.B
 	return nil
 }
 
-func (p *BindingStageParticipant) stageAttempt(ctx context.Context, id domain.AccessBindingID, converge bool, conflict *bindingSnapshotConflict, timing *bindingTimer, budget *relverdict.AdministrativeReadBudget) (result *bindingStage, err error) {
+func (p *BindingStageParticipant) stageAttempt(ctx context.Context, id domain.AccessBindingID, converge bool, conflict *bindingSnapshotConflict, timing *bindingTimer, budget *relverdict.AdministrativeReadBudget, materialization *bindingMaterializationAttempt) (result *bindingStage, err error) {
 	timing.markStage(stagePrimaryAcquire)
 	conn, err := p.owner.repo.master.Acquire(ctx)
 	if err != nil {
 		return nil, err
+	}
+	if materialization != nil {
+		materialization.timing.PrimaryReadyNS = kaname.BindingClockNS()
 	}
 	timing.markStage(stageBeforeRR)
 	stage := &bindingStage{conn: conn, timing: timing, accounts: map[string]bool{}}
@@ -1082,6 +1113,9 @@ func (p *BindingStageParticipant) stageAttempt(ctx context.Context, id domain.Ac
 		return nil, err
 	}
 	stage.hasCommands = spool.lastSeq > 0
+	if materialization != nil {
+		materialization.timing.VerifyNS = kaname.BindingClockNS()
+	}
 	timing.markStage(stageRRVerify)
 	// Новая mirror ветвь остаётся singleton даже при смешанных IAM coordinates.
 	if stage.localMirror && len(stage.accounts) != 1 {
@@ -1123,6 +1157,9 @@ func (p *BindingStageParticipant) stageAttempt(ctx context.Context, id domain.Ac
 	}
 	if err = stage.sequence.verifySnapshot(ctx, accounts, stage.epochs); err != nil {
 		return nil, err
+	}
+	if materialization != nil {
+		materialization.timing.VerifiedNS = kaname.BindingClockNS()
 	}
 	return stage, commit()
 }
@@ -1341,7 +1378,8 @@ func (*bindingSnapshotStore) LoadBindingsForForward(context.Context, []domain.Ac
 // DEFAULT берёт только заранее зарезервированный ID; payload остаётся штатным.
 type preparedBindingStageStore struct {
 	*reconcileStore
-	at time.Time
+	at              time.Time
+	materialization *bindingMaterializationAttempt
 }
 
 // Только один неизменённый Begin/body за сетевое обращение. End зависит от
@@ -1350,6 +1388,9 @@ type preparedBindingStageStore struct {
 func applyBindingCommand(ctx context.Context, store *preparedBindingStageStore, command reconcile.BindingCommand) error {
 	if err := ctx.Err(); err != nil {
 		return err
+	}
+	if store.materialization != nil {
+		store.materialization.observeForget(command)
 	}
 	if command.Kind == "audit" {
 		return applyBindingAuditCommand(ctx, store, command)
@@ -1377,12 +1418,21 @@ func applyBindingCommand(ctx context.Context, store *preparedBindingStageStore, 
 		return err
 	}
 	tag, bodyErr := results.Exec()
+	var insertedNS int64
+	if store.materialization != nil && store.materialization.target.BindingID != "" && command.Kind == "record" {
+		insertedNS = kaname.BindingClockNS()
+	}
 	closeErr := results.Close()
 	if bodyErr != nil {
 		return fmt.Errorf("%s: %w", label, bodyErr)
 	}
 	if closeErr != nil {
 		return closeErr
+	}
+	if insertedNS != 0 {
+		if bindings, ok := args[0].([]string); ok {
+			store.materialization.observeInsert(command, len(bindings), tag, insertedNS)
+		}
 	}
 	if command.Kind == "members" {
 		// В массиве SQL каждый ключ учтён ровно один раз после удаления дублей.

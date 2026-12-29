@@ -29,6 +29,11 @@ NAMESPACE = 4026531834
 OPS = ("iop00000000000000001", "iop00000000000000002")
 PRIVATE = "synthetic-private-token"
 BASE_CLOCK = 1_000_000
+MATERIALIZATION_CLOCKS = (
+    "scheduled_ns", "started_ns", "receipt_ns", "reconcile_ns", "attempt_ns",
+    "primary_ready_ns", "verify_ns", "verified_ns", "fence_ns", "fenced_ns",
+    "apply_ns", "inserted_ns", "send_ns", "ack_ns",
+)
 
 
 def pod(route):
@@ -59,6 +64,18 @@ def record(index, *, at=BASE_CLOCK, admission=False):
         "worker_ns": 0 if admission else at + 5,
         "truncated": False,
         "attempts": [attempt(at + 1, True)] if admission else [attempt(at + 1, True), attempt(at + 6, False)],
+    }
+
+
+def materialization(index, *, at=BASE_CLOCK, source="post_commit"):
+    clocks = {key: at + step for step, key in enumerate(MATERIALIZATION_CLOCKS, start=1)}
+    if source != "post_commit":
+        clocks.update(dict.fromkeys(MATERIALIZATION_CLOCKS[:3], 0))
+    return {
+        **clocks,
+        "binding_sha256": capture._digest("binding", f"acb{index:017d}"),
+        "attempt": 1,
+        "source": source,
     }
 
 
@@ -190,9 +207,161 @@ class TimingCaptureTests(unittest.TestCase):
         self.assertTrue(observer.clock_verified)
         self.assertEqual(observer.reason, "complete")
         self.assertEqual(sorted(observer.records), [(0, record(0)), (1, record(1))])
+        self.assertTrue(observer.materializations_complete)
+        self.assertEqual(observer.materializations, [])
         self.assertEqual(self.pod_calls, 3)
         self.assertEqual(self.site.k.call_count, 16)
         self.assertEqual(self.popen.call_count, 4)
+        self._stopped()
+
+    def test_materializations_keep_the_full_pair_capacity_and_capture_each_route(self):
+        expected = [(0, materialization(0)), (1, materialization(1, source="queue"))]
+        with capture.TimingCapture(self.site, self.peers, max_records=2) as observer:
+            for route, item in expected:
+                self._publish(route, line(item, message=capture.MATERIALIZATION))
+                self._publish_pair(route, route)
+            self._finish(observer, OPS)
+        self.assertTrue(observer.complete)
+        self.assertTrue(observer.materializations_complete)
+        self.assertTrue(sorted(observer.materializations) == expected)
+        self.assertTrue(sorted(observer.records) == [(0, record(0)), (1, record(1))])
+        for source in (observer._pairs, observer._materialization):
+            self.assertFalse(any((source.events, source.occurrences, source.positions,
+                                  source.follow, source.snapshot)))
+        self._stopped()
+
+    def test_materialization_schema_validates_sources_types_and_order(self):
+        self.assertEqual(capture.MATERIALIZATION_CLOCKS, MATERIALIZATION_CLOCKS)
+        for source in ("post_commit", "queue", "sweep", "other"):
+            with self.subTest(source=source):
+                self.assertTrue(capture.valid_materialization(materialization(0, source=source)))
+        base = materialization(0)
+        for key, value in (
+            ("binding_sha256", ""),
+            ("binding_sha256", "g" * 64),
+            ("binding_sha256", "a" * 63),
+            ("source", "unknown"),
+            ("source", []),
+            ("attempt", True),
+            ("attempt", 0),
+            ("attempt", 33),
+            ("scheduled_ns", 0),
+            ("verified_ns", base["verify_ns"] - 1),
+            ("verify_ns", False),
+            ("fenced_ns", -1),
+            ("ack_ns", capture.MAX_CLOCK_NS + 1),
+            ("extra", PRIVATE),
+        ):
+            with self.subTest(key=key):
+                self.assertFalse(capture.valid_materialization(dict(base, **{key: value})))
+        self.assertFalse(capture.valid_materialization(dict(base, source="queue")))
+        self.assertFalse(capture.valid_materialization(dict(materialization(0, source="sweep"), receipt_ns=1)))
+        missing = base.copy()
+        del missing["ack_ns"]
+        self.assertFalse(capture.valid_materialization(missing))
+        self.assertFalse(capture.valid_materialization(None))
+        self.assertTrue(capture.valid_materialization(dict(base, attempt=32, ack_ns=base["send_ns"])))
+
+    def test_invalid_materialization_has_no_effect_on_creation_or_output(self):
+        for fault in ("schema", "duplicate_key", "json"):
+            with self.subTest(fault=fault):
+                self.replay.clear()
+                exposed = StringIO()
+                with redirect_stdout(exposed), redirect_stderr(exposed):
+                    with capture.TimingCapture(self.site, self.peers[:1], max_records=1) as observer:
+                        item = materialization(0)
+                        if fault == "schema":
+                            item["forbidden"] = PRIVATE
+                        invalid = line(item, message=capture.MATERIALIZATION)
+                        if fault == "duplicate_key":
+                            invalid = invalid.replace(b'"attempt": 1', b'"attempt": 1, "attempt": 1')
+                        elif fault == "json":
+                            invalid = invalid[:-3] + b"\n"
+                        self._publish(0, invalid)
+                        self._publish_pair(0, 0)
+                        self._finish(observer, OPS[:1])
+                self.assertTrue(exposed.getvalue() == "")
+                self.assertTrue(observer.complete)
+                self.assertEqual(observer.reason, "complete")
+                self.assertFalse(observer.materializations_complete)
+                self.assertEqual(observer.materializations, [])
+        self._stopped()
+
+    def test_single_creation_preserves_one_late_writer_from_the_previous_window(self):
+        with capture.TimingCapture(self.site, self.peers[:1], max_records=1) as observer:
+            for index in (1, 0):
+                self._publish(0, line(materialization(index), message=capture.MATERIALIZATION))
+            self._publish_pair(0, 0)
+            self._finish(observer, OPS[:1])
+        self.assertTrue(observer.complete)
+        self.assertTrue(observer.materializations_complete)
+        self.assertEqual(observer.materializations, [(0, materialization(i)) for i in (1, 0)])
+        self.assertEqual(capture.materialization_limit(capture.MAX_RECORDS, 5), capture.MAX_RECORDS)
+        self._stopped()
+
+    def test_materialization_limit_does_not_prevent_complete_creation_capture(self):
+        with capture.TimingCapture(self.site, self.peers[:1], max_records=1) as observer:
+            for index in range(3):
+                self._publish(0, line(materialization(index), message=capture.MATERIALIZATION))
+            self._publish_pair(0, 0)
+            self._finish(observer, OPS[:1])
+        self.assertTrue(observer.complete)
+        self.assertFalse(observer.materializations_complete)
+        self.assertEqual(observer.materializations, [])
+        self.assertTrue(observer.records == [(0, record(0))])
+        self._stopped()
+
+    def test_materialization_rotation_excludes_old_and_non_info_records(self):
+        with capture.TimingCapture(self.site, self.peers[:1], max_records=2) as observer:
+            self._publish(0, line(materialization(0), at=observer._wall_start - 1,
+                                  message=capture.MATERIALIZATION))
+            self._publish(0, line(materialization(0, at=observer._mono_start - 100),
+                                  message=capture.MATERIALIZATION))
+            self._publish(0, line(materialization(0), level="DEBUG", message=capture.MATERIALIZATION))
+            self._publish(0, line(materialization(0), message=capture.MATERIALIZATION), replay=False)
+            self._publish(0, line(materialization(1), message=capture.MATERIALIZATION))
+            self._publish_pair(0, 0)
+            self._publish_pair(0, 1)
+            self._finish(observer, OPS)
+        self.assertTrue(observer.complete)
+        self.assertTrue(observer.materializations_complete)
+        self.assertTrue(observer.materializations == [(0, materialization(0)), (0, materialization(1))])
+        self._stopped()
+
+    def test_materialization_snapshot_understands_multiplicity_and_order(self):
+        for matching in (True, False):
+            with self.subTest(matching=matching):
+                self.replay.clear()
+                with capture.TimingCapture(self.site, self.peers[:1], max_records=3) as observer:
+                    event = line(materialization(0), message=capture.MATERIALIZATION)
+                    other = line(materialization(1), message=capture.MATERIALIZATION)
+                    self._publish(0, event)
+                    self._publish(0, other)
+                    self._publish(0, event, replay=matching)
+                    self._publish_pair(0, 0)
+                    self._finish(observer, [OPS[0], None, None])
+                self.assertTrue(observer.complete)
+                self.assertEqual(observer.materializations_complete, matching)
+                expected = [(0, materialization(index)) for index in (0, 1, 0)] if matching else []
+                self.assertTrue(observer.materializations == expected)
+        self._stopped()
+
+    def test_materialization_snapshot_mismatch_is_local_to_diagnostics(self):
+        for live, replay in ((True, False), (False, True), (True, True)):
+            with self.subTest(live=live, replay=replay):
+                self.replay.clear()
+                with capture.TimingCapture(self.site, self.peers, max_records=2) as observer:
+                    if live:
+                        self._publish(0, line(materialization(0), message=capture.MATERIALIZATION), replay=False)
+                    if replay:
+                        route = 1 if live else 0
+                        self._publish(route, line(materialization(0), message=capture.MATERIALIZATION), live=False)
+                    self._publish_pair(0, 0)
+                    self._publish_pair(1, 1)
+                    self._finish(observer, OPS)
+                self.assertTrue(observer.complete)
+                self.assertFalse(observer.materializations_complete)
+                self.assertEqual(observer.materializations, [])
         self._stopped()
 
     def test_rotation_suffix_does_not_remove_live_events_or_import_old_windows(self):
@@ -341,11 +510,14 @@ class TimingCaptureTests(unittest.TestCase):
 
     def test_changed_clock_after_collection_is_incomplete(self):
         with capture.TimingCapture(self.site, self.peers[:1], max_records=1) as observer:
+            self._publish(0, line(materialization(0), message=capture.MATERIALIZATION))
             self._publish_pair(0, 0)
             self.site.k.side_effect = lambda *args: "time:[42]" if args[-2] == "readlink" else self._exec(*args)
             self._finish(observer, OPS[:1])
         self.assertFalse(observer.complete)
         self.assertFalse(observer.clock_verified)
+        self.assertFalse(observer.materializations_complete)
+        self.assertEqual(observer.materializations, [])
 
     def test_missing_or_malformed_offset_is_incomplete(self):
         self.assertEqual(capture._offset("monotonic -1 500000000"), -500000000)
@@ -367,12 +539,15 @@ class TimingCaptureTests(unittest.TestCase):
 
     def test_record_limit_leaves_bounded_partial_evidence(self):
         with capture.TimingCapture(self.site, self.peers[:1], max_records=1) as observer:
+            self._publish(0, line(materialization(0), message=capture.MATERIALIZATION))
             self._publish_pair(0, 0)
             self._publish_pair(0, 1)
             self._finish(observer, OPS[:1])
         self.assertFalse(observer.complete)
         self.assertEqual(observer.reason, "record_limit")
         self.assertEqual(observer.records, [(0, record(0))])
+        self.assertFalse(observer.materializations_complete)
+        self.assertEqual(observer.materializations, [])
 
     def test_broken_live_stream_and_hung_snapshot_return_partial_evidence(self):
         with capture.TimingCapture(self.site, self.peers[:1], max_records=1) as observer:

@@ -115,6 +115,11 @@ func TestBindingTargetProjectClaim(t *testing.T) {
 			}
 		})
 	}
+	for i, winner := range []string{"post_commit", "queue"} {
+		t.Run("writer_"+winner, func(t *testing.T) {
+			checkTargetProjectWriter(t, r, f, i+2, winner)
+		})
+	}
 }
 
 func TestBindingTargetProjectConvergesRetainedLedger(t *testing.T) {

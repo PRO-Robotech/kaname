@@ -222,7 +222,7 @@ func probeBindingCapturedBudget(t *testing.T, ctx context.Context, repo *Reposit
 	require.NoError(t, err)
 	p, err := owner.NewBindingStageParticipant(ctx, slog.Default())
 	require.NoError(t, err)
-	stage, err := p.stageAttempt(ctx, id, false, nil, nil, budget)
+	stage, err := p.stageAttempt(ctx, id, false, nil, nil, budget, nil)
 	require.NoError(t, err)
 	defer stage.close()
 	require.NotNil(t, stage.sequence)

@@ -6,6 +6,7 @@
 from collections import Counter, defaultdict
 
 from binding_p12 import CRITERIA
+from binding_p12_writers import summarize_writers
 from binding_probe_stats import (
     MS, TARGETS_MS, _drain, _evidence as _interval_evidence, _latency, _peak_debt, _percentiles_ms, _stage,
 )
@@ -127,6 +128,7 @@ def window_latency(step):
 
     return {
         "criteria": criteria, "metrics": metrics,
+        **({"materialization_writers": summarize_writers(step)} if "materialization_writers" in step else {}),
         "phase_durations": {key: _latency(values, size) for key, values in phases.items()},
         "from_commit_ack": {key: _latency(values, size) for key, values in after_ack.items()},
         "visibility": visibility,

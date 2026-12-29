@@ -195,7 +195,7 @@ func (r *Reconciler) ReconcileBindingForward(ctx context.Context, bindingID doma
 	// kaname#1034: participant rollout использует полный staged diff; прежний
 	// additive путь ниже сохраняется только в legacy mode. Цена измеряется отдельно.
 	if r.stagedBindings != nil {
-		return r.stagedBindings.ReconcileStagedBinding(ctx, bindingID, false, r.size)
+		return r.stagedBindings.ReconcileStagedBinding(r.withBindingMaterializationTiming(ctx), bindingID, false, r.size)
 	}
 	col := &syncFGACollector{}
 	w := &forwardWriteSet{}

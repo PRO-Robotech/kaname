@@ -36,6 +36,7 @@ import (
 	"github.com/PRO-Robotech/kaname/internal/apps/kaname/shared"
 	"github.com/PRO-Robotech/kaname/internal/catalog"
 	"github.com/PRO-Robotech/kaname/internal/domain"
+	kanamerepo "github.com/PRO-Robotech/kaname/internal/repo/kaname"
 	abrepo "github.com/PRO-Robotech/kaname/internal/repo/kaname/access_binding"
 	"github.com/PRO-Robotech/kaname/internal/resourceeffect"
 )
@@ -537,6 +538,9 @@ type Reconciler struct {
 	objectConfigured         bool
 	tx                       TxRunner
 	logger                   *slog.Logger
+
+	bindingMaterializationLogger *slog.Logger
+
 	// cat — источник КАТАЛОЖНОГО ФАКТА: какие глаголы объявлены живым типом.
 	//
 	// Обязателен, а не опционален, как `size` ниже: без него проход не может
@@ -752,6 +756,15 @@ func (r *Reconciler) flushDeletes(ctx context.Context, s ReconcileStore, c *sync
 	return nil
 }
 
+// EnableBindingMaterializationTiming is configured once, before serving traffic.
+func (r *Reconciler) EnableBindingMaterializationTiming(logger *slog.Logger) {
+	r.bindingMaterializationLogger = logger
+}
+
+func (r *Reconciler) withBindingMaterializationTiming(ctx context.Context) context.Context {
+	return kanamerepo.WithBindingMaterializationLogger(ctx, r.bindingMaterializationLogger)
+}
+
 // ReconcileBinding пересчитывает полное желаемое членство выдачи по
 // зеркалу и сравнивает его с материализованным набором (повод (a) + обход (c)).
 func (r *Reconciler) ReconcileBinding(ctx context.Context, bindingID domain.AccessBindingID) error {
@@ -761,7 +774,7 @@ func (r *Reconciler) ReconcileBinding(ctx context.Context, bindingID domain.Acce
 // SweepBinding checks selector membership during periodic maintenance.
 func (r *Reconciler) SweepBinding(ctx context.Context, bindingID domain.AccessBindingID) error {
 	if staged, ok := r.stagedBindings.(StagedBindingSweeper); ok {
-		return staged.SweepStagedBinding(ctx, bindingID, r.size)
+		return staged.SweepStagedBinding(r.withBindingMaterializationTiming(ctx), bindingID, r.size)
 	}
 	return r.ReconcileBinding(ctx, bindingID)
 }
@@ -779,7 +792,7 @@ func (r *Reconciler) ConvergeBinding(ctx context.Context, bindingID domain.Acces
 
 func (r *Reconciler) fullPass(ctx context.Context, bindingID domain.AccessBindingID, converge bool) error {
 	if r.stagedBindings != nil {
-		return r.stagedBindings.ReconcileStagedBinding(ctx, bindingID, converge, r.size)
+		return r.stagedBindings.ReconcileStagedBinding(r.withBindingMaterializationTiming(ctx), bindingID, converge, r.size)
 	}
 	col := &syncFGACollector{}
 	if err := r.tx.WithTx(ctx, func(ctx context.Context, s ReconcileStore) error {

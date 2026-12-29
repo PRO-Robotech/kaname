@@ -1092,6 +1092,7 @@ func runServe(cfg config.Config, optional ...installationServeDependencies) erro
 	}
 	if cfg.Logger.BindingTiming {
 		svcs.accessBindingHandler.EnableBindingTiming()
+		svcs.bindingReconciler.EnableBindingMaterializationTiming(logger)
 	}
 
 	// Серверы gRPC. Перехватчик PrincipalExtract читает
@@ -2483,6 +2484,9 @@ func runServe(cfg config.Config, optional ...installationServeDependencies) erro
 		WithSizeRecorder(svcs.bindingSizeRecorder)
 	signedReconcile := publication != nil || cfg.AuthorityProtocol.Participant()
 	if signedReconcile {
+		if cfg.Logger.BindingTiming {
+			reconcileEngine.EnableBindingMaterializationTiming(logger)
+		}
 		if err := wireBackgroundAuthorityParticipants(reconcileEngine, bindingStageParticipant, resourceObjectParticipant, groupObjectParticipant); err != nil {
 			return startupFailureAt(err)
 		}
