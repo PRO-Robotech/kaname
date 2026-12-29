@@ -88,7 +88,7 @@ class Front:
 
 
 class TargetProjectTest(unittest.TestCase):
-    def check_cli_failure(self, action, fields, *, handoff=None):
+    def check_cli_failure(self, action, fields, *, handoff=None, marker=False):
         stdout, stderr = StringIO(), StringIO()
         args = [action, RUN, "/synthetic/state", "/synthetic/pki", "19098"]
         if action == "fixture":
@@ -97,10 +97,10 @@ class TargetProjectTest(unittest.TestCase):
         elif action == "access":
             args += ["--expect", "denied"]
         if handoff is None:
-            handoff = json.dumps(FIXTURE)
+            handoff = "owner-grants-ready\n" if action == "fixture" else json.dumps(FIXTURE)
         with redirect_stdout(stdout), redirect_stderr(stderr), patch.object(sys, "stdin", StringIO(handoff)):
             self.assertEqual(api.main(args), 1)
-        self.assertEqual(stdout.getvalue(), "")
+        self.assertEqual(stdout.getvalue(), "actors-registered\n" if marker else "")
         self.assertEqual(stderr.getvalue(), f"Kind target project {action} failed ({fields})\n")
 
     def test_fixture_failures_report_the_exact_stage_without_exception_text(self):
@@ -112,6 +112,8 @@ class TargetProjectTest(unittest.TestCase):
             ("accounts", "check", api.rights, "owned_account", api.rights.CheckFailed(UNSAFE_TEXT)),
             ("membership", "operation accept_http=200 poll_http=503 rpc_status=14",
              api.probe, "_active_membership", api.rights.OperationFailed(UNSAFE_TEXT, 200, 503, 14, False)),
+            ("membership", "operation accept_http=200 poll_http=200 rpc_status=10 serialization_conflict=false",
+             api.probe, "_active_membership", api.rights.OperationFailed(UNSAFE_TEXT, 200, 200, 10, False)),
             ("projects", "timeout", api, "create_project", TimeoutError(UNSAFE_TEXT)),
             ("baseline-access", "check http=500", api, "observe_access",
              api.ProofFailed(UNSAFE_TEXT, http_status=500)),
@@ -141,7 +143,9 @@ class TargetProjectTest(unittest.TestCase):
                     if (module, name) != (target, method):
                         mocks.enter_context(patch.object(module, name, **mock_args))
                 fail = mocks.enter_context(patch.object(target, method, side_effect=error))
-                self.check_cli_failure("fixture", f"stage={stage} kind={kind}")
+                after_barrier = stage in ("membership", "projects", "baseline-access", "grant-create", "grant-read",
+                                          "state-write")
+                self.check_cli_failure("fixture", f"stage={stage} kind={kind}", marker=after_barrier)
                 fail.assert_called_once()
 
     def test_fixture_ceremony_reports_distinct_stages(self):
@@ -257,9 +261,11 @@ class TargetProjectTest(unittest.TestCase):
              patch.object(api.probe, "_active_membership") as membership, \
              patch.object(api.probe, "_role", side_effect=create_role) as role, \
              patch.object(api, "create_project", side_effect=(TARGET, SIBLING, FOREIGN)), \
-             patch.object(api.rights, "create", side_effect=create_grant):
+             patch.object(api.rights, "create", side_effect=create_grant), \
+             patch.object(sys, "stdin", StringIO("owner-grants-ready\n")), redirect_stdout(StringIO()) as stdout:
             state = api.create_fixture(front, "lane", "mailbox", RUN, "public-client")
         self.assertEqual([call.args[-1] for call in new_actor.call_args_list], ["owner", "member", "foreign"])
+        self.assertEqual(stdout.getvalue(), "actors-registered\n")
         role.assert_called_once()
         membership.assert_called_once_with(front, OWNER["token"], FIXTURE["account"], FIXTURE["member"],
                                            api.email_for(RUN, "member"))
@@ -419,37 +425,158 @@ class TargetProjectTest(unittest.TestCase):
             with self.assertRaises(OSError):
                 api.read_state(directory, RUN, FIXTURE)
 
-    def test_shell_removes_fixture_state_on_failure_and_explicit_cleanup(self):
+    def test_closed_barrier_fails_before_membership_projects_or_state_write(self):
+        owner = {"accounts": [{"accountId": FIXTURE["account"], "roles": ["owner"]}]}
+        foreign = {"accounts": [{"accountId": FOREIGN["accountId"], "roles": ["owner"]}]}
+        for response in ("", "owner-grants-ready", "actors-registered\n", UNSAFE_TEXT):
+            with self.subTest(response=response), ExitStack() as mocks:
+                mocks.enter_context(patch.object(api, "PodFront", return_value=Front()))
+                mocks.enter_context(patch.object(api.rights, "LaneHttp"))
+                mocks.enter_context(patch.object(api.rights, "Mailbox"))
+                actors = mocks.enter_context(patch.object(api, "new_actor",
+                    side_effect=((OWNER, owner), (MEMBER, {}), (OUTSIDER, foreign))))
+                role = mocks.enter_context(patch.object(api.probe, "_role", return_value=FIXTURE["role"]))
+                later = [mocks.enter_context(patch.object(target, method)) for target, method in (
+                    (api.probe, "_active_membership"), (api, "create_project"), (api.rights, "create"), (api, "state_file")
+                )]
+                self.check_cli_failure("fixture", "stage=owner-grants-ready kind=check", handoff=response, marker=True)
+                self.assertEqual([call.args[-1] for call in actors.call_args_list], ["owner", "member", "foreign"])
+                role.assert_called_once()
+                for action in later:
+                    action.assert_not_called()
+
+    def test_owner_query_uses_remaining_time_for_both_commands(self):
         script = r'''
 set -euo pipefail
-work=$1
-source "$2"
 fixtures=$1
+work=$2
+profile=cnpg cluster=synthetic config=unused
+source "$fixtures/pg-checks.sh"
+source "$fixtures/pg-mixed-target-api.sh"
+kn() {
+  printf '%s\n' "$1" >> "$work/discovery"
+  echo kaname-pg-1
+}
+timeout() {
+  printf '%s\n' "$1" >> "$work/execution"
+  printf 't\n'
+}
+run=012345abcdef
+if pg_mixed_target_project_owners_ready "$run" "$SECONDS"; then exit 1; fi
+[[ ! -e $work/discovery && ! -e $work/execution ]]
+pg_mixed_target_project_owners_ready "$run" "$((SECONDS + 5))"
+[[ $(<"$work/discovery") =~ ^--request-timeout=[1-5]s$ ]]
+[[ $(<"$work/execution") =~ ^[1-5]s$ ]]
+# Default readers have an independent 10s discovery and 25s execution budget.
+pg_admin 'SELECT true' >/dev/null
+[[ $(tail -1 "$work/discovery") == --request-timeout=10s ]]
+[[ $(tail -1 "$work/execution") == 25s ]]
+'''
+        with TemporaryDirectory() as tmp:
+            result = subprocess.run(["bash", "-c", script, "owner-query", str(KIND), tmp],
+                                    capture_output=True, text=True, check=False, timeout=10)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(result.stdout, "")
+
+    def test_shell_fixture_gates_mutation_and_cleans_up(self):
+        fixture_process = r'''#!/usr/bin/env bash
+set -euo pipefail
+[[ $1 == -B && $3 == fixture && $4 == 012345abcdef && $5 == "$work/pg-mixed-target-$4" ]]
+printf '%s\n' "$BASHPID" > "$work/fixture-pid"
+[[ $mode != early-error ]] || exit 12
+[[ $mode != early-timeout ]] || exit 124
+case "$mode" in
+  wrong-marker) printf 'unexpected\n' ;;
+  partial-marker) printf 'actors-registered'; exit 0 ;;
+  *) printf 'actors-registered\n' ;;
+esac
+IFS= read -r ack
+[[ $ack == owner-grants-ready ]]
+touch "$work/membership"
+(umask 077; printf 'private\n' > "$5/state.json")
+printf '{}\n'
+[[ $mode != membership-error ]] || exit 22
+[[ $mode != late-timeout ]] || exit 124
+'''
+        script = r'''
+set -euo pipefail
+export work=$1
+export PATH="$work:$PATH"
+trap 'if (($?)); then printf "Shell fixture mode failed: %s\n" "${mode:-setup}" >&2; fi' EXIT
+source "$2"
+fixtures=$work
 pg_mixed_endpoint() { [[ $1 == sample-pod ]]; }
 pg_signing_seed_client() { [[ $1 == pg_admin && $2 =~ ^[0-9a-f]{12}$ ]]; }
 forward() { forward_port=12345; }
 cleanup_forwards() { touch "$work/forwards-removed"; }
-timeout() {
-  local directory=$8
-  [[ $6 == fixture && $directory == "$work/pg-mixed-target-012345abcdef" ]] || return 1
-  (umask 077; printf 'private\n' > "$directory/state.json")
-  [[ $mode == success ]] || return 1
-  printf '{}\n'
+
+pg_admin() {
+  [[ ! -e "$work/membership" && $3 -gt SECONDS && -z $2 ]] || return 1
+  if [[ $1 != *'count(DISTINCT u.email)=3'* ||
+    $1 != *"w.applied_result='converged'"* ||
+    $1 != *"u.email IN ('aa-012345abcdef-target-owner@kaname.example.test',
+                      'aa-012345abcdef-target-member@kaname.example.test',
+                      'aa-012345abcdef-target-foreign@kaname.example.test')"* ||
+    $1 != *'FROM ONLY kaname.relation_fact'* || $1 == *'requested=w.completed'* ]]; then
+    touch "$work/invalid-query"
+    return 1
+  fi
+  if [[ $mode == db-error ]]; then
+    printf 't\n'
+    return 1
+  fi
+  if [[ -e "$work/pending" && $mode != blocked ]]; then
+    printf 't\n'
+  else
+    touch "$work/pending"
+    printf 'f\n'
+  fi
 }
-mode=failure
-if pg_mixed_target_project_fixture sample-pod 012345abcdef; then exit 1; fi
-[[ ! -e "$work/pg-mixed-target-012345abcdef" && -f "$work/forwards-removed" ]]
-mode=success
-pg_mixed_target_project_fixture sample-pod 012345abcdef >/dev/null
-[[ -f "$work/pg-mixed-target-012345abcdef/state.json" ]]
-pg_mixed_target_project_cleanup 012345abcdef
-[[ ! -e "$work/pg-mixed-target-012345abcdef" ]]
+pg_wait() {
+  [[ $1 =~ ^[0-9]+$ && $1 -gt 0 && $1 -le 150 && $2 == *owner-grants-ready* ]] || return 1
+  touch "$work/waiting"
+  shift 2
+  "$@" || "$@" || return
+  if [[ $mode == expired ]]; then SECONDS=$deadline; fi
+}
+
+for mode in early-error early-timeout late-timeout wrong-marker partial-marker blocked db-error expired membership-error success; do
+  export mode
+  rm -f "$work/"{membership,pending,waiting,forwards-removed,fixture-pid}
+  status=0
+  result=$(pg_mixed_target_project_fixture sample-pod 012345abcdef) || status=$?
+  [[ -f "$work/forwards-removed" && ! -f "$work/invalid-query" ]]
+  [[ -f "$work/fixture-pid" ]]
+  if kill -0 "$(cat "$work/fixture-pid")" 2>/dev/null; then exit 1; fi
+  case "$mode" in
+    early-timeout) [[ $status == 124 && ! -e "$work/waiting" && ! -e "$work/membership" ]] ;;
+    late-timeout) [[ $status == 124 && -e "$work/membership" ]] ;;
+    early-error) [[ $status == 12 && ! -e "$work/waiting" && ! -e "$work/membership" ]] ;;
+    wrong-marker|partial-marker) [[ $status != 0 && ! -e "$work/waiting" && ! -e "$work/membership" ]] ;;
+    blocked|db-error|expired) [[ $status != 0 && -e "$work/waiting" && ! -e "$work/membership" ]] ;;
+    membership-error) [[ $status == 22 && -e "$work/membership" ]] ;;
+    success)
+      [[ $status == 0 && $result == '{}' && -e "$work/membership" && -e "$work/pending" ]]
+      [[ -f "$work/pg-mixed-target-012345abcdef/state.json" ]]
+      pg_mixed_target_project_cleanup 012345abcdef ;;
+  esac
+  [[ ! -e "$work/pg-mixed-target-012345abcdef" ]]
+  if [[ $status != 0 ]]; then [[ -z $result ]]; fi
+done
 '''
         with TemporaryDirectory() as tmp:
+            fake_python = Path(tmp) / "python3"
+            fake_python.write_text(fixture_process, encoding="utf-8")
+            fake_python.chmod(0o700)
             result = subprocess.run(["bash", "-c", script, "target-api-test", tmp,
-                                     str(KIND / "pg-mixed-target-api.sh")], capture_output=True, text=True, check=False)
+                                     str(KIND / "pg-mixed-target-api.sh")], capture_output=True, text=True,
+                                    check=False, timeout=10)
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertEqual(result.stdout, "")
+            self.assertIn("stage=actors kind=timeout", result.stderr)
+            self.assertIn("stage=after-owner-grants kind=timeout", result.stderr)
+            self.assertIn("stage=owner-grants-ready kind=protocol", result.stderr)
+            self.assertIn("stage=owner-grants-ready kind=timeout", result.stderr)
 
 
 if __name__ == "__main__":

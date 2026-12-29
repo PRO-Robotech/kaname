@@ -212,6 +212,13 @@ def check_binding(row, ids, owner, status):
                 "The binding did not confirm the explicit revocation by its owner")
 
 
+def await_owner_grants():
+    print("actors-registered", flush=True)
+    acknowledgement = "owner-grants-ready\n"
+    require(sys.stdin.readline(len(acknowledgement) + 1) == acknowledgement,
+            "Owner grant readiness was not confirmed by the fixture")
+
+
 def create_fixture(front, lane, mailbox, run, client):
     with failure_stage("actors"):
         owner, owned = new_actor(front, lane, mailbox, client, run, "owner")
@@ -232,6 +239,8 @@ def create_fixture(front, lane, mailbox, run, client):
         foreign_account = rights.owned_account(other)
         require(rights.resource_id(foreign_account, "acc") and account != foreign_account,
                 "Synthetic owner accounts must be distinct")
+    with failure_stage("owner-grants-ready"):
+        await_owner_grants()
     with failure_stage("membership"):
         probe._active_membership(front, bearer, account, member["user"], email_for(run, "member"))
     with failure_stage("projects"):

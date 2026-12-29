@@ -22,16 +22,27 @@ pg_wait() {
 
 pg_admin() {
   local sql=$1 pod=${2:-} namespace=kaname
+  # A caller sharing its deadline with an API process can bound both probes.
+  local cutoff=${3:-} discovery=10 execution=25
+  if [[ -n $cutoff ]]; then
+    [[ $cutoff =~ ^[1-9][0-9]*$ ]] && (( SECONDS < cutoff )) || return 1
+    if (( cutoff - SECONDS < discovery )); then discovery=$((cutoff - SECONDS)); fi
+    (( discovery > 0 )) || return 1
+  fi
   if [[ $profile = external* ]]; then
     namespace=kaname-external-db
     pod=deployment/postgres
   else
     if [[ -z $pod ]]; then
-      pod=$(kn --request-timeout=10s get clusters.postgresql.cnpg.io/kaname-pg -o 'jsonpath={.status.currentPrimary}') || return
+      pod=$(kn --request-timeout="${discovery}s" get clusters.postgresql.cnpg.io/kaname-pg -o 'jsonpath={.status.currentPrimary}') || return
     fi
     [[ $pod =~ ^kaname-pg-[0-9]+$ ]] || return 1
   fi
-  timeout 25s kubectl --context "kind-$cluster" --kubeconfig "$config" -n "$namespace" exec "$pod" -c postgres -- \
+  if [[ -n $cutoff ]]; then
+    if (( cutoff - SECONDS < execution )); then execution=$((cutoff - SECONDS)); fi
+    (( execution > 0 )) || return 1
+  fi
+  timeout "${execution}s" kubectl --context "kind-$cluster" --kubeconfig "$config" -n "$namespace" exec "$pod" -c postgres -- \
     env PGOPTIONS='-c statement_timeout=15000' psql -XqAtw -v ON_ERROR_STOP=1 -U postgres -d kaname -c "$sql"
 }
 
