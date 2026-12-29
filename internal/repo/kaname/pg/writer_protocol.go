@@ -79,7 +79,9 @@ func (r *Repository) coordinatedAuthorityWriterWithBegin(ctx context.Context, in
 	}
 	mode := in.Plan.Mode
 	for attempt := 0; attempt < authorityEntryLimit(ctx); attempt++ {
+		finishBegin := kaname.MeasureRegistrationPhase(ctx, kaname.RegistrationPoolBegin)
 		tx, e := begin(ctx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted})
+		finishBegin()
 		if e != nil {
 			return nil, e
 		}
@@ -88,7 +90,9 @@ func (r *Repository) coordinatedAuthorityWriterWithBegin(ctx context.Context, in
 			return opened, nil
 		}
 		cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+		finishRollback := kaname.MeasureRegistrationPhase(ctx, kaname.RegistrationEntryRollback)
 		rollbackErr := tx.Rollback(cleanup)
+		finishRollback()
 		cancel()
 		if rollbackErr != nil && rollbackErr != pgx.ErrTxClosed {
 			return nil, preparedEntryFailure(e, rollbackErr)
@@ -197,7 +201,10 @@ func (r *Repository) enterAuthority(ctx context.Context, tx pgx.Tx, in kaname.Au
 		if r.fullContract != nil {
 			query = `SELECT kaname.authority_protocol_enter_typed_v3($1,$2::text[],$3::jsonb,$4,$5,$6,$7,$8)`
 		}
-		if err := tx.QueryRow(ctx, query, label, ids, owners, string(in.Kind), identity.ModelID, identity.CatalogID, identity.ProjectorVersion, purpose).Scan(&at); err != nil {
+		finishEntry := kaname.MeasureRegistrationPhase(ctx, kaname.RegistrationGlobalEntry)
+		err := tx.QueryRow(ctx, query, label, ids, owners, string(in.Kind), identity.ModelID, identity.CatalogID, identity.ProjectorVersion, purpose).Scan(&at)
+		finishEntry()
+		if err != nil {
 			return nil, err
 		}
 	}

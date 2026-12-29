@@ -136,6 +136,13 @@ func runPreparedAttempts[T preparedTransaction](ctx context.Context, open func(c
 	if open == nil || action == nil || preparedSingleEntry(ctx) {
 		return kaname.ErrInvalidAuthorityFencePlan
 	}
+	// Measure each attempt through its deferred cleanup. Retry waits are outside the measurement.
+	var finishAttempt func()
+	defer func() {
+		if finishAttempt != nil {
+			finishAttempt()
+		}
+	}()
 	preparedCtx := context.WithValue(ctx, preparedSingleEntryKey{}, true)
 	preparedCtx = context.WithValue(preparedCtx, preparedReadBudgetKey{}, &relverdict.AdministrativeReadBudget{})
 	var last error
@@ -143,6 +150,7 @@ func runPreparedAttempts[T preparedTransaction](ctx context.Context, open func(c
 		if err := ctx.Err(); err != nil {
 			return err
 		}
+		finishAttempt = kaname.MeasureRegistrationAttempt(preparedCtx)
 		attemptCtx := preparedCtx
 		if policyPopulationChanged(last) {
 			attemptCtx = context.WithValue(attemptCtx, preparedPolicyPopulationRetryKey{}, true)
@@ -198,6 +206,8 @@ func runPreparedAttempts[T preparedTransaction](ctx context.Context, open func(c
 		if last == nil {
 			return nil
 		}
+		finishAttempt()
+		finishAttempt = nil
 		if err := ctx.Err(); err != nil {
 			return errors.Join(err, last)
 		}

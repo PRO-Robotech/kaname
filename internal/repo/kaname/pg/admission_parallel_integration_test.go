@@ -125,7 +125,8 @@ func TestParallelHumanRegistrationIndependentApply(t *testing.T) {
 			var baseline int64
 			require.NoError(t, r.admin.QueryRow(ctx, `SELECT revision FROM kaname.authority_binding_epoch WHERE scope=''`).Scan(&baseline))
 			emailDomain := "@example.invalid"
-			first, firstResult := startParallelAdmission(t, ctx, r, store, "parallel-a-"+ids.NewID("tst")+emailDomain)
+			firstCtx, firstTiming := kaname.WithRegistrationTiming(ctx)
+			first, firstResult := startParallelAdmission(t, firstCtx, r, store, "parallel-a-"+ids.NewID("tst")+emailDomain)
 			waitParallelAdmissionApplied(t, "first", first, firstResult)
 			var locks, clusterCarriers, clusterLedger string
 			require.NoError(t, r.admin.QueryRow(ctx, `SELECT
@@ -145,6 +146,15 @@ func TestParallelHumanRegistrationIndependentApply(t *testing.T) {
 			require.NoError(t, r.admin.QueryRow(ctx, `SELECT revision FROM kaname.authority_binding_epoch WHERE scope=''`).Scan(&beforeCommit))
 			require.Equal(t, baseline, beforeCommit)
 			a := finishParallelAdmission(t, ctx, first, firstResult)
+			require.Equal(t, 1, firstTiming.AttemptCount)
+			require.Len(t, firstTiming.Attempts, 1)
+			measured := firstTiming.Attempts[0]
+			require.Equal(t, kaname.RegistrationCommitAcknowledged, measured.CommitResult)
+			require.Zero(t, measured.P10R1)
+			for _, phase := range []string{"open", "pool_and_begin", "parallel_entry", "apply", "bootstrap_prepare", "seal", "commit"} {
+				require.Contains(t, measured.PhasesNS, phase)
+			}
+			require.NotContains(t, measured.PhasesNS, "global_entry")
 			var afterFirst int64
 			require.NoError(t, r.admin.QueryRow(ctx, `SELECT revision FROM kaname.authority_binding_epoch WHERE scope=''`).Scan(&afterFirst))
 			b := finishParallelAdmission(t, ctx, second, secondResult)
@@ -308,7 +318,8 @@ func TestParallelHumanRegistrationRechecksConcurrentInviteRemoval(t *testing.T) 
 	removed, err := remove.UsersW().RemoveMembership(ctx, pending, domain.AccountID(r.a))
 	require.NoError(t, err)
 	require.True(t, removed)
-	reg, outcome := startParallelAdmission(t, ctx, r, store, string(address))
+	registrationCtx, timing := kaname.WithRegistrationTiming(ctx)
+	reg, outcome := startParallelAdmission(t, registrationCtx, r, store, string(address))
 
 	require.EventuallyWithT(t, func(c *assert.CollectT) {
 		var blocked bool
@@ -336,6 +347,14 @@ func TestParallelHumanRegistrationRechecksConcurrentInviteRemoval(t *testing.T) 
 	case <-ctx.Done():
 		t.Fatal(ctx.Err())
 	}
+	require.Equal(t, 1, timing.AttemptCount)
+	require.Len(t, timing.Attempts, 1)
+	measured := timing.Attempts[0]
+	require.Equal(t, 1, measured.P10R1)
+	for _, phase := range []string{"open", "pool_and_begin", "parallel_entry", "entry_rollback", "global_entry", "apply", "cleanup"} {
+		require.Contains(t, measured.PhasesNS, phase)
+	}
+	require.NotContains(t, measured.PhasesNS, "commit")
 	require.Equal(t, 1, sevenCRUDCount(t, w, `SELECT count(*) FROM kaname.users
 		WHERE id=$1 AND email=$2 AND invite_status='PENDING' AND invite_expires_at<=clock_timestamp()`, pending, address))
 	require.Zero(t, sevenCRUDCount(t, w, `SELECT count(*) FROM kaname.accounts WHERE owner_user_id=$1`, pending))

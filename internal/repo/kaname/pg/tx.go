@@ -125,7 +125,10 @@ func (w *writeTx) AccessBindingsW() access_binding.WriterIface {
 // hint (recorded by accountWriter.Insert) yields the canonical Kachō
 // "User <id> not found" FailedPrecondition text. mapErr(nil, …) is nil-safe.
 func (w *writeTx) Commit(ctx context.Context) error {
-	err := w.tx.Commit(ctx)
+	return w.mapCommitError(ctx, w.tx.Commit(ctx))
+}
+
+func (w *writeTx) mapCommitError(ctx context.Context, err error) error {
 	// Prepared executor сохраняет первичную причину подтверждённого abort до
 	// исчерпания общего budget; остальные constraint mappings не меняются.
 	if err != nil && preparedSingleEntry(ctx) && preparedRetryable(err, true) {

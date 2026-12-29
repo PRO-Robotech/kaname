@@ -138,7 +138,9 @@ func (p *HumanAdmissionParticipant) beginParallelRegistration(ctx context.Contex
 		}
 		contract = 2
 	}
+	finishBegin := kaname.MeasureRegistrationPhase(ctx, kaname.RegistrationPoolBegin)
 	tx, err := p.beginCeremonyTx(ctx, ceremonyWriterTx())
+	finishBegin()
 	if err != nil {
 		return nil, err
 	}
@@ -148,18 +150,23 @@ func (p *HumanAdmissionParticipant) beginParallelRegistration(ctx context.Contex
 	if p.orderedRegistration {
 		entry = `SELECT kaname.authority_parallel_registration_enter_v2($1,$2,$3,$4,$5,$6,$7)`
 	}
+	finishEntry := kaname.MeasureRegistrationPhase(ctx, kaname.RegistrationParallelEntry)
 	err = tx.QueryRow(ctx, entry,
 		string(candidate.UserID), string(candidate.Email), string(candidate.ExternalID),
 		id.ModelID, id.CatalogID, id.ProjectorVersion, contract).Scan(&admittedAt)
+	finishEntry()
 	if err == nil && p.repo.fullContract != nil {
 		err = p.repo.fullContract.profile.ConfirmPublication(ctx, tx)
 	}
 	if err == nil {
 		return &parallelRegistrationTx{Tx: tx}, nil
 	}
+	finishRollback := kaname.MeasureRegistrationPhase(ctx, kaname.RegistrationEntryRollback)
 	rollbackErr := policyRollback(ctx, tx)
+	finishRollback()
 	var pgErr *pgconn.PgError
 	if errors.As(err, &pgErr) && pgErr.Code == "P10R1" {
+		kaname.NoteRegistrationP10R1(ctx)
 		// An occupied address or a wider source census uses ordinary admission.
 		// That transaction reads the current facts under the original locks.
 		return nil, rollbackErr
@@ -200,8 +207,11 @@ type parallelRegistrationTx struct {
 }
 
 func (tx *parallelRegistrationTx) Commit(ctx context.Context) error {
-	if _, err := tx.Exec(ctx, `SELECT kaname.authority_parallel_registration_seal_v1()`); err != nil {
+	finishSeal := kaname.MeasureRegistrationPhase(ctx, kaname.RegistrationSeal)
+	_, err := tx.Exec(ctx, `SELECT kaname.authority_parallel_registration_seal_v1()`)
+	finishSeal()
+	if err != nil {
 		return err
 	}
-	return tx.Tx.Commit(ctx)
+	return commitRegistrationTx(ctx, tx.Tx)
 }

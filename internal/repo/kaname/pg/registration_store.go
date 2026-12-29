@@ -28,9 +28,11 @@ package pg
 import (
 	"context"
 	"errors"
+	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/PRO-Robotech/kaname/internal/apps/kaname/api/humansession"
@@ -193,17 +195,51 @@ func (w *RegistrationWriter) EnqueueOwnerBindingReconcile(ctx context.Context, i
 // (отложенные ограничения и триггеры), переводит мост корневого писателя.
 func (w *RegistrationWriter) Commit(ctx context.Context) error {
 	defer w.personal.close()
-	return w.mirror.Commit(ctx)
+	if _, parallel := w.tx.(*parallelRegistrationTx); parallel {
+		return w.mirror.Commit(ctx)
+	}
+	return w.mirror.mapCommitError(ctx, commitRegistrationTx(ctx, w.tx))
+}
+
+func commitRegistrationTx(ctx context.Context, tx pgx.Tx) error {
+	finish := kaname.MeasureRegistrationPhase(ctx, kaname.RegistrationCommit)
+	err := tx.Commit(ctx)
+	finish()
+	kaname.NoteRegistrationCommit(ctx, registrationCommitResult(err))
+	return err
+}
+
+func registrationCommitResult(err error) kaname.RegistrationCommitResult {
+	if err == nil {
+		return kaname.RegistrationCommitAcknowledged
+	}
+	var server *pgconn.PgError
+	if errors.Is(err, pgx.ErrTxCommitRollback) || (errors.As(err, &server) &&
+		(server.SeverityUnlocalized == "ERROR" || server.Severity == "ERROR") &&
+		server.Code != "40003" && !strings.HasPrefix(server.Code, "08")) {
+		return kaname.RegistrationCommitRejected
+	}
+	return kaname.RegistrationCommitUnconfirmed
 }
 
 // Rollback — откат той же транзакции.
 func (w *RegistrationWriter) Rollback(ctx context.Context) error {
 	defer w.personal.close()
+	finishCleanup := kaname.MeasureRegistrationPhase(ctx, kaname.RegistrationCleanup)
+	defer finishCleanup()
 	return policyRollback(ctx, w.tx)
 }
 
 func (s *RegistrationStore) RunRegistrationWrite(ctx context.Context, body func(context.Context, *RegistrationWriter) error) error {
-	return s.runAdmissionWrite(ctx, s.Writer, body)
+	if s != nil && !s.participantConfigured {
+		finishAttempt := kaname.MeasureRegistrationAttempt(ctx)
+		defer finishAttempt()
+	}
+	return s.runAdmissionWrite(ctx, func(ctx context.Context) (*RegistrationWriter, error) {
+		finishOpen := kaname.MeasureRegistrationPhase(ctx, kaname.RegistrationOpen)
+		defer finishOpen()
+		return s.Writer(ctx)
+	}, body)
 }
 func (s *RegistrationStore) RunVerificationWrite(ctx context.Context, id domain.UserID, purpose humansession.VerificationWritePurpose, body func(context.Context, *RegistrationWriter) error) error {
 	err := s.runAdmissionWrite(ctx, func(ctx context.Context) (*RegistrationWriter, error) {

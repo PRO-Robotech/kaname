@@ -7,7 +7,9 @@
 package registration_test
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	stderrors "errors"
 	"log/slog"
 	"testing"
@@ -206,6 +208,11 @@ type unit struct {
 
 func newUnit(t *testing.T, mut func(*unitStore)) *unit {
 	t.Helper()
+	return newUnitWithLogger(t, mut, slog.New(slog.DiscardHandler))
+}
+
+func newUnitWithLogger(t *testing.T, mut func(*unitStore), logger *slog.Logger) *unit {
+	t.Helper()
 	rec := &recorder{}
 	store := &unitStore{rec: rec}
 	if mut != nil {
@@ -222,7 +229,7 @@ func newUnit(t *testing.T, mut func(*unitStore)) *unit {
 		CutoffClock: momentclock.Func(func() time.Time { return unitBase }),
 		Store:       store, Rule: rule, Hasher: &recordingHasher{rec: rec, inner: inner}, Lane: lane,
 		TTL: 24 * time.Hour, Observer: obs, Now: func() time.Time { return unitBase },
-		Logger: slog.New(slog.DiscardHandler),
+		Logger: logger,
 		Letter: unitLetterPace, Sources: admitEverySource{}, SourcePace: unitSourcePace,
 	})
 	require.NoError(t, err)
@@ -232,6 +239,60 @@ func newUnit(t *testing.T, mut func(*unitStore)) *unit {
 func (u *unit) register(t *testing.T, email string) (registration.Output, error) {
 	t.Helper()
 	return u.uc.Execute(context.Background(), registration.Input{Email: email, Password: goodPassword, Source: "203.0.113.7"})
+}
+
+func TestRegistrationTimingSelectionOmitsRequestData(t *testing.T) {
+	const address = "timing-fixture@example.invalid"
+	for _, tc := range []struct {
+		name      string
+		level     slog.Level
+		delay     time.Duration
+		selection string
+	}{
+		{name: "fast at info", level: slog.LevelInfo, delay: 999 * time.Millisecond},
+		{name: "slow at info", level: slog.LevelInfo, delay: time.Second, selection: "slow"},
+		{name: "fast at debug", level: slog.LevelDebug, selection: "all"},
+		{name: "slow at warn", level: slog.LevelWarn, delay: time.Second},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				var log bytes.Buffer
+				logger := slog.New(slog.NewJSONHandler(&log, &slog.HandlerOptions{Level: tc.level}))
+				u := newUnitWithLogger(t, func(s *unitStore) { s.commitDelay = tc.delay }, logger)
+				out, err := u.register(t, address)
+				require.NoError(t, err)
+				if tc.selection == "" {
+					require.Empty(t, log.String())
+					return
+				}
+				require.Less(t, log.Len(), 4096)
+				for _, value := range []string{address, goodPassword, "203.0.113.7", string(out.View.User.ID), out.Bearer.CookieValue()} {
+					require.NotContains(t, log.String(), value)
+				}
+				var entry struct {
+					Message     string `json:"msg"`
+					Selection   string `json:"selection"`
+					Outcome     string `json:"outcome"`
+					Total       int64  `json:"total_ns"`
+					BeforeWrite *int64 `json:"before_write_ns"`
+					Timing      struct {
+						PreparationNS map[string]int64 `json:"preparation_ns"`
+					} `json:"timing"`
+				}
+				require.NoError(t, json.Unmarshal(log.Bytes(), &entry))
+				require.Equal(t, "registration timing", entry.Message)
+				require.Equal(t, tc.selection, entry.Selection)
+				require.Equal(t, "issued", entry.Outcome)
+				require.Equal(t, tc.delay.Nanoseconds(), entry.Total)
+				require.NotNil(t, entry.BeforeWrite)
+				require.LessOrEqual(t, *entry.BeforeWrite, entry.Total)
+				require.Len(t, entry.Timing.PreparationNS, 3)
+				for _, phase := range []string{"password_hash", "source_window", "shared_clock"} {
+					require.Contains(t, entry.Timing.PreparationNS, phase)
+				}
+			})
+		})
+	}
 }
 
 // TestRegister_F4_01_ThreeConsequencesInOneWriterInDeclaredOrder — один writer,

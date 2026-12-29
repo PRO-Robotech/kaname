@@ -220,9 +220,13 @@ func (s *RegistrationStore) beginPersonalAdmissionSession(ctx context.Context, b
 	ticket := &personalBootstrapAttempt{participant: s.participant, branch: branch, user: user}
 	// Autocommit releases the finite executor connection before the primary
 	// connection is requested. No ceremony lock or transaction spans both.
-	err := s.participant.personal.master.QueryRow(ctx,
-		`SELECT ticket_id::text,secret FROM kaname.authority_personal_bootstrap_ticket_issue_v1($1,nullif($2,''))`,
-		branch, string(ticketUser)).Scan(&ticket.id, &ticket.key)
+	err := func() error {
+		finishTicket := kaname.MeasureRegistrationPhase(ctx, kaname.RegistrationTicket)
+		defer finishTicket()
+		return s.participant.personal.master.QueryRow(ctx,
+			`SELECT ticket_id::text,secret FROM kaname.authority_personal_bootstrap_ticket_issue_v1($1,nullif($2,''))`,
+			branch, string(ticketUser)).Scan(&ticket.id, &ticket.key)
+	}()
 	if err != nil || len(ticket.key) != sha256.Size || ticket.id == "" {
 		ticket.close()
 		return nil, errors.Join(kaname.ErrSemanticIdentityUnavailable, err)
@@ -255,6 +259,8 @@ func (s *RegistrationStore) beginPersonalAdmissionSession(ctx context.Context, b
 }
 
 func (w *personalBootstrapMirror) PreparePersonalBootstrap(ctx context.Context, in kaname.PersonalBootstrapIntent) (result error) {
+	finish := kaname.MeasureRegistrationPhase(ctx, kaname.RegistrationBootstrapPrepare)
+	defer finish()
 	defer func() {
 		var pe *pgconn.PgError
 		if errors.As(result, &pe) && pe.Code == "55P03" {

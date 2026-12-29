@@ -48,8 +48,9 @@ import (
 // Выравниваем весь ответ. Если хеширование или очередь затянулись, сохраняем
 // запас для самой транзакции. Эти границы не ограничивают время работы БД.
 const (
-	refusalFloor      = 150 * time.Millisecond
-	writeRefusalFloor = 100 * time.Millisecond
+	refusalFloor                 = 150 * time.Millisecond
+	writeRefusalFloor            = 100 * time.Millisecond
+	slowRegistrationLogThreshold = time.Second
 )
 
 // actorSelfService — актор аудита: человек заводит себя сам, субъекта у него
@@ -174,8 +175,34 @@ func NewRegisterUseCase(d Deps) (*RegisterUseCase, error) {
 }
 
 // Execute — регистрация.
-func (uc *RegisterUseCase) Execute(ctx context.Context, in Input) (Output, error) {
+func (uc *RegisterUseCase) Execute(ctx context.Context, in Input) (out Output, result error) {
 	started := time.Now()
+	var measurement *kaname.RegistrationTiming
+	var diagnosticErr error
+	var writeStarted time.Time
+	detailedTiming := uc.logger.Enabled(ctx, slog.LevelDebug)
+	if detailedTiming || uc.logger.Enabled(ctx, slog.LevelInfo) {
+		ctx, measurement = kaname.WithRegistrationTiming(ctx)
+		defer func() {
+			elapsed := time.Since(started)
+			level, selection := slog.LevelInfo, "slow"
+			if detailedTiming {
+				level, selection = slog.LevelDebug, "all"
+			} else if elapsed < slowRegistrationLogThreshold {
+				return
+			}
+			attrs := []slog.Attr{
+				slog.String("selection", selection),
+				slog.Int64("total_ns", elapsed.Nanoseconds()),
+				slog.String("outcome", registrationTimingOutcome(ctx, out, result, diagnosticErr, measurement)),
+				slog.Any("timing", measurement),
+			}
+			if !writeStarted.IsZero() {
+				attrs = append(attrs, slog.Int64("before_write_ns", writeStarted.Sub(started).Nanoseconds()))
+			}
+			uc.logger.LogAttrs(ctx, level, "registration timing", attrs...)
+		}()
+	}
 	addressKey := humansession.AddressKey(in.Email)
 	if addressKey == "" {
 		return Output{}, humansession.FieldRequired("email")
@@ -195,8 +222,11 @@ func (uc *RegisterUseCase) Execute(ctx context.Context, in Input) (Output, error
 	}
 	// (2) Хеш — ВСЕГДА до транзакции: занятый адрес и свободный стоят одинаково
 	// (Р7). Отказ хешера — наш, не вызывающего.
+	finishHash := kaname.MeasureRegistrationPhase(ctx, kaname.RegistrationPasswordHash)
 	verifier, err := uc.hasher.Hash(in.Password)
+	finishHash()
 	if err != nil {
+		diagnosticErr = err
 		uc.logger.Error("registration: password material could not be produced — our hasher, not the caller's input",
 			"err", err.Error())
 		uc.observer.RegistrationObserved(uc.lane.Name, OutcomeStoreFailed)
@@ -211,8 +241,11 @@ func (uc *RegisterUseCase) Execute(ctx context.Context, in Input) (Output, error
 	// письма. Источник не назван — ось не спрашивается: на живом проводе адрес
 	// ставит край всегда (форма оси источника полосы входа).
 	if src := strings.TrimSpace(in.Source); src != "" {
+		finishCharge := kaname.MeasureRegistrationPhase(ctx, kaname.RegistrationSourceWindow)
 		admitted, perr := uc.sources.ChargeSource(ctx, humansession.SourceLaneRegistration, src, now, uc.sourcePace)
+		finishCharge()
 		if perr != nil {
+			diagnosticErr = perr
 			uc.logger.Error("registration: source window not charged — store refused", "err", perr.Error())
 			uc.observer.RegistrationObserved(uc.lane.Name, OutcomeStoreFailed)
 			return Output{}, humansession.ErrStoreUnavailable
@@ -225,8 +258,11 @@ func (uc *RegisterUseCase) Execute(ctx context.Context, in Input) (Output, error
 
 	// Момент выдаваемой сессии — из общего источника (kaname#589), до
 	// транзакции: источник читается своим соединением.
+	finishClock := kaname.MeasureRegistrationPhase(ctx, kaname.RegistrationSharedClock)
 	at, err := revocationpolicy.Moment(ctx, uc.clock)
+	finishClock()
 	if err != nil {
+		diagnosticErr = err
 		uc.logger.ErrorContext(ctx, "registration: shared moment unavailable",
 			"step", "shared-moment", "class", revocationpolicy.MomentFailureClass(err))
 		uc.observer.RegistrationObserved(uc.lane.Name, OutcomeStoreFailed)
@@ -244,11 +280,13 @@ func (uc *RegisterUseCase) Execute(ctx context.Context, in Input) (Output, error
 	)
 	externalID := domain.NewOwnLaneSubject()
 	candidateID := domain.UserID(ids.NewID(domain.PrefixUser))
-	writeStarted := time.Now()
+	writeStarted = time.Now()
 	writeCtx := kaname.WithRegistrationCandidate(ctx, kaname.RegistrationCandidate{
 		UserID: candidateID, Email: email, ExternalID: externalID,
 	})
 	err = runRegistrationWrite(writeCtx, uc.store, func(ctx context.Context, w Writer) error {
+		finishApply := kaname.MeasureRegistrationPhase(ctx, kaname.RegistrationApply)
+		defer finishApply()
 		mirror, session, bearer = MirrorResult{}, domain.HumanSession{}, domain.SessionBearer{}
 		for _, c := range Consequences() {
 			if !uc.lane.Produces(c) {
@@ -310,6 +348,7 @@ func (uc *RegisterUseCase) Execute(ctx context.Context, in Input) (Output, error
 		return nil
 	})
 	if err != nil {
+		diagnosticErr = err
 		outcome := uc.refuse(err)
 		// Только после завершения всех попыток и освобождения соединения.
 		if errors.Is(outcome, ErrRefused) {
@@ -329,6 +368,35 @@ func (uc *RegisterUseCase) Execute(ctx context.Context, in Input) (Output, error
 		Bearer:  bearer,
 		Invited: mirror.Invited,
 	}, nil
+}
+
+func registrationTimingOutcome(ctx context.Context, out Output, result, cause error, timing *kaname.RegistrationTiming) string {
+	if result == nil {
+		if out.View.Session.ID == "" {
+			return "interrupted"
+		}
+		if out.Invited {
+			return "issued_invited"
+		}
+		return "issued"
+	}
+	var field *humansession.FieldError
+	switch {
+	case timing.LastCommitUnconfirmed():
+		return "commit_unconfirmed"
+	case errors.Is(result, ErrRefused):
+		return "refused"
+	case errors.As(result, &field):
+		return "invalid"
+	case errors.Is(cause, context.DeadlineExceeded) || ctx.Err() == context.DeadlineExceeded:
+		return "deadline"
+	case errors.Is(cause, context.Canceled) || ctx.Err() == context.Canceled:
+		return "cancelled"
+	case errors.Is(result, iamerr.ErrAborted):
+		return "conflict"
+	default:
+		return "store_error"
+	}
 }
 
 // registrationPasswordField — имя поля пароля в форме регистрации. Правило одно
