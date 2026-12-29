@@ -3,13 +3,15 @@
 
 """Synthetic inputs for the Kind registration-window P8 diagnostics."""
 
+import re
 from importlib.util import module_from_spec, spec_from_file_location
 from pathlib import Path
 from unittest import TestCase
 from unittest.mock import Mock
 
 
-SCRIPT = Path(__file__).resolve().parents[3] / "operator" / "test" / "kind" / "binding-pass-failures.py"
+ROOT = Path(__file__).resolve().parents[3]
+SCRIPT = ROOT / "operator" / "test" / "kind" / "binding-pass-failures.py"
 SPEC = spec_from_file_location("binding_pass_failures", SCRIPT)
 failures = module_from_spec(SPEC)
 SPEC.loader.exec_module(failures)
@@ -73,6 +75,54 @@ class BindingPassFailuresTest(TestCase):
                 self.assertEqual(result[name], count)
             else:
                 self.assertNotIn(name, result)
+
+    def test_snapshot_stage_allowlist_matches_go(self):
+        source = (ROOT / "internal" / "apps" / "kaname" / "seed" / "binding_work.go").read_text()
+        names = re.search(r"^var bindingConflictStageNames = \[\.\.\.\]string\{\n(.*?)^\}", source, re.M | re.S)
+        self.assertIsNotNone(names)
+        stages = re.findall(r'"([^"]*)"', names[1])
+        self.assertCountEqual(failures.SNAPSHOT_STAGES, stages)
+        timings = SCRIPT.with_name("binding-observations.sql").read_text()
+        allowed = re.search(r"entry->>'conflict_stage' IN \(([^)]+)\)", timings)
+        self.assertIsNotNone(allowed)
+        self.assertCountEqual(re.findall(r"'([^']*)'", allowed[1]), stages)
+        self.assertEqual(
+            {name for name in failures.SQL_COUNTS if name.startswith("snapshot_stage_")},
+            {f"snapshot_stage_{stage}" for stage in (*stages, "unknown")},
+        )
+
+    def test_snapshot_stage_counts_use_only_the_exhausted_terminal_conflict(self):
+        self.counts.update(matched=1, failed_members=3, snapshot_conflict=3, retry_stop_unknown=1,
+                           retry_exhausted=2, snapshot_stage_epoch_recheck=1, snapshot_stage_unknown=1)
+        self.assertEqual(self.collect(), {
+            "sampled": 1, "matched": 1, "missing": 0, "ambiguous": 0, "unavailable": 0,
+            "failed_members": 3, "snapshot_conflict": 3, "retry_stop_unknown": 1, "retry_exhausted": 2,
+            "snapshot_stage_epoch_recheck": 1, "snapshot_stage_unknown": 1,
+        })
+        self.site.query.assert_called_once()
+        sql, = self.site.query.call_args.args
+        self.assertIn("WHEN a.recovered THEN 'attempt_ambiguous'", sql)
+        self.assertIn("SELECT p.attempts->-1 AS entry", sql)
+        self.assertIn("ON c.entry->'conflict_stage'=s.value", sql)
+        self.assertEqual(sql.count("'conflict_stage'"), 1)
+        for counter in failures.SNAPSHOT_STAGE_COUNTS:
+            self.assertIn(
+                "count(*) FILTER (WHERE c.label='snapshot_conflict' AND k.is_conflict AND k.exhausted "
+                f"AND coalesce(s.counter,'snapshot_stage_unknown')='{counter}') AS {counter}", sql,
+            )
+
+    def test_raw_stage_labels_and_malformed_counters_are_unavailable(self):
+        for payload in (
+            self.counts | {"snapshot_stage_private fixture": 1},
+            self.counts | {"snapshot_stage_unknown": {"conflict_stage": "private fixture"}},
+            self.counts | {"snapshot_stage_epoch_recheck": "private fixture"},
+            self.counts | {"snapshot_stage_unknown": -1},
+        ):
+            with self.subTest(payload=payload):
+                self.site.query.return_value = payload
+                self.assertEqual(self.collect(), {
+                    "sampled": 1, "matched": 0, "missing": 1, "ambiguous": 0, "unavailable": 1,
+                })
 
     def test_missing_or_malformed_payload_is_unavailable(self):
         for payload in (None, {}, self.counts | {"raw": "private"}, self.counts | {"matched": True},

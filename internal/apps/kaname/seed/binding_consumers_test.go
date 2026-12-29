@@ -8,6 +8,8 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"io"
 	"log/slog"
 	"sync"
 	"sync/atomic"
@@ -16,6 +18,7 @@ import (
 	"time"
 
 	"github.com/PRO-Robotech/kaname/internal/domain"
+	"github.com/PRO-Robotech/kaname/internal/repo/kaname"
 	"github.com/PRO-Robotech/kaname/internal/repo/kaname/pg/reconcile_outbox"
 	"github.com/stretchr/testify/require"
 )
@@ -154,6 +157,154 @@ func TestReconcileWorkerBindingClaimFailureDiagnostic(t *testing.T) {
 			}
 			require.NotContains(t, output.String(), "private-pass")
 			require.NotContains(t, output.String(), "private-token")
+		})
+	}
+}
+
+type bindingObservationProbe struct {
+	BindingWork
+	DistributedBindingEngine
+
+	attempts  []BindingAttemptTiming
+	applyErr  error
+	applied   string
+	resolved  string
+	requested string
+	observed  *BindingObservation
+}
+
+func (p *bindingObservationProbe) apply(ctx context.Context, kind string) error {
+	p.applied = kind
+	claim, _ := BindingClaimFromContext(ctx)
+	claim.Observation.Attempts = append(claim.Observation.Attempts, p.attempts...)
+	return p.applyErr
+}
+
+func (p *bindingObservationProbe) SweepBinding(ctx context.Context, _ domain.AccessBindingID) error {
+	return p.apply(ctx, "sweep")
+}
+
+func (p *bindingObservationProbe) ConvergeBinding(ctx context.Context, _ domain.AccessBindingID) error {
+	return p.apply(ctx, "p8")
+}
+
+func (p *bindingObservationProbe) AcknowledgeBinding(_ context.Context, c BindingClaim, outcome string) (string, error) {
+	p.requested = outcome
+	p.observed = c.Observation
+	if p.resolved != "" {
+		return p.resolved, nil
+	}
+	return outcome, nil
+}
+
+func TestReconcileWorkerBindingClaimTerminalSnapshotObservation(t *testing.T) {
+	snapshot := BindingAttemptTiming{Path: "global", Conflict: "snapshot"}
+	exhausted := fmt.Errorf("converge: %w", bindingConflictProbe{
+		error: kaname.ErrBindingStageEpochChanged,
+		stage: BindingConflictStageRebasePublicationV5,
+	})
+	for _, tc := range []struct {
+		name           string
+		attempts       []BindingAttemptTiming
+		err            error
+		sweep          bool
+		appliedReceipt string
+		resolved       string
+		wantOutcome    string
+		wantStage      string
+	}{
+		{
+			name: "exhausted_snapshot", err: exhausted,
+			attempts:    []BindingAttemptTiming{snapshot, snapshot, snapshot, snapshot},
+			wantOutcome: BindingConvergeOutcomeFailed, wantStage: "rebase_publication_v5",
+		},
+		{
+			name: "local_snapshot", err: bindingConflictProbe{
+				error: kaname.ErrBindingStageEpochChanged, stage: BindingConflictStageEpochLock,
+			},
+			attempts: []BindingAttemptTiming{
+				{Path: "accounts", Conflict: "40001"},
+				{Path: "accounts", Conflict: "snapshot"},
+				{Path: "accounts", Conflict: "snapshot"},
+			},
+			wantOutcome: BindingConvergeOutcomeFailed, wantStage: "epoch_lock",
+		},
+		{
+			name: "sweep", sweep: true, err: exhausted,
+			attempts: []BindingAttemptTiming{snapshot}, wantOutcome: BindingConvergeOutcomeFailed,
+		},
+		{
+			name: "missing_attempts", err: exhausted, wantOutcome: BindingConvergeOutcomeFailed,
+		},
+		{
+			name: "non_snapshot_terminal_conflict", err: exhausted,
+			attempts:    []BindingAttemptTiming{snapshot, {Path: "global", Conflict: "scope"}},
+			wantOutcome: BindingConvergeOutcomeFailed,
+		},
+		{
+			name: "terminal_conflict_with_failure", err: exhausted,
+			attempts:    []BindingAttemptTiming{snapshot, {Path: "global", Conflict: "snapshot", Failure: "54000"}},
+			wantOutcome: BindingConvergeOutcomeFailed,
+		},
+		{
+			name: "old_snapshot_without_typed_stage", err: kaname.ErrBindingStageEpochChanged,
+			attempts: []BindingAttemptTiming{snapshot}, wantOutcome: BindingConvergeOutcomeFailed,
+		},
+		{
+			name: "unlisted_stage", err: bindingConflictProbe{error: kaname.ErrBindingStageEpochChanged, stage: 255},
+			attempts: []BindingAttemptTiming{snapshot}, wantOutcome: BindingConvergeOutcomeFailed,
+		},
+		{
+			name:     "converged_after_retry",
+			attempts: []BindingAttemptTiming{snapshot, {Path: "global"}}, wantOutcome: BindingConvergeOutcomeConverged,
+		},
+		{
+			name: "deferred", err: errors.Join(exhausted, kaname.ErrAccountReconcileSuspended),
+			attempts: []BindingAttemptTiming{snapshot}, wantOutcome: BindingConvergeOutcomeDeferred,
+		},
+		{
+			name: "ambiguous_commit", err: io.ErrUnexpectedEOF, resolved: BindingConvergeOutcomeConverged,
+			attempts: []BindingAttemptTiming{snapshot}, wantOutcome: BindingConvergeOutcomeFailed,
+		},
+		{
+			name: "taken_over_with_receipt", appliedReceipt: BindingConvergeOutcomeConverged,
+			wantOutcome: BindingConvergeOutcomeConverged,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			probe := &bindingObservationProbe{attempts: tc.attempts, applyErr: tc.err, resolved: tc.resolved}
+			worker := &ReconcileWorker{
+				work: probe, distributed: probe, bindingTimeout: time.Hour, logger: slog.New(slog.DiscardHandler),
+			}
+			claim := BindingClaim{ID: "binding", Token: "lease", Generation: 1, Pass: "p8", Applied: tc.appliedReceipt}
+			wantApply := "p8"
+			if tc.sweep {
+				claim.Pass = ""
+				wantApply = "sweep"
+			}
+			if tc.appliedReceipt != "" {
+				wantApply = ""
+			}
+
+			worker.applyClaim(t.Context(), claim)
+
+			require.Equal(t, wantApply, probe.applied)
+			require.Equal(t, tc.wantOutcome, probe.requested)
+			require.NotNil(t, probe.observed)
+			data, err := json.Marshal(probe.observed)
+			require.NoError(t, err)
+			var serialized struct {
+				Attempts []map[string]json.RawMessage `json:"attempts"`
+			}
+			require.NoError(t, json.Unmarshal(data, &serialized))
+			require.Len(t, serialized.Attempts, len(tc.attempts))
+			for i, attempt := range serialized.Attempts {
+				if i == len(serialized.Attempts)-1 && tc.wantStage != "" {
+					require.JSONEq(t, fmt.Sprintf("%q", tc.wantStage), string(attempt["conflict_stage"]))
+				} else {
+					require.NotContains(t, attempt, "conflict_stage")
+				}
+			}
 		})
 	}
 }

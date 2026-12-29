@@ -64,7 +64,8 @@ type BindingAttemptTiming struct {
 	ProjectVerifier string              `json:"project_verifier,omitempty"`
 	Path            string              `json:"path"`
 	Conflict        string              `json:"conflict,omitempty"`
-	Failure         string              `json:"failure,omitempty"` // Fixed category for errors outside the conflict allowlist.
+	ConflictStage   string              `json:"conflict_stage,omitempty"` // Fixed stage of the final failed P8 snapshot attempt.
+	Failure         string              `json:"failure,omitempty"`        // Fixed category for errors outside the conflict allowlist.
 	Elapsed         time.Duration       `json:"elapsed_ns"`
 	LockWait        time.Duration       `json:"lock_wait_ns,omitempty"`
 	LockHold        time.Duration       `json:"lock_hold_ns,omitempty"`
@@ -247,6 +248,13 @@ func (w *ReconcileWorker) applyClaim(ctx context.Context, claim BindingClaim) {
 		outcome = BindingConvergeOutcomeDeferred
 	} else if err != nil {
 		outcome = BindingConvergeOutcomeFailed
+		attempts := claim.Observation.Attempts
+		if n := len(attempts); claim.Pass != "" && n > 0 {
+			last := &attempts[n-1]
+			if last.Conflict == "snapshot" && last.Failure == "" {
+				last.ConflictStage = BindingConflictStageName(err)
+			}
+		}
 	}
 	w.acknowledgeClaim(ctx, claim, outcome, err, time.Since(started))
 }

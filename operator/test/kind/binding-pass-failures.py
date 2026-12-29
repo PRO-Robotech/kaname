@@ -14,6 +14,14 @@ FAILURES = {
     "42501": "permission_failure", "22023": "invalid_parameter", "23505": "unique_violation",
     "cleanup": "cleanup_failure", "deadline": "deadline_failure", "other": "other_failure",
 }
+# Keep in sync with bindingConflictStageNames in internal/apps/kaname/seed/binding_work.go.
+SNAPSHOT_STAGES = (
+    "snapshot_capture", "pre_admission_epoch",
+    "rebase_publication_v1", "rebase_publication_v2", "rebase_publication_v3",
+    "rebase_publication_v4", "rebase_publication_v5", "rebase_account_v1", "rebase_project_v1",
+    "epoch_lock", "epoch_recheck", "empty_account_verify", "empty_account_receipt",
+)
+SNAPSHOT_STAGE_COUNTS = tuple(f"snapshot_stage_{stage}" for stage in (*SNAPSHOT_STAGES, "unknown"))
 MEMBER_COUNTS = (
     "observation_missing", "observation_ambiguous", "deferred_confirmed",
     "attempt_missing", "attempt_ambiguous", *CONFLICTS.values(), *FAILURES.values(),
@@ -21,7 +29,7 @@ MEMBER_COUNTS = (
 SQL_COUNTS = {
     "matched", "failed_members", "deferred_members", "empty_report", "examined_mismatch",
     "converged_mismatch", "witnessed_mismatch", "census_missing", "census_ambiguous",
-    "retry_exhausted", "retry_stop_unknown", "scope_superseded", *MEMBER_COUNTS,
+    "retry_exhausted", "retry_stop_unknown", "scope_superseded", *MEMBER_COUNTS, *SNAPSHOT_STAGE_COUNTS,
 }
 ATTEMPT_CLASSES = ",\n        ".join(
     f"""('{field}', '"{value}"'::jsonb, '{label}')"""
@@ -30,6 +38,14 @@ ATTEMPT_CLASSES = ",\n        ".join(
 )
 
 CONFLICT_VALUES = ", ".join(f"""'"{value}"'::jsonb""" for value in CONFLICTS)
+SNAPSHOT_STAGE_CLASSES = ",\n        ".join(
+    f"""('"{stage}"'::jsonb, 'snapshot_stage_{stage}')""" for stage in SNAPSHOT_STAGES
+)
+SNAPSHOT_STAGE_SELECT = ",\n           ".join(
+    "count(*) FILTER (WHERE c.label='snapshot_conflict' AND k.is_conflict AND k.exhausted "
+    f"AND coalesce(s.counter,'snapshot_stage_unknown')='{counter}') AS {counter}"
+    for counter in SNAPSHOT_STAGE_COUNTS
+)
 
 SQL = f"""
 BEGIN READ ONLY;
@@ -95,20 +111,25 @@ WITH reports AS MATERIALIZED (
     SELECT {", ".join(f"count(*) FILTER (WHERE label='{label}') AS {label}" for label in MEMBER_COUNTS)},
            count(*) FILTER (WHERE k.is_conflict AND k.exhausted) AS retry_exhausted,
            count(*) FILTER (WHERE k.is_conflict AND NOT k.exhausted) AS retry_stop_unknown,
+           {SNAPSHOT_STAGE_SELECT},
            count(*) FILTER (WHERE label NOT IN ('observation_missing','observation_ambiguous',
                                                'attempt_missing','attempt_ambiguous')
                              AND c.entry->'conflict' IS DISTINCT FROM '"scope"'::jsonb
                              AND EXISTS (SELECT FROM jsonb_array_elements(c.attempts) AS a(entry)
                                          WHERE a.entry->'conflict'='"scope"'::jsonb)) AS scope_superseded
     FROM classified c
+    LEFT JOIN (VALUES
+        {SNAPSHOT_STAGE_CLASSES}
+    ) s(value,counter) ON c.entry->'conflict_stage'=s.value
     CROSS JOIN LATERAL (
         SELECT c.field='conflict' AND c.label NOT IN
             ('observation_missing','observation_ambiguous','deferred_confirmed','attempt_ambiguous') AS is_conflict,
-        -- bindingStageMode.canAttempt allows three attempts and a fourth
-        -- after a stale global snapshot. A final snapshot conflict after
-        -- three attempts alone cannot establish exhaustion.
+        -- Only stale global snapshots get a fourth attempt. For a third
+        -- snapshot conflict only an explicit typed exhaustion from the
+        -- final attempt distinguishes a local stop from interruption.
         (jsonb_array_length(c.attempts)=4
-         OR (jsonb_array_length(c.attempts)=3 AND c.label<>'snapshot_conflict'))
+         OR (jsonb_array_length(c.attempts)=3 AND
+             (c.label<>'snapshot_conflict' OR s.counter IS NOT NULL)))
         AND NOT EXISTS (
             SELECT FROM jsonb_array_elements(c.attempts) AS a(entry)
             WHERE a.entry->>'conflict' IS NULL OR a.entry->>'failure' IS NOT NULL
@@ -128,6 +149,8 @@ def collect(site, start, last_sample):
     Missing reports and excess reports are counted against the sample.
     Census discrepancies count reports. ACK and attempt counters count
     members. Retry and scope counters supplement the terminal member labels.
+    Snapshot stages count only members with a terminal snapshot conflict and
+    proven retry exhaustion.
     Unavailable evidence is reported as a number so diagnostics can run
     alongside the original gate failure without exposing query exceptions.
     """

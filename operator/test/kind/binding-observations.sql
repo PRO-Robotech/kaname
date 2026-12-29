@@ -34,7 +34,7 @@ WITH period AS (
 ), attempts AS MATERIALIZED (
     SELECT *,(
         CASE WHEN jsonb_typeof(entry)='object' THEN
-            entry - ARRAY['path','conflict','failure','elapsed_ns','lock_wait_ns','lock_hold_ns',
+            entry - ARRAY['path','conflict','conflict_stage','failure','elapsed_ns','lock_wait_ns','lock_hold_ns',
                           'apply_ns','skipped_apply','staged','staged_reached','apply_phases','apply_reached','project_verifier','empty_account',
                           'project_census','project_coordinates'] = '{}'::jsonb
         ELSE false END
@@ -60,6 +60,14 @@ WITH period AS (
         AND elapsed BETWEEN 1 AND 9223372036854775807 AND elapsed=trunc(elapsed)
         AND (NOT entry ? 'conflict' OR conflict IN ('scope','clock','snapshot','40001','40P01'))
         AND (NOT entry ? 'failure' OR failure IN ('cleanup','54000','55P03','57014','42501','22023','23505','deadline','other'))
+        AND (NOT entry ? 'conflict_stage' OR (
+             terminal AND outcome='failed' AND NOT recovered AND conflict='snapshot'
+             AND entry->>'conflict_stage' IN (
+                 'snapshot_capture','pre_admission_epoch',
+                 'rebase_publication_v1','rebase_publication_v2','rebase_publication_v3',
+                 'rebase_publication_v4','rebase_publication_v5','rebase_account_v1','rebase_project_v1',
+                 'epoch_lock','epoch_recheck','empty_account_verify','empty_account_receipt')
+        ) IS TRUE)
         AND NOT (entry ? 'conflict' AND entry ? 'failure')
         AND (NOT entry ? 'lock_wait_ns' OR waited BETWEEN 1 AND elapsed AND waited=trunc(waited))
         AND (NOT entry ? 'lock_hold_ns' OR waited>0 AND held BETWEEN 1 AND elapsed-waited AND held=trunc(held))

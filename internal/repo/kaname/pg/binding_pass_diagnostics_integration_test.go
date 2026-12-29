@@ -38,6 +38,17 @@ func TestBindingPassDiagnosticsMatchPublishedAcknowledgement(t *testing.T) {
 		require.NoError(t, err)
 		require.Equal(t, seed.BindingConvergeOutcomeFailed, outcome)
 	}
+	snapshot := func(stage string) seed.BindingAttemptTiming {
+		return seed.BindingAttemptTiming{Path: "global", Conflict: "snapshot", ConflictStage: stage}
+	}
+	snapshotRetries := []seed.BindingAttemptTiming{
+		snapshot("snapshot_capture"),
+		{Path: "global", Conflict: "clock"},
+		snapshot(""),
+	}
+	exhaustedSnapshot := func(stage string) []seed.BindingAttemptTiming {
+		return append(snapshotRetries, snapshot(stage))
+	}
 	releaseBackoff := func() {
 		t.Helper()
 		tag, err := f.admin.Exec(ctx, `UPDATE kaname.binding_reconcile_work
@@ -52,7 +63,7 @@ func TestBindingPassDiagnosticsMatchPublishedAcknowledgement(t *testing.T) {
 		require.True(t, claim.Pass == pass.ID, "P8 claim must belong to the planned pass")
 		if claim.ID == f.hot {
 			firstFailure = claim
-			acknowledgeFailure(claim, seed.BindingAttemptTiming{Path: "accounts", Failure: "deadline"})
+			acknowledgeFailure(claim, exhaustedSnapshot("epoch_lock")...)
 			continue
 		}
 		require.True(t, claim.ID == f.cold, "only the two planned bindings should be claimed")
@@ -80,7 +91,7 @@ func TestBindingPassDiagnosticsMatchPublishedAcknowledgement(t *testing.T) {
 	later := f.claim(t, f.first, time.Minute)
 	require.True(t, later.ID == f.hot && later.Pass == "")
 	require.Equal(t, terminal.Generation+1, later.Generation)
-	acknowledgeFailure(later, seed.BindingAttemptTiming{Path: "accounts", Failure: "42501"})
+	acknowledgeFailure(later, exhaustedSnapshot("rebase_project_v1")...)
 
 	var before, at string
 	var hasExactACK bool
@@ -94,20 +105,24 @@ func TestBindingPassDiagnosticsMatchPublishedAcknowledgement(t *testing.T) {
 		FROM kaname.binding_reconcile_report r JOIN kaname.binding_reconcile_census c USING (pass_id)
 		WHERE c.pass_id=$1 AND c.binding_id=$2 AND c.result='failed'`, pass.ID, f.hot).Scan(&before, &at, &hasExactACK))
 	require.True(t, hasExactACK, "the terminal ACK must prove the exact observed generation")
-	check := func(at string, want map[string]int) {
+	check := func(t *testing.T, at string, want map[string]int) {
 		t.Helper()
 		for name, n := range readBindingPassDiagnostics(t, f.protocolRig, start, at) {
-			require.Equal(t, want[name], n, "unexpected value for a P8 diagnostic counter")
+			require.Equal(t, want[name], n, "unexpected value for P8 counter %s", name)
 			delete(want, name)
 		}
 		require.Empty(t, want, "expected P8 diagnostic counters are absent")
 	}
-	check(before, map[string]int{"matched": 0})
-	base := map[string]int{"matched": 1, "failed_members": 1, "converged_mismatch": 1, "witnessed_mismatch": 1}
-	check(at, map[string]int{
-		"matched": 1, "failed_members": 1, "converged_mismatch": 1, "witnessed_mismatch": 1,
-		"capacity_failure": 1, "scope_superseded": 1,
-	})
+	checkFailed := func(t *testing.T, extra ...string) {
+		t.Helper()
+		want := map[string]int{"matched": 1, "failed_members": 1, "converged_mismatch": 1, "witnessed_mismatch": 1}
+		for _, name := range extra {
+			want[name]++
+		}
+		check(t, at, want)
+	}
+	check(t, before, map[string]int{"matched": 0})
+	checkFailed(t, "capacity_failure", "scope_superseded")
 
 	tag, err := f.admin.Exec(ctx, `DELETE FROM kaname.binding_reconcile_observation o
 		USING kaname.binding_reconcile_census c
@@ -117,8 +132,81 @@ func TestBindingPassDiagnosticsMatchPublishedAcknowledgement(t *testing.T) {
 	require.EqualValues(t, 1, tag.RowsAffected())
 	// The earlier attempt of this same generation and the later attempt of
 	// the newer generation still exist. Neither explains the published pass.
-	base["observation_missing"] = 1
-	check(at, base)
+	var otherStages []string
+	require.NoError(t, f.admin.QueryRow(ctx, `
+		SELECT array_agg(attempts->-1->>'conflict_stage' ORDER BY generation)
+		FROM kaname.binding_reconcile_observation
+		WHERE binding_id=$1 AND outcome='failed'`, f.hot).Scan(&otherStages))
+	require.Equal(t, []string{"epoch_lock", "rebase_project_v1"}, otherStages)
+	checkFailed(t, "observation_missing")
+
+	known := exhaustedSnapshot("epoch_recheck")
+	local := func(stage string) []seed.BindingAttemptTiming {
+		return []seed.BindingAttemptTiming{
+			{Path: "accounts", Conflict: "40001"},
+			{Path: "accounts", Conflict: "snapshot"},
+			{Path: "accounts", Conflict: "snapshot", ConflictStage: stage},
+		}
+	}
+	withEarlierFailure := exhaustedSnapshot("epoch_recheck")
+	withEarlierFailure[1] = seed.BindingAttemptTiming{Path: "global", Failure: "deadline"}
+	withoutTerminalSnapshot := exhaustedSnapshot("epoch_recheck")
+	withoutTerminalSnapshot[3].Conflict = "clock"
+	ambiguousAttempt := exhaustedSnapshot("epoch_recheck")
+	ambiguousAttempt[3].Failure = "54000"
+	for _, tc := range []struct {
+		name      string
+		attempts  []seed.BindingAttemptTiming
+		recovered bool
+		copies    int
+		want      []string
+	}{
+		{name: "known stage", attempts: known,
+			want: []string{"snapshot_conflict", "retry_exhausted", "snapshot_stage_epoch_recheck"}},
+		{name: "missing stage", attempts: exhaustedSnapshot(""),
+			want: []string{"snapshot_conflict", "retry_exhausted", "snapshot_stage_unknown"}},
+		{name: "unrecognized stage", attempts: exhaustedSnapshot("future_stage"),
+			want: []string{"snapshot_conflict", "retry_exhausted", "snapshot_stage_unknown"}},
+		{name: "three local attempts with typed exhaustion", attempts: local("epoch_lock"),
+			want: []string{"snapshot_conflict", "retry_exhausted", "snapshot_stage_epoch_lock"}},
+		{name: "three attempts without proof", attempts: local(""),
+			want: []string{"snapshot_conflict", "retry_stop_unknown"}},
+		{name: "three attempts with unrecognized stage", attempts: local("future_stage"),
+			want: []string{"snapshot_conflict", "retry_stop_unknown"}},
+		{name: "three attempts with only a stale stage", attempts: snapshotRetries,
+			want: []string{"snapshot_conflict", "retry_stop_unknown"}},
+		{name: "earlier failure", attempts: withEarlierFailure,
+			want: []string{"snapshot_conflict", "retry_stop_unknown"}},
+		{name: "different terminal conflict", attempts: withoutTerminalSnapshot,
+			want: []string{"clock_conflict", "retry_exhausted"}},
+		{name: "ambiguous attempt", attempts: ambiguousAttempt, want: []string{"attempt_ambiguous"}},
+		{name: "recovered acknowledgement", attempts: known, recovered: true, want: []string{"attempt_ambiguous"}},
+		{name: "ambiguous acknowledgement", attempts: known, copies: 2, want: []string{"observation_ambiguous"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			payload, err := json.Marshal(tc.attempts)
+			require.NoError(t, err)
+			copies := max(tc.copies, 1)
+			// Vary the exact evidence on the same disposable report. The
+			// census and new observation share an xmin as in a real ACK.
+			// Observations from preceding transactions are still present.
+			tag, err := f.admin.Exec(ctx, `
+				WITH member AS (
+					UPDATE kaname.binding_reconcile_census SET result=result
+					WHERE pass_id=$1 AND binding_id=$2 AND result='failed'
+					RETURNING binding_id, observed_generation, result
+				)
+				INSERT INTO kaname.binding_reconcile_observation
+					(binding_id,generation,worker,claimed_at,queued_at,outcome,recovered,attempts,
+					 pool_in_use,pool_capacity,pool_waits,pool_wait_ns,pool_cancelled)
+				SELECT binding_id,observed_generation,'p8-diagnostic-test',now(),now(),result,$3::boolean,$4::jsonb,0,1,0,0,0
+				FROM member CROSS JOIN generate_series(1,$5::integer)`,
+				pass.ID, f.hot, tc.recovered, payload, copies)
+			require.NoError(t, err)
+			require.EqualValues(t, copies, tag.RowsAffected())
+			checkFailed(t, tc.want...)
+		})
+	}
 }
 
 func readBindingPassDiagnostics(t *testing.T, r protocolRig, start int64, at string) map[string]int {

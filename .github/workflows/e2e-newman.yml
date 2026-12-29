@@ -2563,6 +2563,7 @@ jobs:
           cadence=(TestReconcileWorkerDistributedBindingConsumers TestSharedBindingCadenceSurvivesReplacement
                    TestSharedBindingCadenceUsesLastStartWhenFasterReplicaLeaves TestBindingPassReadChecksPublicationAfterLostReply
                    TestBindingSharedStartupObservation TestReconcileWorkerBindingClaimFailureDiagnostic
+                   TestReconcileWorkerBindingClaimTerminalSnapshotObservation
                    TestSharedBindingCadenceDoesNotAccumulatePassesWhileObserversWait
                    TestSharedBindingCadenceRetriesInfrastructureFailures TestSharedBindingCadenceKeepsDeadlineAfterFailedReport
                    TestSharedBindingCadenceObservesAnOverduePass TestConvergeLoop_RepeatsThePassWithoutRestart)

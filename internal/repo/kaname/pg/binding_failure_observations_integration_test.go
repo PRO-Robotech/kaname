@@ -255,6 +255,38 @@ func TestBindingObservationEvidenceIntegrity(t *testing.T) {
 		})
 	}
 
+	// An unsuccessful P8 turn has an observation but no completion.
+	// Retain its timings without counting that turn as successful work.
+	t.Run("terminal-snapshot-stage", func(t *testing.T) {
+		const previous = `{"path":"snapshot","elapsed_ns":10,"conflict":"snapshot"}`
+		const terminal = `{"path":"accounts","elapsed_ns":20,"lock_wait_ns":1,"conflict":"snapshot","conflict_stage":"epoch_lock"}`
+		const local = `[` + previous + "," + previous + "," + terminal + `]`
+		for _, tc := range []struct {
+			name, attempts string
+			recovered      bool
+			incomplete     int
+		}{
+			{name: "local", attempts: local},
+			{name: "global", attempts: `[` + previous + "," + strings.Replace(local[1:], "accounts", "global", 1)},
+			{name: "historical", attempts: strings.Replace(local, `,"conflict_stage":"epoch_lock"`, "", 1)},
+			{name: "recovered", attempts: local, recovered: true, incomplete: 1},
+			{name: "nonterminal", attempts: `[` + terminal + "," + previous + "," + previous + `]`, incomplete: 1},
+			{name: "unrelated", attempts: strings.Replace(local, `"snapshot","conflict_stage"`, `"scope","conflict_stage"`, 1), incomplete: 1},
+			{name: "unknown", attempts: strings.Replace(local, "epoch_lock", "unknown", 1), incomplete: 1},
+			{name: "malformed", attempts: strings.Replace(local, `"epoch_lock"`, `null`, 1), incomplete: 1},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				tx, err := r.admin.Begin(r.ctx)
+				require.NoError(t, err)
+				defer tx.Rollback(r.ctx)
+				insertObservation(t, tx, "failed", tc.attempts, tc.recovered)
+				got := read(t, tx)
+				require.Equal(t, report{Ack: 1, Unmatched: 1, Incomplete: tc.incomplete}, got.report)
+				require.Equal(t, 1, got.Failures.Failed)
+			})
+		}
+	})
+
 	t.Run("staged-cancelled-before-primary", func(t *testing.T) {
 		tx, err := r.admin.Begin(r.ctx)
 		require.NoError(t, err)

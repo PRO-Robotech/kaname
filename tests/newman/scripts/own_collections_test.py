@@ -1025,6 +1025,7 @@ def test_active_active_keeps_one_build_and_six_kind_scenarios(own_job):
     for expected in ("TestReconcileWorkerDistributedBindingConsumers", "TestSharedBindingCadenceSurvivesReplacement",
                      "TestSharedBindingCadenceUsesLastStartWhenFasterReplicaLeaves", "TestBindingPassReadChecksPublicationAfterLostReply",
                      "TestBindingSharedStartupObservation", "TestReconcileWorkerBindingClaimFailureDiagnostic",
+                     "TestReconcileWorkerBindingClaimTerminalSnapshotObservation",
                      "TestSharedBindingCadenceDoesNotAccumulatePassesWhileObserversWait",
                      "TestSharedBindingCadenceRetriesInfrastructureFailures", "TestSharedBindingCadenceKeepsDeadlineAfterFailedReport",
                      "TestSharedBindingCadenceObservesAnOverduePass", "TestConvergeLoop_RepeatsThePassWithoutRestart"):
