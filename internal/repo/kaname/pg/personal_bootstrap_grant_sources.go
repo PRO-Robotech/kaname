@@ -7,6 +7,8 @@ import (
 	"context"
 	"encoding/json"
 	"slices"
+	"strconv"
+	"strings"
 
 	"github.com/PRO-Robotech/kaname/internal/domain"
 	kaname "github.com/PRO-Robotech/kaname/internal/repo/kaname"
@@ -60,7 +62,8 @@ func personalBootstrapLocks(ctx context.Context, tx pgx.Tx, budget *relverdict.A
 	return nil
 }
 
-func personalBootstrapAbsent(ctx context.Context, p *resourceParentCapture, ref domain.ResourceRef, model string) error {
+func personalBootstrapAbsentKeys(ref domain.ResourceRef, model string) []resourceSourceKey {
+	keys := make([]resourceSourceKey, 0, 14)
 	for _, spec := range []struct {
 		typ   string
 		kinds []resourceSourceKind
@@ -69,16 +72,106 @@ func personalBootstrapAbsent(ctx context.Context, p *resourceParentCapture, ref 
 		{model, []resourceSourceKind{resourceSourcePointerFacts, resourceSourceFactLedgerHolders, resourceSourceParentEdges, resourceSourceDescendantEdges, resourceSourceRegistrationScopes, resourceSourceProjectBinding, resourceSourceRegistrationPointers, resourceSourceObjectReceipts, resourceSourceObjectPublication, resourceSourceObjectRetirement}},
 	} {
 		for _, kind := range spec.kinds {
-			rows, err := p.source.read(ctx, p.tx, resourceSourceKey{kind: kind, typ: spec.typ, id: ref.ID})
-			if err != nil {
-				return err
-			}
-			if len(rows) != 0 {
-				return kaname.ErrSourceUnconfirmed
-			}
+			keys = append(keys, resourceSourceKey{kind: kind, typ: spec.typ, id: ref.ID})
+		}
+	}
+	return keys
+}
+
+func personalBootstrapAbsent(ctx context.Context, p *resourceParentCapture, ref domain.ResourceRef, model string) error {
+	return personalBootstrapCheckAbsent(ctx, p, personalBootstrapAbsentKeys(ref, model), false)
+}
+
+// Only a wholly empty result can be accepted. Keep a separate negative
+// witness per predicate. A sealed recheck must find every one of them and
+// reread the same predicates after the frontier has been confirmed.
+// Check the aggregate budget before classifying any nonempty result:
+// two different predicates may supply the row that exceeds the limit.
+func personalBootstrapCheckAbsent(ctx context.Context, p *resourceParentCapture, keys []resourceSourceKey, recheck bool) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if len(keys) == 0 || p == nil || p.tx == nil || p.source == nil {
+		return kaname.ErrSourceUnconfirmed
+	}
+	c := p.source
+	if c.sealed != recheck || c.lifetime == nil || c.lifetime.ended || c.lifetime.prepared != nil ||
+		c.stageTX != p.tx || c.conn == nil || c.conn != p.tx.Conn() || c.lifetime.conn != c.conn || c.entries == nil || c.budget == nil {
+		return kaname.ErrSourceUnconfirmed
+	}
+	missing := make([]resourceSourceKey, 0, len(keys))
+	for _, k := range keys {
+		rows, seen := c.entries[k]
+		if len(rows) > 0 || (recheck && !seen) {
+			return kaname.ErrSourceUnconfirmed
+		}
+		if recheck || !seen {
+			missing = append(missing, k)
+		}
+	}
+	if len(missing) == 0 {
+		return nil
+	}
+	left := c.budget.RemainingRows()
+	if left == 0 {
+		return kaname.ErrSourceReadLimit
+	}
+	query, args, err := personalBootstrapAbsentSQL(missing, left+1)
+	if err != nil {
+		return err
+	}
+	if err := chargeNativePolicyBudget(c.budget, 0, len(missing)); err != nil {
+		return err
+	}
+	rows, err := p.tx.Query(ctx, query, args...)
+	if err != nil {
+		return err
+	}
+	found, err := scanResourceSourceRows(ctx, rows, c.budget, c.remainingBytes, false)
+	if err != nil {
+		return err
+	}
+	if len(found) > 0 {
+		if recheck {
+			return kaname.ErrAuthorityClassificationChanged
+		}
+		return kaname.ErrSourceUnconfirmed
+	}
+	if !recheck {
+		for _, key := range missing {
+			c.entries[key] = nil
 		}
 	}
 	return nil
+}
+
+// Reuse the canonical physical-row reader including its binder and LIMIT.
+// Only the two fixed statement shapes of this census are supported. The
+// last LIMIT bounds the entire result by the same remaining-row sentinel.
+func personalBootstrapAbsentSQL(keys []resourceSourceKey, limit int) (string, []any, error) {
+	parts := make([]string, 0, len(keys))
+	args := []any{limit}
+	for _, k := range keys {
+		sql, bind, err := resourceSourceSQL(k, limit)
+		if err != nil {
+			return "", nil, err
+		}
+		slot := func(i int) string { return "$" + strconv.Itoa(len(args)+i) }
+		switch len(bind) {
+		case 2:
+			sql = strings.NewReplacer("$1", slot(1), "$2", "$1").Replace(sql)
+		case 3:
+			sql = strings.NewReplacer("$1", slot(1), "$2", slot(2), "$3", "$1").Replace(sql)
+		default:
+			return "", nil, kaname.ErrSourceUnconfirmed
+		}
+		if n, ok := bind[len(bind)-1].(int); !ok || n != limit {
+			return "", nil, kaname.ErrSourceUnconfirmed
+		}
+		args = append(args, bind[:len(bind)-1]...)
+		parts = append(parts, "("+sql+")")
+	}
+	return strings.Join(parts, " UNION ALL ") + " LIMIT $1", args, nil
 }
 
 // There is no OLD admitted issuer on either ceremony. An independently held

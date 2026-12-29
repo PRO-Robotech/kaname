@@ -2519,6 +2519,7 @@ jobs:
                  TestParallelHumanRegistrationCarrierCommit
                  TestParallelHumanRegistrationWithSIEMBudget TestParallelHumanRegistrationSIEMBudgetBusy
                  TestParallelHumanRegistrationOverlapsIndependentAccountWriter
+                 TestParallelHumanRegistrationAbsentSources
                  TestParallelHumanRegistrationRechecksConcurrentInviteRemoval
                  TestParallelHumanRegistrationRefusesMissingSourceGuard
                  TestParallelHumanRegistrationMigrationRoundTrip TestParallelHumanRegistrationPreservesPreviousClient
@@ -2535,6 +2536,10 @@ jobs:
             for check in early-immediate partial-pair missing-pair; do
               grep -Fq -- "--- PASS: TestParallelHumanRegistrationCarrierCommit/$profile/$check (" "$log"
             done
+          done
+          for check in empty_capture_and_recheck 13_reads zero_rows partial_cache incomplete_witness lifetime_and_transaction cancelled catalog_and_model_sources \
+            late_source_and_budgets/exact late_source_and_budgets/one_row_short late_source_and_budgets/one_byte_short; do
+            grep -Fq -- "--- PASS: TestParallelHumanRegistrationAbsentSources/$check (" "$log"
           done
           grep -Fq -- "--- PASS: TestParallelHumanRegistrationAcrossSchemaChange/missing-v1-entry (" "$log"
           for pair in old-new new-old old-old new-new queued-before-root live-participant-after-down incomplete unexpected-grant unexpected-behavior; do

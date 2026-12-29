@@ -45,6 +45,20 @@ type personalBootstrapGrant struct {
 	rechecked, consumed bool
 }
 
+type personalBootstrapObject struct {
+	ref   domain.ResourceRef
+	model string
+}
+
+func personalBootstrapObjects(in kaname.PersonalBootstrapIntent) [4]personalBootstrapObject {
+	return [...]personalBootstrapObject{
+		{domain.ResourceRef{Type: "iam.account", ID: string(in.AccountID)}, "account"},
+		{domain.ResourceRef{Type: "iam.project", ID: string(in.ProjectID)}, "project"},
+		{domain.ResourceRef{Type: "iam.accessBinding", ID: string(in.OwnerBindingID)}, "iam_access_binding"},
+		{domain.ResourceRef{Type: "iam.accessBinding", ID: string(in.ProjectBindingID)}, "iam_access_binding"},
+	}
+}
+
 func preparePersonalBootstrapGrant(ctx context.Context, tx pgx.Tx, bundle *granteffect.Bundle, in kaname.PersonalBootstrapIntent, budget *relverdict.AdministrativeReadBudget) (*personalBootstrapGrant, error) {
 	if tx == nil || tx.Conn() == nil || budget == nil || bundle.Validate() != nil {
 		return nil, kaname.ErrSourceUnconfirmed
@@ -85,10 +99,10 @@ func preparePersonalBootstrapGrant(ctx context.Context, tx pgx.Tx, bundle *grant
 	// confirmed the private origin against the same user and previous account.
 	g := &personalBootstrapGrant{tx: tx, in: in, bundle: bundle, held: held, parents: parents, work: granteffect.NewProofBudget(),
 		pointers: map[domain.MembershipTuple]bool{}, catalogViewer: catalogViewer, serviceOrigin: !in.Fresh && user.InvitedBy == ""}
-	refs := []domain.ResourceRef{{Type: "iam.account", ID: string(in.AccountID)}, {Type: "iam.project", ID: string(in.ProjectID)}, {Type: "iam.accessBinding", ID: string(in.OwnerBindingID)}, {Type: "iam.accessBinding", ID: string(in.ProjectBindingID)}}
-	models := [...]string{"account", "project", "iam_access_binding", "iam_access_binding"}
-	for i, ref := range refs {
-		if err := personalBootstrapAbsent(ctx, parents, ref, models[i]); err != nil {
+	refs := make([]domain.ResourceRef, 0, 5)
+	for _, object := range personalBootstrapObjects(in) {
+		refs = append(refs, object.ref)
+		if err := personalBootstrapAbsent(ctx, parents, object.ref, object.model); err != nil {
 			return nil, err
 		}
 	}
@@ -228,10 +242,26 @@ func (g *personalBootstrapGrant) Recheck(ctx context.Context, tx pgx.Tx) error {
 		return kaname.ErrSourceUnconfirmed
 	}
 	source := g.held.source
+	if source == nil || g.parents == nil || g.parents.source != source || g.parents.tx != tx {
+		return kaname.ErrSourceUnconfirmed
+	}
 	if err := personalBootstrapLocks(ctx, tx, source.budget); err != nil {
 		return err
 	}
+	checked := make(map[resourceSourceKey]bool)
+	for _, object := range personalBootstrapObjects(g.in) {
+		keys := personalBootstrapAbsentKeys(object.ref, object.model)
+		if err := personalBootstrapCheckAbsent(ctx, g.parents, keys, true); err != nil {
+			return err
+		}
+		for _, key := range keys {
+			checked[key] = true
+		}
+	}
 	for key, old := range source.entries {
+		if checked[key] {
+			continue
+		}
 		rows, err := readResourceSourceRows(ctx, tx, key, source.budget, source.remainingBytes)
 		if err != nil {
 			return err

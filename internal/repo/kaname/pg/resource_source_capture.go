@@ -436,9 +436,14 @@ func readResourceSourceRows(ctx context.Context, tx pgx.Tx, k resourceSourceKey,
 	if err != nil {
 		return nil, err
 	}
+	rolelessScope := k.kind == resourceSourceRegistrationScopeRelations || k.kind == resourceSourceRegistrationOtherClusterRelations
+	return scanResourceSourceRows(ctx, rows, budget, remainingBytes, rolelessScope)
+}
+
+func scanResourceSourceRows(ctx context.Context, rows pgx.Rows, budget *relverdict.AdministrativeReadBudget, remainingBytes *int, rolelessScope bool) ([]resourceSourceRow, error) {
 	defer rows.Close()
 	var out []resourceSourceRow
-	rolelessScope := k.kind == resourceSourceRegistrationScopeRelations || k.kind == resourceSourceRegistrationOtherClusterRelations
+	var err error
 	scopeBytes := 0
 	for rows.Next() {
 		var state, value string
