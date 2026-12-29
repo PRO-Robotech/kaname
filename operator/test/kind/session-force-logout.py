@@ -23,7 +23,7 @@ METHOD = "kaname.cloud.iam.v1.InternalIAMService/ForceLogout"
 PROTO = "kaname/cloud/iam/v1/internal_iam_service.proto"
 TYPE_PREFIX = "type.googleapis.com/kaname.cloud.iam.v1."
 REASON = "admin-force-logout"
-SESSION_ID = re.compile(r"hss-[0-9abcdefghjkmnpqrstvwxyz]{17}")
+SESSION_ID = overlap.SESSION_ID
 
 
 def password_login(form_pod, submit_pod, email, password, user):
@@ -128,7 +128,7 @@ def force_logout(pod, operator, operator_session, target, *, test_acr=None):
 
 
 def snapshot(installation, target, neighbor, actor, old_sessions, neighbor_session, fresh_session=None,
-             operation=None, overlap_session=None):
+             operation=None, overlap_session=None, *, deadline=None):
     for user in (target, neighbor, actor):
         access.resource_id(user, "usr")
     sessions = (*old_sessions, neighbor_session)
@@ -141,7 +141,10 @@ def snapshot(installation, target, neighbor, actor, old_sessions, neighbor_sessi
     operation_id_sql = f"'{operation}'" if operation is not None else "NULL"
     fresh = f"'{fresh_session}'" if fresh_session is not None else "NULL"
     during = f"'{overlap_session}'" if overlap_session is not None else "NULL"
-    return installation.query(f"""
+    if operation is not None:
+        require(deadline is not None and time.monotonic() < deadline,
+                "ForceLogout observation exceeded the key holder deadline")
+    result = installation.query(f"""
         WITH cutoff AS (
             SELECT user_id, revoke_before, reason, revoked_by_user_id
             FROM kaname.user_token_revocations WHERE user_id = '{target}'
@@ -205,7 +208,10 @@ def snapshot(installation, target, neighbor, actor, old_sessions, neighbor_sessi
             'same_neighbor_live', count(*) FILTER (WHERE user_id = '{neighbor}'
                 AND id = '{neighbor_session}' AND live)
         ) FROM sessions;
-    """)
+    """, deadline=deadline)
+    require(deadline is None or time.monotonic() < deadline,
+            "ForceLogout observation exceeded the key holder deadline")
+    return result
 
 
 def require_final_counts(actual, expected):
@@ -287,7 +293,7 @@ def run(pods, env, mailbox, installation):
     time.sleep(max(0, refresh_window - time.monotonic()))
     before_reads, after_reads = [], []
     with ThreadPoolExecutor(max_workers=1) as pool:
-        with overlap.hold_operation(installation, target, actor) as barrier:
+        with overlap.hold_operation(installation, target, actor, old_sessions) as barrier:
             write = pool.submit(force_logout, c, operator, operator_session, target)
             barrier.wait_for_writer(write)
             during_cookie = password_login(b, d, email, password, target)
@@ -302,7 +308,7 @@ def run(pods, env, mailbox, installation):
                 project_read(pod, "concurrent login before ForceLogout commit", target_project, during_bearer)
                 before_reads.append(pod.alias)
             barrier.assert_waiting(write)
-            barrier.resume_writer()
+            snapshot_deadline = barrier.resume_writer()
             # Keep teardown, queries and diagnostic logging off the path
             # from the RPC response to the first protected reads.
             identifier, writer = write.result()
@@ -319,31 +325,31 @@ def run(pods, env, mailbox, installation):
                 project_read(pod, "neighbor after ForceLogout", neighbor_project, neighbor_bearer)
                 project_read(pod, "concurrent login after ForceLogout commit", target_project, during_bearer)
                 after_reads.append(pod.alias)
-    journey.current(c, "same concurrent login after ForceLogout", during_cookie, during_session)
-    journey.invalid_grant(journey.refresh(b, "first old refresh after ForceLogout", env, old[0][1]))
-    journey.invalid_grant(journey.refresh(d, "second old refresh after ForceLogout", env, old[1][1]))
-    journey.current(d, "neighbor session after cutoff", neighbor_cookie, neighbor_session)
-    status, receipt = d.front.json("GET", "/operations/" + identifier, operator)
-    d.record("ForceLogout operation on peer", status)
-    require(status == 200, "ForceLogout peer could not read the operation")
-    require_peer_receipt(receipt, identifier)
+            journey.current(c, "same concurrent login after ForceLogout", during_cookie, during_session)
+            journey.invalid_grant(journey.refresh(b, "first old refresh after ForceLogout", env, old[0][1]))
+            journey.invalid_grant(journey.refresh(d, "second old refresh after ForceLogout", env, old[1][1]))
+            journey.current(d, "neighbor session after cutoff", neighbor_cookie, neighbor_session)
+            status, receipt = d.front.json("GET", "/operations/" + identifier, operator)
+            d.record("ForceLogout operation on peer", status)
+            require(status == 200, "ForceLogout peer could not read the operation")
+            require_peer_receipt(receipt, identifier)
 
-    fresh = password_login(d, b, email, password, target)
-    fresh_session = journey.current(c, "new session after ForceLogout", fresh)
-    require(fresh_session not in {*old_sessions, neighbor_session, during_session}, "ForceLogout login reused a session identity")
-    bearer, _ = credentials(c, d, env, fresh)
-    journey.read_identity(d, "same person signed in after ForceLogout", bearer, target, email)
-    for pod in pods:
-        project_read(pod, "new bearer after ForceLogout", target_project, bearer)
+            fresh = password_login(d, b, email, password, target)
+            fresh_session = journey.current(c, "new session after ForceLogout", fresh)
+            require(fresh_session not in {*old_sessions, neighbor_session, during_session}, "ForceLogout login reused a session identity")
+            bearer, _ = credentials(c, d, env, fresh)
+            journey.read_identity(d, "same person signed in after ForceLogout", bearer, target, email)
+            for pod in pods:
+                project_read(pod, "new bearer after ForceLogout", target_project, bearer)
 
-    final = snapshot(installation, target, neighbor, actor, old_sessions, neighbor_session,
-                     fresh_session, identifier, during_session)
-    require_final_counts(final, {
-        "operations": 1, "matching_operations": 1,
-        "cutoffs": 1, "minted_cutoffs": 1, "matching_cutoffs": 1, "events": 1, "matching_events": 1,
-        "target_live": 2, "old_live": 0, "target_ended": 2, "old_ended": 2, "target_after_cutoff": 2,
-        "family_ends": 2, "family_live": 3, "fresh_live": 1, "overlap_live": 1, "neighbor_live": 1, "same_neighbor_live": 1,
-    })
+            final = snapshot(installation, target, neighbor, actor, old_sessions, neighbor_session,
+                             fresh_session, identifier, during_session, deadline=snapshot_deadline)
+            require_final_counts(final, {
+                "operations": 1, "matching_operations": 1,
+                "cutoffs": 1, "minted_cutoffs": 1, "matching_cutoffs": 1, "events": 1, "matching_events": 1,
+                "target_live": 2, "old_live": 0, "target_ended": 2, "old_ended": 2, "target_after_cutoff": 2,
+                "family_ends": 2, "family_live": 3, "fresh_live": 1, "overlap_live": 1, "neighbor_live": 1, "same_neighbor_live": 1,
+            })
     require(all(pod.instance_id() == instance for pod, instance in serving.items())
             and installation.ready(3) == {pod.name: pod.uid for pod in pods},
             "The ready replica set or a serving process changed during ForceLogout")

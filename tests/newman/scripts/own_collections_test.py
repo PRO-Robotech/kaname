@@ -373,6 +373,7 @@ def test_active_active_keeps_one_build_and_six_kind_scenarios(own_job):
     assert '--- PASS: $probe (' in registration["run"]
     boundary = registration["run"].split("boundary=(", 1)[1]
     for name in ("TestForceLogoutRespectsLoginMomentAcrossTheSessionLock",
+                 "TestSessionSweepSkipsForceLogoutEvidenceHeldByKeyShare",
                  "TestForceLogoutLoginBoundarySurvivesAuditRollbackAndRetry",
                  "TestLogoutVersusForceLogout_KN_SER_05_1_LogoutFirstKeepsItsReasonAndMoment",
                  "TestLogoutVersusForceLogout_KN_SER_05_2_ForceLogoutFirstLeavesLogoutNothingToWrite",

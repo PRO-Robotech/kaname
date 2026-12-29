@@ -1796,6 +1796,7 @@ jobs:
           readiness_pid=$!
           bash -eo pipefail <<'PRESENTATION' &
           boundary=(TestForceLogoutRespectsLoginMomentAcrossTheSessionLock
+                    TestSessionSweepSkipsForceLogoutEvidenceHeldByKeyShare
                     TestForceLogoutLoginBoundarySurvivesAuditRollbackAndRetry
                     TestActiveActivePresentation_UserForceLogout
                     TestActiveActivePresentation_ServiceAccountKeyRevoke

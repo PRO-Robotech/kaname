@@ -11,6 +11,7 @@ import sys
 import time
 
 USER_ID = re.compile(r"usr[a-z0-9]{17}")
+SESSION_ID = re.compile(r"hss-[0-9abcdefghjkmnpqrstvwxyz]{17}")
 # Keep the holder and the observations inside the ForceLogout RPC's 20s budget.
 OBSERVE_SECONDS = 14
 RELEASE_SECONDS = 2
@@ -26,9 +27,14 @@ def require(condition, message):
 
 
 class OperationBarrier:
-    def __init__(self, installation, target, actor):
+    def __init__(self, installation, target, actor, old_sessions):
         require(all(isinstance(user, str) and USER_ID.fullmatch(user) for user in (target, actor)),
                 "The Kind session barrier requires valid synthetic user IDs")
+        require(isinstance(old_sessions, tuple) and len(old_sessions) == 2
+                and all(isinstance(s, str) and SESSION_ID.fullmatch(s) for s in old_sessions)
+                and old_sessions[0] != old_sessions[1],
+                "The Kind session barrier requires two distinct original sessions")
+        self.old_sessions = old_sessions
         self.installation = installation
         self.target = target
         self.actor = actor
@@ -115,6 +121,10 @@ class OperationBarrier:
         return holder_pid
 
     def start_holder(self):
+        # An ended session is immediately eligible for retention. Protect just
+        # the two observed keys from DELETE, including the cascade to families.
+        # Non-key updates of ended_at and ended_reason remain compatible.
+        first, second = self.old_sessions
         self.deadline = time.monotonic() + OBSERVE_SECONDS
         self.holder = subprocess.Popen(self.installation.database_command(), bufsize=0, stdin=subprocess.PIPE,
                                        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
@@ -123,6 +133,19 @@ class OperationBarrier:
             BEGIN;
             SET LOCAL lock_timeout = '1s';
             SET LOCAL idle_in_transaction_session_timeout = '{OBSERVE_SECONDS + RELEASE_SECONDS}s';
+            DO $pin$
+            DECLARE pinned integer;
+            BEGIN
+                PERFORM id FROM kaname.human_sessions
+                WHERE user_id = '{self.target}' AND id IN ('{first}', '{second}') AND ended_at IS NULL
+                ORDER BY id FOR KEY SHARE;
+                GET DIAGNOSTICS pinned = ROW_COUNT;
+                IF pinned <> 2 THEN
+                    RAISE EXCEPTION 'Expected both original live sessions';
+                END IF;
+            END;
+            $pin$;
+            SAVEPOINT pause_writer;
             SELECT pg_advisory_xact_lock({self.namespace}, {self.slot});
         """.encode("ascii")
         try:
@@ -153,19 +176,25 @@ class OperationBarrier:
         # must finish before any checks. Wait for psql only after them.
         require(self.same_waiter and self.writer is not None and not self.resumed and self.holder.poll() is None,
                 "Missing live Kind session barrier before operation release")
-        command = b"ROLLBACK;\n"
+        # Release only the advisory lock. The row keys predate this savepoint
+        # and must survive until the independent final snapshot has been read.
+        # The holder's existing idle timeout restarts when this command
+        # finishes. Budget from before the send and reserve time for cleanup.
+        snapshot_deadline = time.monotonic() + OBSERVE_SECONDS
+        command = b"ROLLBACK TO SAVEPOINT pause_writer;\n"
         try:
             sent = self.holder.stdin.write(command)
         except BrokenPipeError:
             raise OverlapFailed("The Kind session barrier disconnected before operation release") from None
         require(sent == len(command), "The Kind session barrier received an incomplete rollback")
         self.resumed = True
+        return snapshot_deadline
 
     def release_holder(self):
         if self.holder is None:
             return
         try:
-            self.holder.communicate(None if self.resumed else b"ROLLBACK;\n", timeout=RELEASE_SECONDS)
+            self.holder.communicate(b"ROLLBACK;\n", timeout=RELEASE_SECONDS)
         except subprocess.TimeoutExpired:
             raise OverlapFailed("The Kind session barrier holder exceeded its release deadline") from None
         finally:
@@ -231,9 +260,9 @@ class OperationBarrier:
 
 
 @contextmanager
-def hold_operation(installation, target, actor):
+def hold_operation(installation, target, actor, old_sessions):
     """Hold the matching insert through both observations, then release and verify cleanup."""
-    barrier = OperationBarrier(installation, target, actor)
+    barrier = OperationBarrier(installation, target, actor, old_sessions)
     require(installation.query("""
         SELECT to_json(current_database() = 'kaname' AND current_user = 'postgres' AND NOT pg_is_in_recovery()
             AND current_setting('server_version_num')::int / 10000 = 16);

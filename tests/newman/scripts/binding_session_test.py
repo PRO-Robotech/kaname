@@ -503,13 +503,47 @@ class ReceiptTest(unittest.TestCase):
 
 
 class SessionOverlapTest(unittest.TestCase):
+    originals = ("hss-" + "1" * 17, "hss-" + "2" * 17)
+
     def barrier(self):
-        fixture = active.overlap.OperationBarrier(Mock(), "usr" + "1" * 17, "usr" + "2" * 17)
+        fixture = active.overlap.OperationBarrier(Mock(), "usr" + "1" * 17, "usr" + "2" * 17, self.originals)
         fixture.holder_pid = 55
         fixture.holder = Mock()
         fixture.holder.poll.return_value = None
         fixture.deadline = active.overlap.time.monotonic() + 1
         return fixture
+
+    def test_barrier_requires_two_distinct_original_session_keys(self):
+        fixture = self.barrier()
+        for keys in ((), self.originals[:1], self.originals + self.originals[:1],
+                     self.originals[:1] * 2, (None, self.originals[0]), ("invalid", self.originals[1])):
+            with self.subTest(size=len(keys)), self.assertRaises(active.overlap.OverlapFailed):
+                active.overlap.OperationBarrier(fixture.installation, fixture.target, fixture.actor, keys)
+        fixture.installation.query.assert_not_called()
+
+    def test_resume_preserves_the_original_keys_until_explicit_final_rollback(self):
+        fixture = self.barrier()
+        holder = fixture.holder
+        holder.stdin.write.side_effect = len
+        holder.returncode = 0
+        fixture.installation.query.return_value = {"holders": [55], "writers": [], "lock_count": 1}
+        with patch.object(active.overlap.subprocess, "Popen", return_value=holder):
+            fixture.start_holder()
+        setup = holder.stdin.write.call_args.args[0].decode("ascii")
+        self.assertIn(f"user_id = '{fixture.target}' AND id IN ('{self.originals[0]}', '{self.originals[1]}')", setup)
+        self.assertIn("ended_at IS NULL", setup)
+        self.assertIn("IF pinned <> 2", setup)
+        self.assertLess(setup.index("FOR KEY SHARE"), setup.index("SAVEPOINT pause_writer"))
+        self.assertLess(setup.index("SAVEPOINT pause_writer"), setup.index("SELECT pg_advisory_xact_lock"))
+        fixture.writer, fixture.same_waiter = {"pid": 56}, True
+        with patch.object(active.overlap.time, "monotonic", return_value=100):
+            self.assertEqual(fixture.resume_writer(), 100 + active.overlap.OBSERVE_SECONDS)
+        holder.stdin.write.assert_called_with(b"ROLLBACK TO SAVEPOINT pause_writer;\n")
+        holder.communicate.assert_not_called()
+        holder.poll.return_value = 0
+        fixture.release_holder()
+        holder.communicate.assert_called_once_with(b"ROLLBACK;\n", timeout=active.overlap.RELEASE_SECONDS)
+        self.assertTrue(fixture.holder_released)
 
     def test_wait_must_identify_the_same_transaction_blocked_by_the_same_holder(self):
         original = {"pid": 56, "backend_start": "a", "xact_start": "b", "blockers": [55]}
@@ -547,7 +581,7 @@ class SessionOverlapTest(unittest.TestCase):
             with patch.object(active.overlap, "OperationBarrier", return_value=fixture), \
                     redirect_stderr(StringIO()) as diagnostics, \
                     self.assertRaisesRegex(active.overlap.OverlapFailed, "observe") as error:
-                with active.overlap.hold_operation(fixture.installation, fixture.target, fixture.actor):
+                with active.overlap.hold_operation(fixture.installation, fixture.target, fixture.actor, self.originals):
                     events.append("observe")
                     raise active.overlap.OverlapFailed("observe")
             self.assertEqual(getattr(error.exception, "__notes__", []), ["release"] if fail_release else [])
@@ -579,7 +613,7 @@ class SessionOverlapTest(unittest.TestCase):
         failure.add_note("private note")
         with patch.object(active.overlap, "OperationBarrier", return_value=fixture), \
                 redirect_stderr(StringIO()) as diagnostics, self.assertRaises(ValueError) as caught:
-            with active.overlap.hold_operation(fixture.installation, fixture.target, fixture.actor):
+            with active.overlap.hold_operation(fixture.installation, fixture.target, fixture.actor, self.originals):
                 raise failure
         self.assertIs(caught.exception, failure)
         self.assertEqual(diagnostics.getvalue().splitlines(), [
@@ -689,7 +723,7 @@ class ForceLogoutTest(unittest.TestCase):
             force_logout.require_final_counts(["private-value"], expected)
 
     def run_scenario(self, *, old_bearer_retained=False, neighbor_replaced=False, snapshot_changes=None,
-                     denied_changes=None, overlap_denied=None, lost_wait=False):
+                     denied_changes=None, overlap_denied=None, lost_wait=False, late_snapshot=False):
         operation = self.operation()
         old_bearers = {"first-access", "second-access"}
         target_project = {"id": "target-project", "accountId": "target-account"}
@@ -701,7 +735,8 @@ class ForceLogoutTest(unittest.TestCase):
         overlap_reads = {False: [], True: []}
 
         @contextmanager
-        def hold(_installation, target, actor):
+        def hold(_installation, target, actor, old_sessions):
+            self.assertEqual(old_sessions, (session_ids["first"], session_ids["second"]))
             self.assertEqual((target, actor), (self.target, self.actor))
 
             def arrive(future):
@@ -715,7 +750,11 @@ class ForceLogoutTest(unittest.TestCase):
                     raise journey.Failed("operation no longer waiting")
 
             try:
-                yield SimpleNamespace(wait_for_writer=arrive, assert_waiting=check, resume_writer=release.set,
+                def resume():
+                    release.set()
+                    return active.overlap.time.monotonic() + active.overlap.OBSERVE_SECONDS
+
+                yield SimpleNamespace(wait_for_writer=arrive, assert_waiting=check, resume_writer=resume,
                                       evidence=lambda: {"same_waiter": True, "holder_released": release.is_set(),
                                                         "fixture_removed": cleaned.is_set()})
             finally:
@@ -793,7 +832,20 @@ class ForceLogoutTest(unittest.TestCase):
                  "family_ends": 2, "family_live": 3, "fresh_live": 1, "overlap_live": 1, "neighbor_live": 1, "same_neighbor_live": 1, "matching_operations": 1,
                  **(snapshot_changes or {})}
         after_denied = {**initial, **(denied_changes or {})}
-        installation = SimpleNamespace(query=Mock(side_effect=[initial, initial, after_denied, final]),
+        def observe(_sql, *, deadline):
+            row = next(observations)
+            if row is not final:
+                self.assertIsNone(deadline)
+            if row is final:
+                self.assertTrue(release.is_set())
+                self.assertFalse(cleaned.is_set(), "the final count must precede key release")
+                self.assertGreater(deadline, active.overlap.time.monotonic())
+                if late_snapshot:
+                    stack.enter_context(patch.object(force_logout.time, "monotonic", return_value=deadline))
+            return row
+
+        observations = iter((initial, initial, after_denied, final))
+        installation = SimpleNamespace(query=Mock(side_effect=observe),
                                        ready=lambda _count: {pod.name: pod.uid for pod in pods})
         with ExitStack() as stack:
             stack.enter_context(patch.object(journey, "register_and_verify",
@@ -834,6 +886,8 @@ class ForceLogoutTest(unittest.TestCase):
 
     def test_requires_the_cutoff_on_the_original_sessions_and_keeps_the_neighbor(self):
         self.assertEqual(self.run_scenario(), FORCE_LOGOUT_EVIDENCE)
+        with self.assertRaisesRegex(journey.Failed, "key holder deadline"):
+            self.run_scenario(late_snapshot=True)
         for changes in ({"operations": 1}, {"cutoffs": 1}, {"events": 1}, {"old_live": 1}):
             with self.subTest(denied=changes), self.assertRaisesRegex(journey.Failed, "Denied ForceLogout changed"):
                 self.run_scenario(denied_changes=changes)
