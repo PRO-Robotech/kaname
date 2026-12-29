@@ -1254,7 +1254,7 @@ TARGET_PROJECT_CASES = {
     "TestBindingTargetProjectSQLCapture": (
         "anchor anchor/first anchor/steady names names/first names/steady anchor/first/rejected "
         "anchor/first/missing_object anchor/first/ledger_without_member"),
-    "TestBindingTargetProjectSQLMigration": "down up",
+    "TestBindingTargetProjectSQLMigration": "down up gen1 gen1/down gen1/up",
     "TestBindingTargetProjectClaim": "anchor anchor/first anchor/steady names names/first names/steady",
     "TestBindingTargetProjectFallback": (
         "previous previous/rejected previous/missing_object previous/ledger_without_member "
@@ -1844,6 +1844,8 @@ def test_binding_verification_wiring_rejects_disabled_checks(own_job, mutation):
     ("wrong-log", "TestBindingProjectAdmissionProtocol/Gen1/ArmAnchor/sample-1"),
     ("nested-skip", "TestBindingTargetProjectChanges/owner-moves"),
     ("wrong-log", "TestBindingTargetProjectClaim/names/steady"),
+    ("nested-skip", "TestBindingTargetProjectSQLMigration/gen1/down"),
+    ("wrong-log", "TestBindingTargetProjectSQLMigration/gen1/up"),
     ("nested-skip", "TestBindingProjectRejectedProjection/v5_continues/steady"),
     ("nested-skip", "TestBindingProjectionBudget/projection-one-read-short"),
     ("wrong-log", "TestBindingProjectRejectedProjection/v4_conflicts/first"),

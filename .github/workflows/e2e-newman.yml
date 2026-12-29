@@ -2922,7 +2922,7 @@ jobs:
             different_function routine code context cancel rollback_failed
           require_subtests TestBindingTargetProjectSQLCapture anchor anchor/first anchor/steady names names/first \
             names/steady anchor/first/rejected anchor/first/missing_object anchor/first/ledger_without_member
-          require_subtests TestBindingTargetProjectSQLMigration down up
+          require_subtests TestBindingTargetProjectSQLMigration down up gen1 gen1/down gen1/up
           require_subtests TestBindingTargetProjectClaim anchor anchor/first anchor/steady names names/first \
             names/steady
           require_subtests TestBindingTargetProjectFallback previous previous/rejected previous/missing_object \

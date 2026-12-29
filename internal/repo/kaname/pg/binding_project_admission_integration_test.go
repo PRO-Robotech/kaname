@@ -652,6 +652,23 @@ func (f bindingProjectAdmission) exercise(t *testing.T, arm, entry string, first
 		Scan(&revoked, &historicalContribution))
 	require.True(t, revoked, "revocation effect is durable")
 	require.True(t, historicalContribution, "soft revoke preserves the historical ledger contribution")
+	windowSQL, err := os.ReadFile("../../../../operator/test/kind/binding-direct.sql")
+	require.NoError(t, err)
+	observation := strings.NewReplacer("$binding", created.GetId(), "$owner", f.author, "$reader", string(f.recipient),
+		"$account", f.account, "$role", string(f.roles[arm]), "$project", f.project).Replace(string(windowSQL))
+	var history struct {
+		Status              string
+		Subjects, Withdrawn bool
+		Matched, Total      int
+		DirectFact          *bool `json:"direct_fact"`
+	}
+	bindingProjectAdmissionOK(t, "read S12g withdrawal evidence", f.rig.runtime.QueryRow(owner, observation).Scan(&history))
+	require.Equal(t, "REVOKED", history.Status)
+	require.True(t, history.Subjects && history.Withdrawn)
+	require.Equal(t, 1, history.Matched)
+	require.GreaterOrEqual(t, history.Total, history.Matched)
+	require.NotNil(t, history.DirectFact)
+	require.False(t, *history.DirectFact)
 	_, err = f.projects.Execute(reader, project)
 	require.Equal(t, codes.NotFound, status.Code(err), "reader denied after revoke")
 	_, err = f.projects.Execute(owner, project)

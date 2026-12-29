@@ -76,6 +76,25 @@ def exact_receipt(row, names, start, end):
             "coordinates": 2, "worker": sorted(names).index(ack["worker"]) + 1}
 
 
+def binding_ids(entry, binding):
+    return {"binding": binding, "account": entry["account_id"], "project": entry["project_id"],
+            "role": entry["role_id"], "member": entry["reader_id"]}
+
+
+def revoke_result(response, entry, binding):
+    if response != mixed.EMPTY_RECEIPT:
+        require(isinstance(response, dict) and response.get("@type") == mixed.BINDING_TYPE, "revocation operation")
+        mixed.check_binding(response, binding_ids(entry, binding), entry["owner_id"], "REVOKED")
+
+
+def verify_withdrawal(row, previous):
+    require(row["status"] == "REVOKED" and row.get("withdrawn") is True and row.get("subjects") is True
+            and row.get("direct_fact") is False, "explicit withdrawal")
+    require(type(row.get("matched")) is int and row["matched"] == 1
+            and type(row.get("total")) is int and row["total"] == previous and previous >= 1,
+            "historical withdrawal contribution")
+
+
 def observe(fronts, entry, binding, state):
     require(len(fronts) == 3, "replica count")
     owner = entry["owner_token"]
@@ -88,8 +107,7 @@ def observe(fronts, entry, binding, state):
         else:
             fixture._project_denied(front, entry, 10)
         if binding:
-            ids = {"binding": binding, "account": entry["account_id"], "project": entry["project_id"],
-                   "role": entry["role_id"], "member": entry["reader_id"]}
+            ids = binding_ids(entry, binding)
             row = rights.get(front, f"{rights.BINDINGS}/{binding}", owner)
             mixed.check_binding(row, ids, entry["owner_id"], state)
 
@@ -120,7 +138,7 @@ def replacement(before, record):
 
 def wait_file(path, timeout):
     return active.wait_for("direct project grant barrier", timeout,
-                           lambda _deadline: active.read(path) if path.is_file() else None, .2)
+                           lambda: active.read(path) if path.is_file() else None, .2)
 
 
 def run(site, environment, revision):
@@ -140,9 +158,10 @@ def run(site, environment, revision):
                             {"filter": f'role="{entry["role_id"]}"'}, {**entry["body"], "status": "ACTIVE"}, 60)
         binding = row["id"]
         sql = statement(entry, binding)
-        receipt = active.wait_for("first direct project completion", 180,
-                                  lambda deadline: exact_receipt(site.query(sql, deadline=deadline), before, started, end),
-                                  .5)
+        receipt = active.wait_until(
+            "first direct project completion", time.monotonic() + 180,
+            lambda deadline: exact_receipt(site.query(sql, deadline=deadline), before, started, end), .5,
+        )
         observe(fronts, entry, binding, "ACTIVE")
         granted = time.time_ns()
     active.write(directory / "binding-direct-granted.json", True)
@@ -152,24 +171,24 @@ def run(site, environment, revision):
     with routes(site, environment, after, revision) as (_, fronts, image_after):
         require(image == image_after, "replacement image")
         observe(fronts, entry, binding, "ACTIVE")
-        require(exact_receipt(site.query(sql), before, started, end) == receipt, "receipt after replacement")
+        confirmed = site.query(sql)
+        require(exact_receipt(confirmed, before, started, end) == receipt, "receipt after replacement")
         revoking = time.time_ns()
         require(granted < recovery["delete_started_at_ns"] <= recovery["ready_at_ns"] < revoking < end,
                 "replacement ordering")
         _, response = rights.operation(fronts[-1], "POST", f"{rights.BINDINGS}/{binding}:revoke",
                                        entry["owner_token"], {}, time.monotonic() + 60)
-        require(response.get("@type") == mixed.BINDING_TYPE and response.get("id") == binding
-                and response.get("status") == "REVOKED", "revocation operation")
+        revoke_result(response, entry, binding)
         observe(fronts, entry, binding, "REVOKED")
         withdrawn = site.query(sql)
-        require(withdrawn["status"] == "REVOKED" and withdrawn["total"] == withdrawn["matched"] == 0,
-                "withdrawal contributions")
+        verify_withdrawal(withdrawn, confirmed["total"])
         finished = time.time_ns()
         require(start < started <= granted < revoking <= finished < end, "grant and revoke deadlines")
     # Only bounded, synthetic aggregates leave the process. The original IDs,
     # tokens and the full observation are never written into this report.
     return {**receipt, "observations_per_phase": 3, "replaced": 1, "denied_before": True,
-            "allowed_before_and_after_replacement": True, "denied_after": True, "contributions_after": 0,
+            "allowed_before_and_after_replacement": True, "denied_after": True,
+            "live_contributions_after": 0, "historical_matches_after": withdrawn["matched"],
             "grant_ms": (granted-started)//1_000_000, "withdrawal_ms": (finished-revoking)//1_000_000}
 
 

@@ -3,30 +3,94 @@
 
 """Verify the synthetic, direct grant used during the registration window."""
 
+from contextlib import nullcontext
 from copy import deepcopy
 from importlib import import_module
 from pathlib import Path
 import sys
 import unittest
-from unittest.mock import Mock
+from tempfile import TemporaryDirectory
+from unittest.mock import Mock, patch
 
 KIND = Path(__file__).resolve().parents[3] / "operator" / "test" / "kind"
 sys.path.insert(0, str(KIND))
 direct = import_module("binding-direct")
-IDS = {name: prefix + "1" * 17 for name, prefix in (
+IDS = {name: prefix + ("2" if name == "reader_id" else "1") * 17 for name, prefix in (
     ("account_id", "acc"), ("project_id", "prj"), ("role_id", "rol"), ("reader_id", "usr"), ("owner_id", "usr"))}
 BINDING = "acb" + "3" * 17
 PODS = {"a": 1, "b": 2, "c": 3}
 
 
 def receipt():
-    return {"status": "ACTIVE", "subjects": True, "matched": 1, "receipts": [
+    return {"status": "ACTIVE", "subjects": True, "matched": 1, "total": 1, "receipts": [
         {"generation": 2, "worker": "c", "finished_ns": 42, "attempts": [
             {"conflict": "snapshot"}, {"path": "global", "project_census": "target_v1", "project_coordinates": 2,
                                        "apply_phases": {"receipt_ns": 19, "commit_ns": 50}}]}]}
 
 
 class DirectGrant(unittest.TestCase):
+    def test_grant_and_revoke_across_replacement_use_real_wait_callbacks(self):
+        entry = {**IDS, "owner_token": "synthetic-owner", "reader_token": "synthetic-reader", "body": {}}
+        ns = direct.NS
+        after = {"a": 1, "b": 2, "d": 4}
+        record = {"recovered": True, "before": PODS, "after": after, "lost": "c",
+                  "delete_started_at_ns": 4 * ns, "ready_at_ns": 5 * ns}
+        row = receipt()
+        row["receipts"][0]["finished_ns"] = 2 * ns + 1
+        history = {"status": "REVOKED", "withdrawn": True, "subjects": True, "total": 1, "matched": 1,
+                   "direct_fact": False}
+        fronts = [Mock() for _ in PODS]
+        pending = {**row, "receipts": []}
+        site = Mock()
+        site.wait_ready.return_value = PODS
+        site.query.side_effect = [pending, row, row, history]
+        with (
+            TemporaryDirectory() as directory,
+            patch.object(direct, "routes", side_effect=lambda *_: nullcontext((None, fronts, "same"))),
+            patch.object(direct.fixture, "prepare", return_value=(None, [entry])),
+            patch.object(direct, "observe") as observe,
+            patch.object(direct.rights, "create", return_value={"id": BINDING}),
+            patch.object(direct.rights, "operation", return_value=(None, direct.mixed.EMPTY_RECEIPT)),
+            patch.object(direct.time, "time_ns", side_effect=[2 * ns, 3 * ns, 6 * ns, 7 * ns]),
+            patch.object(direct.active.time, "sleep") as sleep,
+        ):
+            site.work = Path(directory)
+            (site.work / "binding-start").write_text("1", encoding="ascii")
+            direct.active.write(site.work / "binding-direct-go.json", True)
+            direct.active.write(site.work / "binding-recovery.json", record)
+            result = direct.run(site, None, "test")
+            self.assertTrue(direct.active.read(site.work / "binding-direct-granted.json"))
+        self.assertEqual(result["worker"], 3)
+        self.assertEqual(result["live_contributions_after"], 0)
+        self.assertEqual(result["historical_matches_after"], 1)
+        self.assertEqual([call.args[-1] for call in observe.call_args_list],
+                         ["DENIED", "ACTIVE", "ACTIVE", "REVOKED"])
+        self.assertEqual(site.query.call_count, 4)
+        first, second = site.query.call_args_list[:2]
+        self.assertGreater(first.kwargs["deadline"], 0)
+        self.assertEqual(first.kwargs["deadline"], second.kwargs["deadline"])
+        sleep.assert_called_once_with(.5)
+
+    def test_revoke_requires_preserved_history_and_no_live_direct_fact(self):
+        row = {"status": "REVOKED", "withdrawn": True, "subjects": True, "total": 2, "matched": 1,
+               "direct_fact": False}
+        direct.verify_withdrawal(row, 2)
+        for change in ({"withdrawn": False}, {"subjects": False}, {"direct_fact": True}, {"direct_fact": None},
+                       {"matched": 0}, {"matched": True}, {"matched": 2}, {"total": 1}, {"status": "ACTIVE"}):
+            with self.subTest(change=change), self.assertRaises(direct.Inconsistent):
+                direct.verify_withdrawal({**row, **change}, 2)
+
+    def test_typed_revoke_is_bound_to_the_same_user_and_project(self):
+        typed = {**direct.mixed.grant_body(direct.binding_ids(IDS, BINDING)),
+                 "@type": direct.mixed.BINDING_TYPE, "id": BINDING, "status": "REVOKED",
+                 "grantedByUserId": IDS["owner_id"], "revokedByUserId": IDS["owner_id"],
+                 "revokedAt": "2026-12-29T00:00:01Z", "revocationReason": "REVOCATION_REASON_REVOKE"}
+        direct.revoke_result(typed, IDS, BINDING)
+        for other in ({}, {"@type": direct.mixed.EMPTY_RECEIPT["@type"]}, {**typed, "id": "acb" + "6" * 17},
+                      {**typed, "revokedByUserId": IDS["reader_id"]}, {**typed, "status": "ACTIVE"}):
+            with self.subTest(other=other), self.assertRaises((direct.Inconsistent, direct.mixed.ProofFailed)):
+                direct.revoke_result(other, IDS, BINDING)
+
     def test_finite_query_inputs(self):
         sql = direct.statement(IDS, BINDING)
         self.assertNotIn("$", sql)

@@ -24,20 +24,88 @@ pg_target_project_reader_ready() {
   tail -n 1 "$reader_log" | grep -Eq '^[0-9]+:[0-9]+:([0-9]+(,[0-9]+)*)?[|][a-f0-9]{64}$'
 }
 
+pg_target_project_writer_account() {
+  local account
+  account=$(pg_invitation_admin "
+    SELECT a.id FROM ONLY kaname.accounts a
+    JOIN ONLY kaname.projects p ON p.account_id=a.id
+    WHERE p.name ~ '^kind-invitation-[0-9a-f]{12}$';") || return
+  [[ $account =~ ^acc[a-z0-9]{17}$ ]] || {
+    printf 'Target project transition requires exactly one invitation journey project account\n' >&2
+    return 1
+  }
+  printf '%s\n' "$account"
+}
+
+pg_target_project_run_writer() {
+  local account=$1
+  [[ $account =~ ^acc[a-z0-9]{17}$ ]] || return 1
+  # Use the same Gen1 runtime entry point as the installed predecessor. The
+  # next command can wait for release only after the admission query returns.
+  kn exec -i "$invitation_primary" -c postgres -- env "PGAPPNAME=kind-invite-$invitation_run-writer" \
+    LC_ALL=C PGOPTIONS='-c statement_timeout=90000' psql -XqAtw -v ON_ERROR_STOP=1 \
+    -v VERBOSITY=sqlstate -v "writer_account=$account" -U postgres -d kaname \
+    -c 'BEGIN ISOLATION LEVEL READ COMMITTED; SET LOCAL ROLE kaname_runtime;' \
+    -f - -c "SELECT pg_advisory_xact_lock($pg_lock_namespace,$pg_invitation_commit_key);" \
+    -c 'COMMIT;' <"$fixtures/pg-target-project-writer.sql"
+}
+
 pg_target_project_writer_admitted() {
   local wait_for_migrator=$1
+  [[ $wait_for_migrator == true || $wait_for_migrator == false ]] || return 1
   test "$(pg_invitation_admin "
     SELECT count(*)=1 FROM pg_stat_activity a JOIN pg_locks l USING(pid)
     WHERE a.application_name='kind-invite-$invitation_run-writer' AND a.usename='postgres'
-      AND a.xact_start IS NOT NULL AND a.datname=current_database() AND a.client_addr IS NULL
+      AND a.xact_start IS NOT NULL AND a.datname=current_database() AND a.client_addr IS NULL AND a.state='active'
       AND l.locktype='advisory' AND l.database=a.datid AND l.classid=$pg_invitation_authority::oid
       AND l.objid=0 AND l.objsubid=2 AND l.mode='ShareLock' AND l.granted
+      AND EXISTS (
+        SELECT FROM pg_locks waiting JOIN pg_locks held
+          USING (locktype,database,classid,objid,objsubid,mode)
+        JOIN pg_stat_activity control ON control.pid=held.pid
+        WHERE waiting.pid=a.pid AND waiting.locktype='advisory' AND waiting.database=l.database
+          AND waiting.classid=$pg_lock_namespace::oid AND waiting.objid=$pg_invitation_commit_key::oid
+          AND waiting.objsubid=2 AND waiting.mode='ExclusiveLock' AND NOT waiting.granted AND held.granted
+          AND control.application_name='kind-invite-$invitation_run-commit' AND control.usename='postgres'
+          AND control.client_addr IS NULL AND control.datid=a.datid
+          AND held.pid=ANY(pg_blocking_pids(a.pid)))
       AND (NOT $wait_for_migrator OR EXISTS (
         SELECT FROM pg_locks w JOIN pg_stat_activity m USING(pid)
         WHERE m.application_name='kind-invite-$invitation_run-up' AND m.usename='kaname_migrator'
+          AND m.datid=a.datid AND m.client_addr IS NOT NULL AND m.xact_start IS NOT NULL
           AND w.locktype='advisory' AND w.database=l.database AND w.classid=l.classid
           AND w.objid=l.objid AND w.objsubid=l.objsubid AND w.mode='ExclusiveLock' AND NOT w.granted
-          AND a.pid=ANY(pg_blocking_pids(w.pid))));")" = t
+          AND a.pid=ANY(pg_blocking_pids(w.pid))));" 2>/dev/null)" = t
+}
+
+pg_target_project_writer_finished() {
+  local action=$1 phase=$2 writer_pid=$3 writer_log=$4 status=0 sqlstate
+  wait "$writer_pid" || status=$?
+  if [[ $phase == commit && $status == 0 ]]; then return 0; fi
+  # psql -f prefixes server errors with its input location. Publish only the
+  # validated SQLSTATE and exit code, including on kubectl transport failures.
+  sqlstate=$(sed -nE 's/^(psql:[^:]+:[0-9]+: )?ERROR:[[:blank:]]+([0-9A-Z]{5})[[:blank:]]*$/\2/p' "$writer_log")
+  [[ $sqlstate =~ ^[0-9A-Z]{5}$ ]] || sqlstate=unavailable
+  printf 'Target project %s runtime writer exited during %s (status=%d SQLSTATE=%s)\n' \
+    "$action" "$phase" "$status" "$sqlstate" >&2
+  return 1
+}
+
+pg_target_project_writer_poll() {
+  ! kill -0 "$1" 2>/dev/null || pg_target_project_writer_admitted "$2"
+}
+
+pg_target_project_wait_writer() {
+  local seconds=$1 phase=$2 action=$3 writer_pid=$4 writer_log=$5 wait_for_migrator=$6
+  local invitation_sql_deadline=$(( ${EPOCHREALTIME//[.,]/} + seconds * 1000000 ))
+  if pg_wait "$seconds" "$phase ($action)" pg_target_project_writer_poll "$writer_pid" "$wait_for_migrator" &&
+     kill -0 "$writer_pid" 2>/dev/null; then
+    return 0
+  fi
+  if ! kill -0 "$writer_pid" 2>/dev/null; then
+    pg_target_project_writer_finished "$action" "$phase" "$writer_pid" "$writer_log"
+  fi
+  return 1
 }
 
 pg_target_project_find_ack() {
@@ -65,9 +133,10 @@ pg_target_project_ack() {
 }
 
 pg_target_project_auth_transition() (
-  local action=$1 from=$2 to=$3 before_history=$4 ack_binding=$5 ack_generation=$6 ack=$7
+  local action=$1 from=$2 to=$3 before_history=$4 ack_binding=$5 ack_generation=$6 ack=$7 writer_account=$8
   local reader_pid='' writer_pid='' control_pid='' retry_pid='' reader_input
   local input="$invitation_dir/$action-reader.sql" reader_log="$invitation_dir/$action-reader.witness"
+  local writer_log="$invitation_dir/$action-writer.stderr"
   local projection target before_dependencies after_dependencies before_binding status=0
   local first_read="SELECT pg_current_snapshot(),encode(sha256(convert_to(jsonb_build_array(
       kaname.authority_binding_epoch_read(NULL::text[]),
@@ -105,22 +174,18 @@ pg_target_project_auth_transition() (
   pg_invitation_lock_start commit "$pg_invitation_commit_key" "$pg_lock_namespace"
   control_pid=${invitation_lock_pids[-1]}
   pg_wait 20 'the writer release control' pg_invitation_lock_state commit "$pg_invitation_commit_key" "$pg_lock_namespace" true
-  # Invoke the installed role admission as the normal runtime role in a
-  # fresh transaction. A separate fixture lock pauses it after admission.
-  kn exec "$invitation_primary" -c postgres -- env "PGAPPNAME=kind-invite-$invitation_run-writer"     PGOPTIONS='-c statement_timeout=90000' psql -XqAtw -v ON_ERROR_STOP=1 -U postgres -d kaname     -c "BEGIN;
-        SET LOCAL ROLE kaname_runtime;
-        SELECT kaname.authority_protocol_enter_typed_v3('global',ARRAY[]::text[],'[]'::jsonb,
-          'role',model_id,catalog_id,projector_version,'participant')
-          FROM ONLY kaname.authority_semantic_identity WHERE singleton;"     -c "SELECT pg_advisory_xact_lock($pg_lock_namespace,$pg_invitation_commit_key);"     -c 'COMMIT;' >/dev/null 2>&1 &
+  pg_target_project_run_writer "$writer_account" >/dev/null 2>"$writer_log" &
   writer_pid=$!
-  pg_wait 20 'a runtime writer admitted under shared AUTH' pg_target_project_writer_admitted false
+  pg_target_project_wait_writer 20 'shared AUTH admission and release-control wait' \
+    "$action" "$writer_pid" "$writer_log" false || return
 
   # Up must first be observed queued on AUTH behind this writer. Down fails
   # immediately in the transactional range preflight.
   pg_invitation_migrate "$action" "$to" 25s &
   retry_pid=$!
   if [[ $action == up ]]; then
-    pg_wait 8 'migration waiting behind the admitted writer' pg_target_project_writer_admitted true
+    pg_target_project_wait_writer 8 'migration waiting behind the admitted writer' \
+      "$action" "$writer_pid" "$writer_log" true || return
   fi
   wait "$retry_pid" || status=$?
   retry_pid=''
@@ -137,7 +202,7 @@ pg_target_project_auth_transition() (
   test "$(pg_invitation_target_project_catalog "$from" pg_invitation_admin)" = "$target"
 
   pg_invitation_release commit
-  wait "$writer_pid"
+  pg_target_project_writer_finished "$action" commit "$writer_pid" "$writer_log" || return
   writer_pid=''
   # Keep the reader's original RR transaction open through the real DDL.
   pg_invitation_migrate "$action" "$to" 25s
@@ -160,7 +225,7 @@ pg_verify_target_project_upgrade() (
   local old_image="kaname:$pg_target_project_predecessor" versions before_versions before_history history
   local pg_invitation_name invitation_uid='' invitation_primary='' invitation_dir='' invitation_tool_pod=''
   local invitation_up_pid='' invitation_barrier_active=false identity original_projection original_target recovered_target
-  local ack_pair ack_binding ack_generation ack
+  local ack_pair ack_binding ack_generation ack writer_account
   local -a pair forwards=() invitation_lock_pids=() invitation_old_pods invitation_old_processes invitation_old_ports
   mapfile -t pair < "$artifact/pair.txt"
   [[ ${#pair[@]} == 3 && ${pair[0]} == "$revision" && ${pair[1]} == "$pg_target_project_predecessor" &&
@@ -189,6 +254,7 @@ pg_verify_target_project_upgrade() (
   pg_invitation_capture_old "$old_image"
   pg_wait 25 'both original 212 replicas ready' pg_invitation_probe_old 200
   pg_invitation_journey "${invitation_old_pods[0]}" "${invitation_old_pods[1]}" "$invitation_dir/pki" pg_invitation_admin current
+  writer_account=$(pg_target_project_writer_account) || return
   ack_pair=$(pg_wait 60 'a committed binding acknowledgement from the ordinary invitation journey' pg_target_project_find_ack)
   IFS='|' read -r ack_binding ack_generation <<< "$ack_pair"
   ack=$(pg_target_project_ack "$ack_binding" "$ack_generation")
@@ -199,7 +265,7 @@ pg_verify_target_project_upgrade() (
   # The two 212 processes stay up so this observes their public transition.
   # No automatic initializer can start a migration during these CLI calls.
   pg_target_project_auth_transition up "$pg_invitation_projection" "$pg_invitation_target_project" \
-    "$before_history" "$ack_binding" "$ack_generation" "$ack"
+    "$before_history" "$ack_binding" "$ack_generation" "$ack" "$writer_account"
   pg_invitation_applied "$versions"
   history=$(pg_invitation_history)
   test "$(jq -ce --argjson version "$pg_invitation_projection" 'map(select(.version_id <= $version))' <<< "$history")" = "$before_history"
@@ -208,7 +274,7 @@ pg_verify_target_project_upgrade() (
   test "$(pg_invitation_projection_catalog "$pg_invitation_target_project" pg_invitation_admin)" = "$original_projection"
 
   pg_target_project_auth_transition down "$pg_invitation_target_project" "$pg_invitation_projection" \
-    "$history" "$ack_binding" "$ack_generation" "$ack"
+    "$history" "$ack_binding" "$ack_generation" "$ack" "$writer_account"
   pg_invitation_applied "$before_versions"
   test "$(pg_invitation_history)" = "$before_history"
   test "$(pg_invitation_projection_catalog "$pg_invitation_projection" pg_invitation_admin)" = "$original_projection"

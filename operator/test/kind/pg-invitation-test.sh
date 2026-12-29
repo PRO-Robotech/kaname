@@ -1914,6 +1914,78 @@ for mutation in 's/55P03/55000/' 's/1262569283/1262569284/' 's/SELECT pg_catalog
   sed "$mutation" "$target_busy_log" > "$phase_fixture/rejected-up.log"
   expect_failure pg_target_project_up_busy "$phase_fixture/rejected-up.log"
 done
+(
+  invitation_run=0123456789ab invitation_primary=target-fixture-pg-1 pg_lock_namespace=200
+  fixture_account=acc12345678901234567
+  answer=$fixture_account
+  pg_invitation_admin() {
+    [[ $1 == *'JOIN ONLY kaname.projects p ON p.account_id=a.id'* &&
+       $1 == *"p.name ~ '^kind-invitation-[0-9a-f]{12}$'"* ]] || return 1
+    printf '%s\n' "$answer"
+  }
+  test "$(pg_target_project_writer_account)" = "$fixture_account"
+  answer='' expect_failure pg_target_project_writer_account
+  answer="$fixture_account"$'\n'"$fixture_account" expect_failure pg_target_project_writer_account
+  answer=act12345678901234567 expect_failure pg_target_project_writer_account
+
+  kn() {
+    local -a expected=(
+      exec -i "$invitation_primary" -c postgres -- env "PGAPPNAME=kind-invite-$invitation_run-writer"
+      LC_ALL=C 'PGOPTIONS=-c statement_timeout=90000' psql -XqAtw -v ON_ERROR_STOP=1
+      -v VERBOSITY=sqlstate -v "writer_account=$fixture_account" -U postgres -d kaname
+      -c 'BEGIN ISOLATION LEVEL READ COMMITTED; SET LOCAL ROLE kaname_runtime;'
+      -f - -c "SELECT pg_advisory_xact_lock($pg_lock_namespace,$pg_invitation_commit_key);" -c 'COMMIT;'
+    )
+    local argument
+    [[ $# == "${#expected[@]}" ]] || return 1
+    for argument in "${expected[@]}"; do
+      [[ $1 == "$argument" ]] || return 1
+      shift
+    done
+    cmp -s - "$fixtures/pg-target-project-writer.sql"
+  }
+  pg_target_project_run_writer "$fixture_account"
+  expect_failure pg_target_project_run_writer invalid
+
+  expected_migrator=false answer=t
+  pg_invitation_admin() {
+    [[ $1 == *"l.mode='ShareLock' AND l.granted"* &&
+       $1 == *'WHERE waiting.pid=a.pid'* &&
+       $1 == *"waiting.mode='ExclusiveLock' AND NOT waiting.granted AND held.granted"* &&
+       $1 == *"control.application_name='kind-invite-$invitation_run-commit'"* &&
+       $1 == *'AND held.pid=ANY(pg_blocking_pids(a.pid))'* &&
+       $1 == *"AND (NOT $expected_migrator OR EXISTS ("* &&
+       $1 == *"w.mode='ExclusiveLock' AND NOT w.granted"* &&
+       $1 == *'a.pid=ANY(pg_blocking_pids(w.pid))'* ]] || return 1
+    printf '%s\n' "$answer"
+  }
+  pg_target_project_writer_admitted false
+  answer=f expect_failure pg_target_project_writer_admitted false
+  expected_migrator=true pg_target_project_writer_admitted true
+
+  pg_wait() {
+    [[ $1 == 20 && $2 == 'shared AUTH witness (up)' ]] || return 1
+    shift 2
+    "$@"
+  }
+  pg_target_project_wait_writer 20 'shared AUTH witness' up "$$" /dev/null false
+  answer=f expect_failure pg_target_project_wait_writer 20 'shared AUTH witness' up "$$" /dev/null false
+  writer_log="$phase_fixture/failed-target-writer"
+  writer_diagnostics="$phase_fixture/failed-target-writer-diagnostics"
+  (
+    printf 'psql:<stdin>:8: ERROR:  P1036\nsynthetic raw message\n' >&2
+    exit 3
+  ) 2>"$writer_log" &
+  writer_pid=$!
+  code=0
+  wait "$writer_pid" || code=$?
+  [[ $code == 3 ]]
+  if pg_target_project_wait_writer 20 'shared AUTH witness' up "$writer_pid" "$writer_log" false 2>"$writer_diagnostics"; then
+    printf 'A failed runtime writer satisfied the shared AUTH witness\n' >&2
+    exit 1
+  fi
+  test "$(cat "$writer_diagnostics")" = 'Target project up runtime writer exited during shared AUTH witness (status=3 SQLSTATE=P1036)'
+)
 sed '211d' "$phase_fixture/project-projection" > "$phase_fixture/without-empty-account"
 sed '212s/binding_project_projection/other/' "$phase_fixture/project-projection" > "$phase_fixture/wrong-project-projection"
 sed '210d' "$phase_fixture/empty-account" > "$phase_fixture/without-provider-replacement"

@@ -7,7 +7,9 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"os"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/PRO-Robotech/corelib/ids"
@@ -380,58 +382,88 @@ func TestBindingTargetProjectSQLMigration(t *testing.T) {
 	original := predecessors(t, r)
 	requireTargetProjectSQLCatalog(t, r, true)
 
-	for _, direction := range []string{"down", "up"} {
-		t.Run(direction, func(t *testing.T) {
-			r := bindingFunctionalRequestRig(t, r, base)
-			reader, err := r.runtime.BeginTx(r.ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
-			require.NoError(t, err)
-			lifecycleRollback(t, reader)
-			readDependency := func() string {
-				t.Helper()
-				var account string
-				require.NoError(t, reader.QueryRow(r.ctx, `SELECT account_id FROM ONLY kaname.projects WHERE id=$1`, project).Scan(&account))
-				return account
-			}
-			require.Equal(t, r.a, readDependency())
+	verify := func(t *testing.T, admit func(*testing.T, protocolRig, pgx.Tx)) {
+		t.Helper()
+		for _, direction := range []string{"down", "up"} {
+			t.Run(direction, func(t *testing.T) {
+				r := bindingFunctionalRequestRig(t, r, base)
+				reader, err := r.runtime.BeginTx(r.ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
+				require.NoError(t, err)
+				lifecycleRollback(t, reader)
+				readDependency := func() string {
+					t.Helper()
+					var account string
+					require.NoError(t, reader.QueryRow(r.ctx, `SELECT account_id FROM ONLY kaname.projects WHERE id=$1`, project).Scan(&account))
+					return account
+				}
+				require.Equal(t, r.a, readDependency())
 
-			writer, err := r.runtime.Begin(r.ctx)
-			require.NoError(t, err)
-			lifecycleRollback(t, writer)
-			_, err = writer.Exec(r.ctx, `SELECT kaname.authority_reconcile_enter_v3()`)
-			require.NoError(t, err)
-			var admitted bool
-			require.NoError(t, writer.QueryRow(r.ctx, `SELECT EXISTS (SELECT FROM pg_locks
+				writer, err := r.runtime.Begin(r.ctx)
+				require.NoError(t, err)
+				lifecycleRollback(t, writer)
+				admit(t, r, writer)
+				var admitted bool
+				require.NoError(t, writer.QueryRow(r.ctx, `SELECT EXISTS (SELECT FROM pg_locks
 				WHERE pid=pg_backend_pid() AND locktype='advisory' AND classid=1262569283 AND objid=0
 				  AND objsubid=2 AND mode='ShareLock' AND granted)`).Scan(&admitted))
-			require.True(t, admitted)
+				require.True(t, admitted)
 
-			current, next := previous, step.version
-			transition := provider.UpByOne
-			if direction == "down" {
-				current, next = step.version, previous
-				transition = provider.Down
-			}
-			_, err = transition(r.ctx)
-			bindingVerificationSQLState(t, err, "55P03")
-			version, err := provider.GetDBVersion(r.ctx)
-			require.NoError(t, err)
-			require.Equal(t, current, version)
-			requireTargetProjectSQLCatalog(t, r, current == step.version)
-			require.Equal(t, original, predecessors(t, r))
+				current, next := previous, step.version
+				transition := provider.UpByOne
+				if direction == "down" {
+					current, next = step.version, previous
+					transition = provider.Down
+				}
+				_, err = transition(r.ctx)
+				bindingVerificationSQLState(t, err, "55P03")
+				version, err := provider.GetDBVersion(r.ctx)
+				require.NoError(t, err)
+				require.Equal(t, current, version)
+				requireTargetProjectSQLCatalog(t, r, current == step.version)
+				require.Equal(t, original, predecessors(t, r))
 
-			require.NoError(t, writer.Commit(r.ctx))
-			result, err := transition(r.ctx)
-			require.NoError(t, err)
-			require.Equal(t, step.version, result.Source.Version)
-			version, err = provider.GetDBVersion(r.ctx)
-			require.NoError(t, err)
-			require.Equal(t, next, version)
-			requireTargetProjectSQLCatalog(t, r, next == step.version)
-			require.Equal(t, original, predecessors(t, r))
-			require.Equal(t, r.a, readDependency())
-			require.NoError(t, reader.Commit(r.ctx))
-		})
+				require.NoError(t, writer.Commit(r.ctx))
+				result, err := transition(r.ctx)
+				require.NoError(t, err)
+				require.Equal(t, step.version, result.Source.Version)
+				version, err = provider.GetDBVersion(r.ctx)
+				require.NoError(t, err)
+				require.Equal(t, next, version)
+				requireTargetProjectSQLCatalog(t, r, next == step.version)
+				require.Equal(t, original, predecessors(t, r))
+				require.Equal(t, r.a, readDependency())
+				require.NoError(t, reader.Commit(r.ctx))
+			})
+		}
 	}
+	verify(t, func(t *testing.T, r protocolRig, writer pgx.Tx) {
+		_, err := writer.Exec(r.ctx, `SELECT kaname.authority_reconcile_enter_v3()`)
+		require.NoError(t, err)
+	})
+	t.Run("gen1", func(t *testing.T) {
+		// Use the same admission statement as the CNPG transition. Bind the
+		// account through pgx instead of the psql quoted-literal parameter.
+		r := bindingFunctionalRequestRig(t, r, base)
+		bundle, err := r.repo.LoadAuthorityBundle(r.ctx, r.bundle.ModelSource())
+		require.NoError(t, err)
+		require.NoError(t, lifecycleOwner(r).ActivateAuthorityBundle(r.ctx, bundle))
+		lifecycleState(t, r, "active", "strict")
+		script, err := os.ReadFile("../../../../operator/test/kind/pg-target-project-writer.sql")
+		require.NoError(t, err)
+		statement := strings.ReplaceAll(string(script), ":'writer_account'", "$1")
+		verify(t, func(t *testing.T, r protocolRig, writer pgx.Tx) {
+			tag, err := writer.Exec(r.ctx, statement, r.a)
+			require.NoError(t, err)
+			require.EqualValues(t, 1, tag.RowsAffected())
+			var held bool
+			require.NoError(t, writer.QueryRow(r.ctx, `SELECT EXISTS (
+				SELECT FROM pg_locks WHERE pid=pg_backend_pid() AND locktype='advisory'
+				AND classid=1262569281 AND objid=(hashtext($1)::bigint & 4294967295)::oid
+				AND objsubid=2 AND mode='ExclusiveLock' AND granted)`, r.a).Scan(&held))
+			require.True(t, held)
+		})
+		lifecycleState(t, bindingFunctionalRequestRig(t, r, base), "active", "strict")
+	})
 	repeated, err := provider.Up(t.Context())
 	require.NoError(t, err)
 	require.Empty(t, repeated)

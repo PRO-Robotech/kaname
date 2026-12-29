@@ -36,6 +36,14 @@ WITH grant_row AS (
 SELECT json_build_object(
     'status', (SELECT status FROM grant_row), 'subjects', (SELECT matched FROM subjects),
     'matched', (SELECT matched FROM contributions), 'total', (SELECT total FROM contributions),
+    -- Soft revoke keeps the historical ledger. Check the explicit withdrawal
+    -- and any remaining live grant separately from those rows.
+    'withdrawn', (SELECT status='REVOKED' AND revoked_by_user_id='$owner'
+                    AND revoked_at IS NOT NULL AND revocation_reason='REVOKE' FROM grant_row),
+    'direct_fact', EXISTS (
+        SELECT FROM ONLY kaname.relation_fact f
+        WHERE (f.object_type,f.object_id,f.subject,f.relation)=('project','$project','user:$reader','v_get')
+    ),
     'receipts', (SELECT coalesce(json_agg(json_build_object(
         'generation', generation, 'worker', worker,
         'finished_ns', (extract(epoch FROM completed_at)*1000000000)::bigint,
