@@ -42,8 +42,8 @@ class RoleOutputCasesTest(unittest.TestCase):
         return gate.verify(map(json.dumps, records), expected, actual)
 
     def test_exact_cases_and_filter(self):
-        self.assertEqual(len(gate.EXPECTED_SUBTESTS), 12)
-        self.assertEqual(len(gate.EXPECTED_CASES), 133)
+        self.assertEqual(len(gate.EXPECTED_SUBTESTS), 13)
+        self.assertEqual(len(gate.EXPECTED_CASES), 135)
         self.assertEqual(self.verify(self.events), sorted(gate.EXPECTED_CASES))
         pattern = subprocess.check_output([sys.executable, "-B", str(Path(gate.__file__)), "--pattern"],
                                           text=True).strip()
@@ -51,6 +51,7 @@ class RoleOutputCasesTest(unittest.TestCase):
             self.assertRegex(case, pattern)
             self.assertIsNone(re.search(pattern, case + "Extra"))
         self.assertIn("TestRoleGen1EnrolledWriterPublicCreateUpdate/verified-creation-history", gate.EXPECTED_CASES)
+        self.assertIn("TestRoleGen1EnrolledWriterPublicCreateUpdate/create-scope-contention-diagnostic", gate.EXPECTED_CASES)
         for queue in ("audit", "reconcile"):
             for phase in ("prepared", "active"):
                 prefix = f"TestRoleGen1EnrolledOutputSlots/{phase}/{queue}/"

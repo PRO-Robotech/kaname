@@ -6,6 +6,7 @@ package pg
 import (
 	"context"
 	"errors"
+	"log/slog"
 
 	"github.com/PRO-Robotech/kaname/internal/apps/kaname/shared"
 	"github.com/PRO-Robotech/kaname/internal/domain"
@@ -65,17 +66,21 @@ func (e *enrolledRoleMutations) open(ctx context.Context, request kaname.RoleMut
 			a.close()
 		}
 	}()
+	noteRoleCreatePhase(ctx, "open-discovery")
 	a.tx, err = conn.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead})
 	if err != nil {
 		return nil, err
 	}
+	noteRoleCreatePhase(ctx, "discover-sources")
 	a.stage, err = e.discover(ctx, a.tx, request, grantpolicy.Actor(ctx))
 	if err != nil {
 		return nil, err
 	}
+	noteRoleCreatePhase(ctx, "commit-discovery")
 	if err = a.tx.Commit(ctx); err != nil {
 		return nil, err
 	}
+	noteRoleCreatePhase(ctx, "open-writer")
 	a.tx, err = conn.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted})
 	if err != nil {
 		return nil, err
@@ -87,6 +92,11 @@ func (e *enrolledRoleMutations) open(ctx context.Context, request kaname.RoleMut
 // decision clock used to consume the program come from this very attempt.
 func (e *enrolledRoleMutations) execute(ctx context.Context, req kaname.RoleMutationRequest) (domain.Role, error) {
 	var out domain.Role
+	var trace *roleCreateTrace
+	if req.Create && slog.Default().Enabled(ctx, slog.LevelWarn) {
+		trace = new(roleCreateTrace)
+		ctx = context.WithValue(ctx, roleCreateTraceKey{}, trace)
+	}
 	err := executePreparedAttempts(ctx, func(ctx context.Context) (*enrolledRoleAttempt, error) {
 		return e.open(ctx, req)
 	}, func(ctx context.Context, a *enrolledRoleAttempt) error {
@@ -94,6 +104,7 @@ func (e *enrolledRoleMutations) execute(ctx context.Context, req kaname.RoleMuta
 		if err != nil {
 			return err
 		}
+		noteRoleCreatePhase(ctx, "prepare-effects")
 		input, err := roleSequenceInput(a.stage.request)
 		if err != nil {
 			return err
@@ -105,6 +116,7 @@ func (e *enrolledRoleMutations) execute(ctx context.Context, req kaname.RoleMuta
 				return err
 			}
 		}
+		noteRoleCreatePhase(ctx, "apply-effects")
 		actor := a.stage.enrolled.actor
 		out, err = scanRole(a.tx.QueryRow(ctx, `SELECT `+roleCols+` FROM jsonb_populate_record(NULL::kaname.roles,
 kaname._authority_role_gen1_apply_v1(jsonb_build_object('type',$1::text,'id',$2::text),$3,$4,$5,$6))`,
@@ -127,6 +139,7 @@ kaname._authority_role_gen1_apply_v1(jsonb_build_object('type',$1::text,'id',$2:
 		if err != nil {
 			return err
 		}
+		noteRoleCreatePhase(ctx, "attach-preview")
 		facts, err := e.policy.roleMutationCatalog()
 		if err != nil {
 			return err
@@ -136,9 +149,13 @@ kaname._authority_role_gen1_apply_v1(jsonb_build_object('type',$1::text,'id',$2:
 			return err
 		}
 		out = roles[0]
+		noteRoleCreatePhase(ctx, "record-effect")
 		return shared.RecordOperationEffect(ctx, a.tx)
 	})
 	if err != nil {
+		if trace != nil {
+			trace.report(ctx, err)
+		}
 		return domain.Role{}, err
 	}
 	return out, nil

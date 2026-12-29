@@ -25,8 +25,9 @@ RESERVATIONS = (
     "authority_ddl_after_role_reservation", "role_after_authority_ddl", "wrong_primary_key",
 )
 EXPECTED_SUBTESTS = {
+    "TestRoleCreateAttemptClassification": (),
     "TestRoleGen1EnrolledWriterPublicCreateUpdate": (
-        *PHASES, "verified-creation-history", *WRITERS,
+        *PHASES, "verified-creation-history", "create-scope-contention-diagnostic", *WRITERS,
         *paths(WRITERS, ("audit_outbox", "resource_reconcile_outbox")),
     ),
     "TestRoleGen1EnrolledOutputSlots": (

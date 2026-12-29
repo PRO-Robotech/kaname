@@ -4,6 +4,10 @@
 package pg_test
 
 import (
+	"bytes"
+	"encoding/json"
+	"log/slog"
+	"sync"
 	"testing"
 
 	"github.com/PRO-Robotech/corelib/operations"
@@ -21,6 +25,28 @@ import (
 	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/types/known/fieldmaskpb"
 )
+
+// Other background work can still use the process logger while the test
+// reads the diagnostic for its completed operation.
+type roleCreateLogs struct {
+	mu  sync.Mutex
+	buf bytes.Buffer
+}
+
+func (b *roleCreateLogs) Write(line []byte) (int, error) {
+	if !bytes.Contains(line, []byte("role create exhausted transaction attempts")) {
+		return len(line), nil
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.Write(line)
+}
+
+func (b *roleCreateLogs) snapshot() []byte {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return bytes.Clone(b.buf.Bytes())
+}
 
 func TestRoleGen1EnrolledWriterPublicCreateUpdate(t *testing.T) {
 	world := delegationUCFixture(t)
@@ -189,6 +215,93 @@ FROM ONLY kaname.roles WHERE id=$1`, md.GetRoleId()).Scan(&description, &verbs, 
 			require.Equal(t, 2, audits)
 		})
 	}
+
+	t.Run("create-scope-contention-diagnostic", func(t *testing.T) {
+		caller := globalOperationLogin(t, r.ctx, r.admin, r.runtime, world.owner, "ar303")
+		ops, err := kanamepg.NewOperationRepo(r.runtime, shared.NewTerminalRefusalRepo(operations.NewRepo(r.runtime, "kaname")))
+		require.NoError(t, err)
+		public := roleapp.NewHandler(roleapp.NewCreateRoleUseCase(r.repo, ops, world.source),
+			roleapp.NewUpdateRoleUseCase(r.repo, ops, world.source), nil, nil, nil).WithRoleMutationCommand(command)
+		holder, err := r.admin.Begin(r.ctx)
+		require.NoError(t, err)
+		roleFinalCleanup(t, holder)
+		var locked string
+		require.NoError(t, holder.QueryRow(r.ctx, `SELECT id FROM ONLY kaname.accounts WHERE id=$1 FOR UPDATE`, r.a).Scan(&locked))
+		require.Equal(t, r.a, locked)
+
+		var logs roleCreateLogs
+		previous := slog.Default()
+		slog.SetDefault(slog.New(slog.NewJSONHandler(&logs, &slog.HandlerOptions{Level: slog.LevelWarn})))
+		t.Cleanup(func() { slog.SetDefault(previous) })
+		request := &iamv1.CreateRoleRequest{
+			Name:           "aa07_scope_contention",
+			DefinitionTier: &iamv1.DefinitionTier{TierType: "iam.account", TierId: r.a},
+			Rules:          []*iamv1.Rule{{Module: "iam", Resources: []string{"project"}, Verbs: []string{"get"}}},
+		}
+		operation, err := public.Create(caller, request)
+		require.NoError(t, err)
+		completed := awaitOperation(t, r.ctx, ops, operation.GetId())
+		require.EqualValues(t, codes.Aborted, completed.Error.GetCode())
+		require.Equal(t, iamerr.SerializationConflictTerminalText, completed.Error.GetMessage())
+		require.Empty(t, completed.Error.GetDetails())
+		require.Nil(t, completed.Response)
+		requireResourceOperationEffect(t, r, completed.ID, false)
+		var md iamv1.CreateRoleMetadata
+		require.NoError(t, operation.GetMetadata().UnmarshalTo(&md))
+		require.NotEmpty(t, md.GetRoleId())
+		var effects []int32
+		require.NoError(t, r.admin.QueryRow(r.ctx, `SELECT ARRAY[
+		    (SELECT count(*) FROM ONLY kaname.roles WHERE id=$1 OR (name=$2 AND account_id=$3)),
+		    (SELECT count(*) FROM ONLY kaname.role_rule_selectors WHERE role_id=$1),
+		    (SELECT count(*) FROM ONLY kaname.role_verb WHERE role_id=$1),
+		    (SELECT count(*) FROM ONLY kaname.role_rule_ref WHERE role_id=$1),
+		    (SELECT count(*) FROM ONLY kaname.audit_outbox WHERE event_payload->>'resource_id'=$1),
+		    (SELECT count(*) FROM ONLY kaname.resource_reconcile_outbox WHERE object_type='iam.role' AND object_id=$1),
+		    (SELECT count(*) FROM ONLY kaname.resource_journal WHERE resource_kind='iam_role' AND resource_id=$1)
+		]::int[]`, md.GetRoleId(), request.GetName(), r.a).Scan(&effects))
+		require.Equal(t, []int32{0, 0, 0, 0, 0, 0, 0}, effects)
+		require.NoError(t, holder.Rollback(r.ctx))
+
+		type attempt struct {
+			Phase     string `json:"phase"`
+			SQLState  string `json:"sqlstate"`
+			Source    string `json:"source"`
+			ElapsedNS int64  `json:"elapsed_ns"`
+		}
+		var reported [][]attempt
+		for _, line := range bytes.Split(logs.snapshot(), []byte("\n")) {
+			var record struct {
+				Message  string    `json:"msg"`
+				Attempts []attempt `json:"attempts"`
+			}
+			if json.Unmarshal(line, &record) == nil && record.Message == "role create exhausted transaction attempts" {
+				reported = append(reported, record.Attempts)
+				require.NotContains(t, string(line), "Gen1 role definition scope is busy")
+				require.NotContains(t, string(line), operation.GetId())
+				require.NotContains(t, string(line), request.Name)
+				require.NotContains(t, string(line), r.a)
+			}
+		}
+		require.Len(t, reported, 1, "one diagnostic for the terminal operation")
+		require.Len(t, reported[0], 3)
+		for _, row := range reported[0] {
+			require.Equal(t, "reserve-role", row.Phase)
+			require.Equal(t, "40001", row.SQLState)
+			require.Equal(t, "definition-scope-busy", row.Source)
+			require.Positive(t, row.ElapsedNS)
+		}
+
+		controlRequest := &iamv1.CreateRoleRequest{
+			Name: "aa07_scope_control", DefinitionTier: request.GetDefinitionTier(), Rules: request.GetRules(),
+		}
+		control, err := public.Create(caller, controlRequest)
+		require.NoError(t, err)
+		controlResult := awaitOperation(t, r.ctx, ops, control.GetId())
+		require.Nil(t, controlResult.Error)
+		requireResourceOperationEffect(t, r, controlResult.ID, true)
+		require.NoError(t, control.GetMetadata().UnmarshalTo(&md))
+		requireRoleQueueEffects(t, world, md.GetRoleId(), controlRequest.GetName(), 1)
+	})
 	t.Run("verified-creation-history", func(t *testing.T) {
 		caller := globalOperationLogin(t, r.ctx, r.admin, r.runtime, world.owner, "ar301")
 		other := globalOperationLogin(t, r.ctx, r.admin, r.runtime, world.member, "ar302")

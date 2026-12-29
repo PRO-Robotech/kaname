@@ -82,6 +82,7 @@ func (e *enrolledRoleMutations) review(ctx context.Context, conn *pgxpool.Conn, 
 		s.enrolled.actor != grantpolicy.Actor(ctx) || s.selectorMove != nil {
 		return time.Time{}, kaname.ErrSourceUnconfirmed
 	}
+	noteRoleCreatePhase(ctx, "prepare-review")
 	p, plan, actor := e.policy, s.plan, s.enrolled.actor
 	input, err := roleSequenceInput(s.request)
 	if err != nil {
@@ -130,6 +131,7 @@ func (e *enrolledRoleMutations) review(ctx context.Context, conn *pgxpool.Conn, 
 	var entered time.Time
 	var costBytes json.RawMessage
 	id := p.bundle.Identity()
+	noteRoleCreatePhase(ctx, "reserve-role")
 	err = tx.QueryRow(ctx, `SELECT entered,cost FROM kaname._authority_role_gen1_fence_v1(
         jsonb_build_object('type',$1::text,'id',$2::text),$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17)`,
 		string(actor.Type), string(actor.ID), input, s.enrolled.physical, s.enrolled.scope, s.epochs, plan.epochs,
@@ -152,9 +154,11 @@ func (e *enrolledRoleMutations) review(ctx context.Context, conn *pgxpool.Conn, 
 	s.accessLabelMode = cost.Mode
 	w := &authorityWriteTx{population: plan.population, writeTx: &writeTx{readTx: readTx{tx: tx}},
 		fence: authorityFence{mode: kaname.AuthorityFenceGlobal, decisionAt: entered.UTC()}}
+	noteRoleCreatePhase(ctx, "hold-policy")
 	if err := p.protectPolicyPlan(ctx, w, plan); err != nil {
 		return time.Time{}, err
 	}
+	noteRoleCreatePhase(ctx, "recheck-roles-and-grants")
 	if err := s.lockMutation(ctx, w); err != nil {
 		return time.Time{}, err
 	}
@@ -174,6 +178,7 @@ func (e *enrolledRoleMutations) review(ctx context.Context, conn *pgxpool.Conn, 
 	var final time.Time
 	var scanned int
 	remaining := budget.RemainingRows()
+	noteRoleCreatePhase(ctx, "final-decision-clock")
 	err = tx.QueryRow(ctx, `SELECT decision_at,population_rows FROM kaname._authority_role_gen1_decision_clock_v1(
        jsonb_build_object('type',$1::text,'id',$2::text),$3,$4,$5,$6,$7)`,
 		string(actor.Type), string(actor.ID), input, e.runtimeOID, e.runtimeName, w.fence.decisionAt, remaining).Scan(&final, &scanned)
@@ -186,6 +191,7 @@ func (e *enrolledRoleMutations) review(ctx context.Context, conn *pgxpool.Conn, 
 	if err := p.bindPolicyPlanClock(ctx, w, plan, final, scanned, remaining); err != nil {
 		return time.Time{}, err
 	}
+	noteRoleCreatePhase(ctx, "authorize")
 	if err = w.requireActiveRole(ctx, s.request.Role, budget); err != nil {
 		return time.Time{}, err
 	}

@@ -3,6 +3,7 @@
 
 """Observe effective grants and their sources through all ready API replicas."""
 
+from collections import Counter
 from contextlib import contextmanager
 from datetime import datetime, timezone
 from http.client import HTTPException
@@ -179,6 +180,94 @@ def verify_history(pod, step, path, bearer, op_id, description):
         isinstance(row, dict) and row.get("id") == op_id and row.get("description") == description
         and row.get("done") is True and row.get("error") is None for row in history
     ), f"AA-07 {step} did not appear in resource history on {pod.alias}")
+
+
+# Match only the bounded role-create diagnostics emitted by the Gen1 writer.
+ROLE_CREATE_PHASES = {
+    "acquire-connection", "open-discovery", "discover-sources", "commit-discovery",
+    "open-writer", "prepare-review", "reserve-role", "hold-policy",
+    "recheck-roles-and-grants", "final-decision-clock", "authorize", "prepare-effects",
+    "apply-effects", "attach-preview", "record-effect", "commit",
+}
+ROLE_CREATE_SOURCES = {
+    "40001": {
+        "definition-scope-busy", "definition-scope-changed", "output-reservation-busy",
+        "audit-slot-busy", "reconcile-slot-busy", "binding-stage-changed", "role-key-busy",
+        "policy-footprint-changed", "policy-guard-missing", "full-policy-population-changed",
+        "definition-scope-changed-since-discovery", "binding-population-changed-since-discovery",
+        "policy-or-clock-changed", "binding-root-not-refreshed", "projection-busy", "serialization-conflict",
+    },
+    "40P01": {"deadlock"},
+    "P1034": {"authority-restart"},
+    "": {"aborted", "commit-rolled-back", "authority-classification-changed", "other"},
+}
+
+
+def role_create_attempts(document):
+    attempts = document.get("attempts")
+    if not isinstance(attempts, list) or len(attempts) != 3:
+        return None
+    rows = []
+    for number, row in enumerate(attempts, start=1):
+        if not isinstance(row, dict):
+            return None
+        phase, state, source = (row.get(key) for key in ("phase", "sqlstate", "source"))
+        elapsed = row.get("elapsed_ns")
+        if (not all(type(value) is str for value in (phase, state, source))
+                or phase not in ROLE_CREATE_PHASES or source not in ROLE_CREATE_SOURCES.get(state, ())
+                or type(elapsed) is not int or not 0 <= elapsed < 2**63):
+            return None
+        rows.append(((number, phase, state, source), elapsed))
+    return rows
+
+
+def report_role_create_attempts(installation, pods, since, writer):
+    """Bounded sample by pod function. It cannot establish the cause of a particular operation."""
+    deadline = time.monotonic() + 5
+    attempted = Counter()
+    durations = Counter()
+    pods_read = records = invalid = 0
+    for pod in pods:
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            break
+        try:
+            process = subprocess.run(
+                [*installation.kubectl, "logs", "pod/" + pod.name, "-c", "kaname", "--tail=1000",
+                 "--since-time=" + since.isoformat(timespec="seconds")],
+                stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True,
+                timeout=min(remaining, 2), check=False,
+            )
+        except (OSError, subprocess.SubprocessError, UnicodeError):
+            continue
+        if process.returncode != 0:
+            continue
+        pods_read += 1
+        for line in process.stdout.splitlines():
+            try:
+                document = json.loads(line)
+            except (ValueError, RecursionError):
+                continue
+            if not isinstance(document, dict) or document.get("msg") != "role create exhausted transaction attempts":
+                continue
+            rows = role_create_attempts(document)
+            if rows is None:
+                invalid += 1
+                continue
+            records += 1
+            for attempt, elapsed in rows:
+                key = (pod is writer, *attempt)
+                attempted[key] += 1
+                durations[key] += elapsed
+    data = {"scope": "pod-window", "operation_correlated": False, "tail_limit": 1000,
+            "pods_read": pods_read, "pods_expected": len(pods),
+            "records": records, "invalid_records": invalid,
+            "attempts": [
+                {"writer_pod": origin, "attempt": number, "phase": phase, "sqlstate": state, "source": source,
+                 "count": count, "elapsed_ns": durations[origin, number, phase, state, source]}
+                for (origin, number, phase, state, source), count in sorted(attempted.items())
+            ]}
+    print("AA-07 role create transaction diagnostics " + json.dumps(data, sort_keys=True), file=sys.stderr, flush=True)
 
 
 def create_project_read_role(writer, reader, account, bearer, name):
@@ -358,7 +447,12 @@ def run(pods, env, mailbox, installation, phase, account, owner, owner_id):
                 and project_http(pod, "neighbor owner control", control, neighbor) == 200,
                 "AA-07 owner controls did not read both protected resources")
 
-    grant_role = create_project_read_role(c, d, account, owner, "aa07_read_" + suffix)
+    role_started = datetime.now(timezone.utc)
+    try:
+        grant_role = create_project_read_role(c, d, account, owner, "aa07_read_" + suffix)
+    except journey.Failed:
+        report_role_create_attempts(installation, pods, role_started, c)
+        raise
     evidence = Evidence()
     privilege_path = BINDINGS + ":listSubjectPrivileges?" + urlencode({
         "subjectType": "user", "subjectId": reader_id, "pageSize": 1000,

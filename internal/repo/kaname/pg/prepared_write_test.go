@@ -227,3 +227,26 @@ func TestPolicyAuthorityAlwaysRollsBack(t *testing.T) {
 		})
 	}
 }
+
+func TestRoleCreateAttemptClassification(t *testing.T) {
+	for message, want := range map[string]string{
+		"Gen1 role definition scope differs from discovery":   "definition-scope-changed-since-discovery",
+		"Gen1 role binding population differs from discovery": "binding-population-changed-since-discovery",
+		"Gen1 role policy population or final clock changed":  "policy-or-clock-changed",
+		"Gen1 role binding root clock was not refreshed":      "binding-root-not-refreshed",
+		"Gen1 role projection handoff is busy":                "projection-busy",
+		"Gen1 role projection row busy":                       "projection-busy",
+		"Gen1 role definition scope is busy":                  "definition-scope-busy",
+		"unclassified database message":                       "serialization-conflict",
+	} {
+		failure := &pgconn.PgError{Code: "40001", Message: message}
+		for _, err := range []error{failure, iamerr.Wrapf(iamerr.ErrAborted, "%w", failure)} {
+			state, source := classifyRoleCreateAttempt(err)
+			require.Equal(t, "40001", state)
+			require.Equal(t, want, source)
+		}
+	}
+	state, source := classifyRoleCreateAttempt(iamerr.ErrAborted)
+	require.Empty(t, state)
+	require.Equal(t, "aborted", source)
+}

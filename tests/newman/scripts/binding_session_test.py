@@ -5,6 +5,7 @@
 """Check AA-07 and AA-08 topology, API outcomes and evidence."""
 
 from contextlib import ExitStack, contextmanager, redirect_stderr, redirect_stdout
+from datetime import datetime, timezone
 from importlib.util import module_from_spec, spec_from_file_location
 from io import StringIO
 import json
@@ -58,6 +59,47 @@ class ReplacementTest(unittest.TestCase):
                       {"a": "source", "b": "peer1", "c": "peer2"}):
             with self.subTest(after=after), self.assertRaises(journey.Failed):
                 active.select_replacement(initial, after, original)
+
+
+class RoleCreateDiagnosticTest(unittest.TestCase):
+    def test_separate_discovery_from_reservation(self):
+        for source in ("definition-scope-changed-since-discovery", "binding-population-changed-since-discovery",
+                       "policy-or-clock-changed", "binding-root-not-refreshed", "projection-busy"):
+            attempt = {"phase": "reserve-role", "sqlstate": "40001", "source": source, "elapsed_ns": 11}
+            with self.subTest(source=source):
+                records = access.role_create_attempts({"attempts": [attempt] * 3})
+                self.assertEqual(records, [((i, "reserve-role", "40001", source), 11) for i in (1, 2, 3)])
+                self.assertIsNone(access.role_create_attempts({"attempts": [dict(attempt, sqlstate="40P01")] * 3}))
+
+    def test_collects_only_closed_attempts_from_current_pods(self):
+        since = datetime(2026, 12, 27, 1, 2, 3, tzinfo=timezone.utc)
+        installation = SimpleNamespace(kubectl=["kubectl", "--context", "kind-synthetic"])
+        pods = [SimpleNamespace(name=f"private-pod-{index}") for index in range(3)]
+        attempt = {"phase": "reserve-role", "sqlstate": "40001", "source": "definition-scope-busy", "elapsed_ns": 12}
+        message = {"msg": "role create exhausted transaction attempts", "operation": "private-id",
+                   "attempts": [attempt, attempt, attempt]}
+        invalid = {**message, "attempts": [attempt, {**attempt, "source": "private-text"}, attempt]}
+        log = "\n".join(json.dumps(doc) for doc in (message, invalid, {"msg": "private unrelated"}))
+        failure = access.subprocess.TimeoutExpired(cmd="private-command", timeout=1)
+        stderr = StringIO()
+        with (patch.object(access.subprocess, "run", side_effect=[
+                SimpleNamespace(returncode=0, stdout=log), failure, SimpleNamespace(returncode=0, stdout=""),
+        ]) as run, redirect_stderr(stderr)):
+            access.report_role_create_attempts(installation, pods, since, pods[0])
+        commands = [call.args[0] for call in run.call_args_list]
+        self.assertEqual(len(commands), 3)
+        for command, pod in zip(commands, pods, strict=True):
+            self.assertIn("pod/" + pod.name, command)
+            self.assertIn("--since-time=2026-12-27T01:02:03+00:00", command)
+        self.assertNotIn("private", stderr.getvalue())
+        prefix = "AA-07 role create transaction diagnostics "
+        self.assertTrue(stderr.getvalue().startswith(prefix))
+        self.assertEqual(json.loads(stderr.getvalue().removeprefix(prefix)),
+                         {"scope": "pod-window", "operation_correlated": False, "tail_limit": 1000,
+                          "pods_read": 2, "pods_expected": 3,
+                          "records": 1, "invalid_records": 1, "attempts": [
+                              {**attempt, "attempt": number, "count": 1, "writer_pod": True} for number in (1, 2, 3)
+                          ]})
 
 
 class OperationDiagnosticTest(unittest.TestCase):
