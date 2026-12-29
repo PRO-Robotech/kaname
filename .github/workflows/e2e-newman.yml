@@ -2730,7 +2730,8 @@ jobs:
         run: |
           set -euo pipefail
           # Каждый процесс поднимает свою PostgreSQL в TestMain.
-          # У отдельной группы 213 собственная схема для Down и проверки границ бюджета.
+          # Три долгие проверки перехода схемы и рождения проекта идут вместе с 213.
+          # Это выравнивает длительность групп. Список подслучаев проверяется по журналу своей группы.
           left_cases=(
             TestBindingProjectRejectedProjection
             TestBindingProjectionCapability
@@ -2742,7 +2743,6 @@ jobs:
             TestBindingVerificationLockedSuffix
             TestBindingVerificationLostLease
             TestBindingVerificationMigrationDrift
-            TestBindingVerificationMigrationLiveConsumer
             TestBindingInviteConfirmationMigrationErrors
             TestBindingAccountCreateConcurrentJournalRead
             TestBindingAccountCreateMigrationRoundTrip
@@ -2762,7 +2762,6 @@ jobs:
             TestBindingProjectInviteConfirmationV3
             TestBindingVerificationRefusesUnprovenInterval
             TestBindingVerificationSharedBudget
-            TestBindingVerificationMigrationRoundTrip
             TestBindingVerificationMigrationErrors
             TestBindingAccountCreateMigrationErrors
             TestBindingDeltaCapabilityBudget
@@ -2770,13 +2769,15 @@ jobs:
             TestBindingAccountCreateJournalContention
             TestBindingAccountCreateIndexDriftAtEntry
             TestBindingAccountCreateMigrationWithoutJournalPrimaryKey
-            TestBindingProjectBirthRequiresFreshSnapshot
             TestBindingProjectBirthSharesRegistrationContinuationBudget
             TestBindingRestoredP8Obligations
             TestBindingFullPublicationMixedInterval
             TestBindingPublicationFullMigrationRoundTrip
           )
           target_cases=(
+            TestBindingVerificationMigrationLiveConsumer
+            TestBindingVerificationMigrationRoundTrip
+            TestBindingProjectBirthRequiresFreshSnapshot
             TestBindingTargetProjectBudgetFailureClasses
             TestBindingTargetProjectCatalog
             TestBindingTargetProjectCatalogStopsFullFallback
