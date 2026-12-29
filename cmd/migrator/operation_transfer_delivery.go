@@ -51,7 +51,7 @@ func (r operationLiveTransferRequest) sealAfterDeliveryDrain(ctx context.Context
 	if err := drainOperationDeliveries(ctx, tx); err != nil {
 		return err
 	}
-	state, receipt, err := loadOperationTransfer(ctx, tx, expected, r.binding, r.seal, false, false, true)
+	state, receipt, err := loadOperationTransfer(ctx, tx, expected, r.binding, r.seal, false, false, transferLive)
 	if err != nil {
 		return err
 	}

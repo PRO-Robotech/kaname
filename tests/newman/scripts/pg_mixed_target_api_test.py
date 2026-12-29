@@ -3,7 +3,7 @@
 
 """Check the mixed-version project witness without a Kind cluster."""
 
-from contextlib import redirect_stderr, redirect_stdout
+from contextlib import ExitStack, redirect_stderr, redirect_stdout
 from copy import deepcopy
 import hashlib
 from importlib import import_module
@@ -34,6 +34,7 @@ STATE = {
                "foreign": {"user": "usr" + "f" * 17, "token": "opaque-foreign-bearer"}},
 }
 OWNER, MEMBER, OUTSIDER = (STATE["actors"][who] for who in ("owner", "member", "foreign"))
+UNSAFE_TEXT = "https://example.invalid/private-state\nopaque-token prj00000000000000000"
 
 
 class Front:
@@ -44,6 +45,7 @@ class Front:
                         "grantedByUserId": OWNER["user"], "status": "ACTIVE"}
         self.allowed = False
         self.swallow_revoke = False
+        self.minimal = False
         self.project_override = {}
         self.receipt = {}
 
@@ -80,11 +82,133 @@ class Front:
                                 revocationReason="REVOCATION_REASON_REVOKE")
             if not self.swallow_revoke:
                 self.allowed = False
-            return 200, {"id": "iop123", "done": True, "response": {**self.binding, "@type": api.BINDING_TYPE}}
+            result = api.EMPTY_RECEIPT if self.minimal else {**self.binding, "@type": api.BINDING_TYPE}
+            return 200, {"id": "iop123", "done": True, "response": result}
         raise AssertionError(path)
 
 
 class TargetProjectTest(unittest.TestCase):
+    def check_cli_failure(self, action, fields, *, handoff=None):
+        stdout, stderr = StringIO(), StringIO()
+        args = [action, RUN, "/synthetic/state", "/synthetic/pki", "19098"]
+        if action == "fixture":
+            args += ["--lane", "19100", "--issuance", "19096", "--mailbox", "18025",
+                     "--client-run", "0fedcba54321"]
+        elif action == "access":
+            args += ["--expect", "denied"]
+        if handoff is None:
+            handoff = json.dumps(FIXTURE)
+        with redirect_stdout(stdout), redirect_stderr(stderr), patch.object(sys, "stdin", StringIO(handoff)):
+            self.assertEqual(api.main(args), 1)
+        self.assertEqual(stdout.getvalue(), "")
+        self.assertEqual(stderr.getvalue(), f"Kind target project {action} failed ({fields})\n")
+
+    def test_fixture_failures_report_the_exact_stage_without_exception_text(self):
+        owner = {"accounts": [{"accountId": FIXTURE["account"], "roles": ["owner"]}]}
+        foreign = {"accounts": [{"accountId": FOREIGN["accountId"], "roles": ["owner"]}]}
+        for stage, kind, target, method, error in (
+            ("endpoints", "io", api, "PodFront", OSError(UNSAFE_TEXT)),
+            ("actors", "unexpected", api, "new_actor", RuntimeError(UNSAFE_TEXT)),
+            ("accounts", "check", api.rights, "owned_account", api.rights.CheckFailed(UNSAFE_TEXT)),
+            ("membership", "operation accept_http=200 poll_http=503 rpc_status=14",
+             api.probe, "_active_membership", api.rights.OperationFailed(UNSAFE_TEXT, 200, 503, 14, False)),
+            ("projects", "timeout", api, "create_project", TimeoutError(UNSAFE_TEXT)),
+            ("baseline-access", "check http=500", api, "observe_access",
+             api.ProofFailed(UNSAFE_TEXT, http_status=500)),
+            ("role", "check", api.probe, "_role", api.rights.CheckFailed(UNSAFE_TEXT)),
+            ("grant-create", "operation", api.rights, "create",
+             api.rights.OperationFailed(UNSAFE_TEXT, 600, UNSAFE_TEXT, 17, False)),
+            ("grant-read", "check", api, "check_binding", api.ProofFailed(UNSAFE_TEXT)),
+            ("state-write", "io", api, "state_file", OSError(UNSAFE_TEXT)),
+        ):
+            with self.subTest(stage=stage), ExitStack() as mocks:
+                front = Front()
+                fixtures = (
+                    (api, "PodFront", {"return_value": front}),
+                    (api.rights, "LaneHttp", {}),
+                    (api.rights, "Mailbox", {}),
+                    (api, "new_actor", {"side_effect": ((OWNER, owner), (MEMBER, {}), (OUTSIDER, foreign))}),
+                    (api.probe, "_active_membership", {}),
+                    (api, "create_project", {"side_effect": (TARGET, SIBLING, FOREIGN)}),
+                    (api.probe, "_role", {"return_value": FIXTURE["role"]}),
+                    (api.rights, "create", {"return_value": front.binding}),
+                )
+                for module, name, mock_args in fixtures:
+                    if (module, name) != (target, method):
+                        mocks.enter_context(patch.object(module, name, **mock_args))
+                fail = mocks.enter_context(patch.object(target, method, side_effect=error))
+                self.check_cli_failure("fixture", f"stage={stage} kind={kind}")
+                fail.assert_called_once()
+
+    def test_fixture_ceremony_reports_distinct_stages(self):
+        for stage, target, method in (
+            ("register", api.ceremony, "new_human"),
+            ("mfa", api.ceremony, "enroll_second_factor"),
+            ("oauth-authorize", api.ceremony, "authorize"),
+            ("oauth-exchange", Front, "http"),
+        ):
+            with self.subTest(stage=stage), ExitStack() as mocks:
+                front = Front()
+                mocks.enter_context(patch.object(api, "PodFront", return_value=front))
+                mocks.enter_context(patch.object(api.rights, "LaneHttp"))
+                mocks.enter_context(patch.object(api.rights, "Mailbox"))
+                for name, result in (
+                    ("new_human", ("opaque-session", OWNER["user"])),
+                    ("enroll_second_factor", ("opaque-session", "unused")),
+                    ("authorize", ("opaque-code", "opaque-verifier")),
+                ):
+                    if name != method:
+                        mocks.enter_context(patch.object(api.ceremony, name, return_value=result))
+                fail = mocks.enter_context(patch.object(target, method, create=True, side_effect=OSError(UNSAFE_TEXT)))
+                if target is Front:
+                    front.issuance = "https://example.invalid"
+                self.check_cli_failure("fixture", f"stage={stage} kind=io")
+                fail.assert_called_once()
+
+    def test_access_failure_does_not_confuse_transport_with_denial(self):
+        path = f"{api.rights.PROJECTS}/{TARGET['id']}"
+        for response, fields in (
+            (OSError(UNSAFE_TEXT), "kind=io"),
+            (api.recovery.rights.CheckFailed(UNSAFE_TEXT), "kind=check"),
+            ((503, {"code": 14, "message": UNSAFE_TEXT}), "kind=check http=503"),
+            ((UNSAFE_TEXT, {"code": 7}), "kind=check"),
+        ):
+            with self.subTest(fields=fields):
+                front = Front()
+                front.project_override[(path, MEMBER["token"])] = response
+                with patch.object(api, "read_state", return_value=STATE), patch.object(api, "PodFront", return_value=front):
+                    self.check_cli_failure("access", f"stage=access-check {fields}")
+                self.assertEqual(len(front.project_calls), 4)
+        self.check_cli_failure("access", "stage=handoff-read kind=json", handoff=UNSAFE_TEXT)
+        with patch.object(api, "read_state", side_effect=OSError(UNSAFE_TEXT)):
+            self.check_cli_failure("access", "stage=state-read kind=io")
+
+    def test_revocation_failure_reports_last_required_step_without_retrying(self):
+        for stage, expected, receipt, stale_access in (
+            ("revoke-operation", "kind=operation accept_http=200 poll_http=200 rpc_status=10",
+             {"error": {"code": 10, "message": UNSAFE_TEXT}}, False),
+            ("revoke-receipt", "kind=check", {"response": {"@type": UNSAFE_TEXT}}, False),
+            ("revoked-binding", "kind=check", {"response": api.EMPTY_RECEIPT}, False),
+            ("post-revoke-access", "kind=check http=200", {}, True),
+        ):
+            with self.subTest(stage=stage):
+                front = Front()
+                front.allowed = True
+                front.minimal = True
+                front.swallow_revoke = stale_access
+                if receipt:
+                    front.receipt = {"id": "iop123", "done": True, **receipt}
+                with patch.object(api, "read_state", return_value=STATE), patch.object(api, "PodFront", return_value=front):
+                    self.check_cli_failure("revoke", f"stage={stage} {expected}")
+                self.assertEqual(front.revoke_calls, 1)
+
+    def test_cli_argument_errors_do_not_echo_arguments(self):
+        stderr = StringIO()
+        with redirect_stderr(stderr), self.assertRaises(SystemExit) as failure:
+            api.main(["access", RUN, "/synthetic/state", "/synthetic/pki", UNSAFE_TEXT])
+        self.assertEqual(failure.exception.code, 2)
+        self.assertEqual(stderr.getvalue(), "Kind target project failed (stage=arguments kind=check)\n")
+
     def test_exact_project_grant_before_during_and_after_revoke(self):
         front = Front()
         api.observe_access(front, STATE, False)
@@ -174,6 +298,35 @@ class TargetProjectTest(unittest.TestCase):
                     api.revoke(front, STATE)
                 self.assertEqual(front.revoke_calls, 1)
                 self.assertEqual(len(front.project_calls), 6)
+
+    def test_empty_owner_receipt_still_requires_the_exact_revoked_binding_and_real_denial(self):
+        front = Front()
+        front.allowed = front.minimal = True
+        api.revoke(front, STATE)
+        self.assertEqual(front.revoke_calls, 1)
+        self.assertEqual(front.binding["status"], "REVOKED")
+        self.assertEqual(len(front.project_calls), 12)
+        self.assertFalse(front.allowed)
+
+        for bad in (api.EMPTY_RECEIPT, {"@type": api.EMPTY_RECEIPT["@type"]},
+                    dict(api.EMPTY_RECEIPT, value={"unexpected": True}),
+                    dict(api.EMPTY_RECEIPT, id=FIXTURE["binding"]), {"@type": api.BINDING_TYPE}):
+            with self.subTest(bad=bad):
+                front = Front()
+                front.allowed = True
+                # A successful receipt alone leaves the pre-existing ACTIVE row.
+                front.receipt = {"id": "iop123", "done": True, "response": bad}
+                with self.assertRaises(api.ProofFailed):
+                    api.revoke(front, STATE)
+                self.assertEqual(front.revoke_calls, 1)
+
+        front = Front()
+        front.allowed = front.swallow_revoke = front.minimal = True
+        with self.assertRaises(api.ProofFailed):
+            api.revoke(front, STATE)
+        self.assertEqual(front.revoke_calls, 1)
+        self.assertEqual(front.binding["status"], "REVOKED")
+        self.assertEqual(len(front.project_calls), 10)
 
     def test_completed_revocation_does_not_accept_a_stale_allow(self):
         front = Front()

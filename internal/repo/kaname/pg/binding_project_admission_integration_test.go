@@ -400,7 +400,9 @@ func newBindingProjectAdmission(t *testing.T, contract int) bindingProjectAdmiss
 	plans, err := authzmodel.New(r.bundle.ModelSource())
 	bindingProjectAdmissionOK(t, "load project read model", err)
 	primary := kanamepg.NewPrimaryAccountDecisions(pool, plans)
-	handler := bindingapp.NewHandler(create, nil, nil, nil, nil, nil, nil).WithRevoke(revoke)
+	getBinding := bindingapp.NewGetAccessBindingUseCase(primary.PublicViews(r.repo)).
+		WithRelationStore(door, logger).WithRelationQueries(door)
+	handler := bindingapp.NewHandler(create, nil, getBinding, nil, nil, nil, nil).WithRevoke(revoke)
 	handler.EnableBindingTiming()
 	return bindingProjectAdmission{
 		records: sink.records,
@@ -616,10 +618,27 @@ func (f bindingProjectAdmission) exercise(t *testing.T, arm, entry string, first
 		f.checkCreationCensus(t, arm, created.GetId(), op.GetId())
 	}
 
+	get := &iamv1.GetAccessBindingRequest{AccessBindingId: created.GetId()}
+	active, err := f.handler.Get(owner, get)
+	bindingProjectAdmissionOK(t, "read active binding as its owner", err)
+	require.True(t, active.GetId() == created.GetId() && active.GetStatus() == iamv1.AccessBinding_ACTIVE &&
+		active.GetGrantedByUserId() == f.author, "owner read confirms the active binding before revoke")
 	revoke, err := f.handler.Revoke(owner, &iamv1.RevokeAccessBindingRequest{AccessBindingId: created.GetId()})
 	bindingProjectAdmissionOK(t, "public Revoke RPC handler", err)
 	bindingProjectAdmissionWait(t, owner, f.ops, revoke.GetId())
 	cleanup = ""
+	// Exercise the same public receipt and resource read as mixed-version
+	// Kind. A minimal owner receipt confirms the operation only.
+	receipt, err := shared.PublicOperationHandler(readerOfOps).Get(owner, &operationpb.GetOperationRequest{OperationId: revoke.GetId()})
+	bindingProjectAdmissionOK(t, "read completed public revocation", err)
+	require.True(t, receipt.GetId() == revoke.GetId() && receipt.GetDone() && receipt.GetError() == nil &&
+		receipt.GetResponse().MessageIs(&emptypb.Empty{}), "minimal public receipt of the completed revocation")
+	current, err := f.handler.Get(owner, get)
+	bindingProjectAdmissionOK(t, "read revoked binding as its owner", err)
+	require.True(t, current.GetId() == created.GetId() && current.GetStatus() == iamv1.AccessBinding_REVOKED &&
+		current.GetGrantedByUserId() == f.author && current.GetRevokedByUserId() == f.author &&
+		current.GetRevokedAt() != nil && current.GetRevocationReason() == iamv1.AccessBinding_REVOCATION_REASON_REVOKE,
+		"owner read confirms the original grant and its explicit revocation")
 	var revoked, historicalContribution bool
 	bindingProjectAdmissionOK(t, "read durable revocation", f.rig.runtime.QueryRow(owner, `
 		SELECT EXISTS (

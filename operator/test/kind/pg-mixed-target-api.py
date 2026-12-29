@@ -5,6 +5,8 @@
 """Check a single project grant through explicitly selected Kind API pods."""
 
 import argparse
+from contextlib import contextmanager
+from http.client import HTTPException
 from importlib import import_module
 import json
 import os
@@ -18,9 +20,11 @@ import binding_probe_fixture as probe
 
 rights = probe.rights
 ceremony = rights.ceremony
-PodFront = import_module("pg-recovery-account-create").PodFront
+recovery = import_module("pg-recovery-account-create")
+PodFront = recovery.PodFront
 HOST = "kaname.example.test"
 BINDING_TYPE = "type.googleapis.com/kaname.cloud.iam.v1.AccessBinding"
+EMPTY_RECEIPT = {"@type": "type.googleapis.com/google.protobuf.Empty", "value": {}}
 PREFIXES = {"binding": "acb", "account": "acc", "project": "prj", "role": "rol", "member": "usr"}
 OPERATION_SECONDS = 25
 
@@ -28,10 +32,66 @@ OPERATION_SECONDS = 25
 class ProofFailed(Exception):
     """A diagnostic without service response text or synthetic credentials."""
 
+    def __init__(self, message, *, http_status=None):
+        super().__init__(message)
+        self.http_status = http_status
 
-def require(condition, message):
+
+class StageFailed(ProofFailed):
+    def __init__(self, stage, failure):
+        super().__init__(stage)
+        self.stage = stage
+        self.failure = failure
+
+
+class ProofArguments(argparse.ArgumentParser):
+    def error(self, message):
+        # argparse errors can quote arbitrary arguments.
+        self.exit(2, "Kind target project failed (stage=arguments kind=check)\n")
+
+
+@contextmanager
+def failure_stage(stage):
+    """Record a fixed stage without exposing messages from shared helpers."""
+    try:
+        yield
+    except StageFailed:
+        raise
+    except Exception as error:
+        raise StageFailed(stage, error) from None
+
+
+def failure_fields(error):
+    if isinstance(error, rights.OperationFailed):
+        fields = ["kind=operation"]
+        for name, value, low, high in (
+            ("accept_http", error.accept_http, 100, 599),
+            ("poll_http", error.poll_http, 100, 599),
+            ("rpc_status", error.rpc_status, 0, 16),
+        ):
+            if type(value) is int and low <= value <= high:
+                fields.append(f"{name}={value}")
+        return " ".join(fields)
+    if isinstance(error, ProofFailed):
+        status = error.http_status
+        if type(status) is int and 100 <= status <= 599:
+            return f"kind=check http={status}"
+        return "kind=check"
+    # The probe and PodFront load binding-rights as distinct modules.
+    if isinstance(error, (rights.CheckFailed, recovery.rights.CheckFailed) + ceremony.FINDINGS):
+        return "kind=check"
+    if isinstance(error, json.JSONDecodeError):
+        return "kind=json"
+    if isinstance(error, TimeoutError):
+        return "kind=timeout"
+    if isinstance(error, (OSError, HTTPException)):
+        return "kind=io"
+    return "kind=unexpected"
+
+
+def require(condition, message, *, http_status=None):
     if not condition:
-        raise ProofFailed(message)
+        raise ProofFailed(message, http_status=http_status)
 
 
 def email_for(run, actor):
@@ -71,30 +131,35 @@ def read_state(directory, run, handoff):
 def public_bearer(front, client, session, user, level):
     # The client registered by pg_signing_seed_client has auth method `none`.
     redirect = f"https://{HOST}/k07/callback"
-    code, verifier = ceremony.authorize(front, client, redirect, session)
-    status, _, raw = front.http(front.issuance + "/iam/v1/token", method="POST", form={
-        "grant_type": "authorization_code", "client_id": client, "code": code,
-        "code_verifier": verifier, "redirect_uri": redirect,
-    })
-    require(status == 200, "Synthetic public OAuth exchange was rejected")
-    bearer = json.loads(raw).get("access_token")
-    require(isinstance(bearer, str) and bearer, "Synthetic public OAuth exchange had no bearer")
-    claims = ceremony.token_claims(bearer)
-    require(claims.get("sub") == user and str(claims.get("acr")) == level
-            and claims.get("kaname_principal_type") == "user",
-            "Synthetic OAuth identity or assurance level differed")
+    with failure_stage("oauth-authorize"):
+        code, verifier = ceremony.authorize(front, client, redirect, session)
+    with failure_stage("oauth-exchange"):
+        status, _, raw = front.http(front.issuance + "/iam/v1/token", method="POST", form={
+            "grant_type": "authorization_code", "client_id": client, "code": code,
+            "code_verifier": verifier, "redirect_uri": redirect,
+        })
+        require(status == 200, "Synthetic public OAuth exchange was rejected", http_status=status)
+        bearer = json.loads(raw).get("access_token")
+        require(isinstance(bearer, str) and bearer, "Synthetic public OAuth exchange had no bearer")
+        claims = ceremony.token_claims(bearer)
+        require(claims.get("sub") == user and str(claims.get("acr")) == level
+                and claims.get("kaname_principal_type") == "user",
+                "Synthetic OAuth identity or assurance level differed")
     return bearer
 
 
 def new_actor(front, lane, mailbox, client, run, actor):
     email = email_for(run, actor)
-    session, user = ceremony.new_human(lane, mailbox, email, "A1!" + secrets.token_urlsafe(24))
-    require(rights.resource_id(user, "usr"), "Synthetic registration returned an invalid user ID")
+    with failure_stage("register"):
+        session, user = ceremony.new_human(lane, mailbox, email, "A1!" + secrets.token_urlsafe(24))
+        require(rights.resource_id(user, "usr"), "Synthetic registration returned an invalid user ID")
     level = "2" if actor == "owner" else "1"
     if level == "2":
-        session, _ = ceremony.enroll_second_factor(lane, session)
+        with failure_stage("mfa"):
+            session, _ = ceremony.enroll_second_factor(lane, session)
     bearer = public_bearer(front, client, session, user, level)
-    identity = rights.who_am_i(front, bearer, user, email)
+    with failure_stage("actor-identity"):
+        identity = rights.who_am_i(front, bearer, user, email)
     return {"user": user, "token": bearer}, identity
 
 
@@ -111,10 +176,10 @@ def check_project(front, project, bearer, allowed):
     status, row = front.json("GET", path, bearer, timeout=10)
     if allowed:
         require(status == 200 and all(row.get(key) == value for key, value in project.items()),
-                f"The protected project did not confirm access (HTTP {status})")
+                "The protected project did not confirm access", http_status=status)
     else:
         require(probe._permission_denial(status, row) and "accountId" not in row,
-                f"The protected project did not explicitly deny access (HTTP {status})")
+                "The protected project did not explicitly deny access", http_status=status)
 
 
 def observe_access(front, state, allowed):
@@ -146,57 +211,71 @@ def check_binding(row, ids, owner, status):
 
 
 def create_fixture(front, lane, mailbox, run, client):
-    try:
+    with failure_stage("actors"):
         owner, owned = new_actor(front, lane, mailbox, client, run, "owner")
         member, _ = new_actor(front, lane, mailbox, client, run, "member")
         outsider, other = new_actor(front, lane, mailbox, client, run, "foreign")
-    except ProofFailed:
-        raise
-    except Exception:
-        # Shared ceremony helpers may embed service response bodies in their errors.
-        raise ProofFailed("Synthetic registration, MFA or public OAuth failed") from None
-    require(len({owner["user"], member["user"], outsider["user"]}) == 3, "Synthetic identities must be distinct")
-    account, foreign_account = rights.owned_account(owned), rights.owned_account(other)
-    require(rights.resource_id(account, "acc") and rights.resource_id(foreign_account, "acc")
-            and account != foreign_account, "Synthetic owner accounts must be distinct")
-    bearer = owner["token"]
-    probe._active_membership(front, bearer, account, member["user"], email_for(run, "member"))
-    target = create_project(front, bearer, account, f"aa-{run}-target")
-    sibling = create_project(front, bearer, account, f"aa-{run}-sibling")
-    foreign = create_project(front, outsider["token"], foreign_account, f"aa-{run}-foreign")
-    require(len({target["id"], sibling["id"], foreign["id"]}) == 3, "Synthetic project controls must be distinct")
+    with failure_stage("accounts"):
+        require(len({owner["user"], member["user"], outsider["user"]}) == 3,
+                "Synthetic identities must be distinct")
+        account, foreign_account = rights.owned_account(owned), rights.owned_account(other)
+        require(rights.resource_id(account, "acc") and rights.resource_id(foreign_account, "acc")
+                and account != foreign_account, "Synthetic owner accounts must be distinct")
+        bearer = owner["token"]
+    with failure_stage("membership"):
+        probe._active_membership(front, bearer, account, member["user"], email_for(run, "member"))
+    with failure_stage("projects"):
+        target = create_project(front, bearer, account, f"aa-{run}-target")
+        sibling = create_project(front, bearer, account, f"aa-{run}-sibling")
+        foreign = create_project(front, outsider["token"], foreign_account, f"aa-{run}-foreign")
+        require(len({target["id"], sibling["id"], foreign["id"]}) == 3,
+                "Synthetic project controls must be distinct")
     state = {"run": run, "actors": {"owner": owner, "member": member, "foreign": outsider},
              "projects": [target, sibling, foreign]}
-    observe_access(front, state, False)
-    role = probe._role(front, account, bearer, run)
-    ids = {"account": account, "project": target["id"], "role": role, "member": member["user"]}
-    body = grant_body(ids)
-    binding = rights.create(front, "accessBindings", bearer, body, {"filter": f'role="{role}"'},
-                            {**body, "status": "ACTIVE"}, OPERATION_SECONDS)
-    ids = public_fixture({**ids, "binding": binding.get("id")})
-    check_binding(rights.get(front, f"{rights.BINDINGS}/{ids['binding']}", bearer), ids, owner["user"], "ACTIVE")
+    with failure_stage("baseline-access"):
+        observe_access(front, state, False)
+    with failure_stage("role"):
+        role = probe._role(front, account, bearer, run)
+    with failure_stage("grant-create"):
+        ids = {"account": account, "project": target["id"], "role": role, "member": member["user"]}
+        body = grant_body(ids)
+        binding = rights.create(front, "accessBindings", bearer, body, {"filter": f'role="{role}"'},
+                                {**body, "status": "ACTIVE"}, OPERATION_SECONDS)
+        ids = public_fixture({**ids, "binding": binding.get("id")})
+    with failure_stage("grant-read"):
+        check_binding(rights.get(front, f"{rights.BINDINGS}/{ids['binding']}", bearer), ids, owner["user"], "ACTIVE")
     state["fixture"] = ids
     return state
 
 
 def revoke(front, state):
-    ids = state["fixture"]
-    owner = state["actors"]["owner"]
-    bearer, user = owner["token"], owner["user"]
-    who = rights.who_am_i(front, bearer, user, email_for(state["run"], "owner"))
-    require(rights.owned_account(who) == ids["account"], "The revoker did not own the synthetic account")
+    with failure_stage("revoke-owner"):
+        ids = state["fixture"]
+        owner = state["actors"]["owner"]
+        bearer, user = owner["token"], owner["user"]
+        who = rights.who_am_i(front, bearer, user, email_for(state["run"], "owner"))
+        require(rights.owned_account(who) == ids["account"], "The revoker did not own the synthetic account")
     path = f"{rights.BINDINGS}/{ids['binding']}"
-    check_binding(rights.get(front, path, bearer), ids, user, "ACTIVE")
-    observe_access(front, state, True)
-    _, result = rights.operation(front, "POST", path + ":revoke", bearer, {}, time.monotonic() + OPERATION_SECONDS)
-    require(result.get("@type") == BINDING_TYPE, "Revocation returned an unexpected operation result")
-    check_binding(result, ids, user, "REVOKED")
-    check_binding(rights.get(front, path, bearer), ids, user, "REVOKED")
-    observe_access(front, state, False)
+    with failure_stage("active-binding"):
+        check_binding(rights.get(front, path, bearer), ids, user, "ACTIVE")
+    with failure_stage("pre-revoke-access"):
+        observe_access(front, state, True)
+    with failure_stage("revoke-operation"):
+        _, result = rights.operation(front, "POST", path + ":revoke", bearer, {}, time.monotonic() + OPERATION_SECONDS)
+    with failure_stage("revoke-receipt"):
+        # A minimal successful receipt still requires the exact owner read
+        # and the recipient's loss of access below.
+        if result != EMPTY_RECEIPT:
+            require(result.get("@type") == BINDING_TYPE, "Revocation returned an unexpected operation result")
+            check_binding(result, ids, user, "REVOKED")
+    with failure_stage("revoked-binding"):
+        check_binding(rights.get(front, path, bearer), ids, user, "REVOKED")
+    with failure_stage("post-revoke-access"):
+        observe_access(front, state, False)
 
 
 def main(argv=None):
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = ProofArguments(description=__doc__)
     parser.add_argument("action", choices=("fixture", "access", "revoke"))
     parser.add_argument("run")
     parser.add_argument("directory", type=Path)
@@ -209,35 +288,43 @@ def main(argv=None):
     parser.add_argument("--expect", choices=("allowed", "denied"))
     args = parser.parse_args(argv)
     try:
-        require(re.fullmatch(r"[0-9a-f]{12}", args.run) and 0 < args.rest < 65536,
-                "Invalid test run or public REST port")
-        if args.action == "fixture":
-            ports = {args.lane, args.issuance, args.mailbox, args.rest}
-            require(len(ports) == 4 and all(port is not None and 0 < port < 65536 for port in ports)
-                    and args.client_run and re.fullmatch(r"[0-9a-f]{12}", args.client_run),
-                    "Fixture requires distinct loopback pod and mailbox routes and a test OAuth client")
-            front = PodFront(args.pki, args.rest, args.issuance)
-            lane = rights.LaneHttp(f"https://localhost:{args.lane}", args.pki)
-            mailbox = rights.Mailbox(f"http://127.0.0.1:{args.mailbox}")
-            state = create_fixture(front, lane, mailbox, args.run, f"kind-k07-{args.client_run}")
-            with state_file(args.directory, os.O_CREAT | os.O_EXCL | os.O_WRONLY, "w") as stream:
-                json.dump(state, stream)
-            print(json.dumps(state["fixture"], separators=(",", ":")))
-        else:
-            handoff = public_fixture(json.loads(sys.stdin.read(1024)))
-            state = read_state(args.directory, args.run, handoff)
-            front = PodFront(args.pki, args.rest, args.rest)
-            if args.action == "access":
+        with failure_stage("arguments"):
+            require(re.fullmatch(r"[0-9a-f]{12}", args.run) and 0 < args.rest < 65536,
+                    "Invalid test run or public REST port")
+            if args.action == "fixture":
+                ports = {args.lane, args.issuance, args.mailbox, args.rest}
+                require(len(ports) == 4 and all(port is not None and 0 < port < 65536 for port in ports)
+                        and args.client_run and re.fullmatch(r"[0-9a-f]{12}", args.client_run),
+                        "Fixture requires distinct loopback pod and mailbox routes and a test OAuth client")
+            elif args.action == "access":
                 require(args.expect is not None, "Access requires an expected decision")
-                observe_access(front, state, args.expect == "allowed")
+        if args.action == "fixture":
+            with failure_stage("endpoints"):
+                front = PodFront(args.pki, args.rest, args.issuance)
+                lane = rights.LaneHttp(f"https://localhost:{args.lane}", args.pki)
+                mailbox = rights.Mailbox(f"http://127.0.0.1:{args.mailbox}")
+            with failure_stage("fixture"):
+                state = create_fixture(front, lane, mailbox, args.run, f"kind-k07-{args.client_run}")
+            with failure_stage("state-write"):
+                with state_file(args.directory, os.O_CREAT | os.O_EXCL | os.O_WRONLY, "w") as stream:
+                    json.dump(state, stream)
+            with failure_stage("handoff-write"):
+                print(json.dumps(state["fixture"], separators=(",", ":")))
+        else:
+            with failure_stage("handoff-read"):
+                handoff = public_fixture(json.loads(sys.stdin.read(1024)))
+            with failure_stage("state-read"):
+                state = read_state(args.directory, args.run, handoff)
+            with failure_stage("endpoints"):
+                front = PodFront(args.pki, args.rest, args.rest)
+            if args.action == "access":
+                with failure_stage("access-check"):
+                    observe_access(front, state, args.expect == "allowed")
             else:
-                revoke(front, state)
-    except ProofFailed as error:
-        print(f"Kind target project {args.action} failed ({error})", file=sys.stderr)
-        return 1
-    except Exception:
-        # Never publish server messages, cookies, tokens or private state on failure.
-        print(f"Kind target project {args.action} failed during HTTPS, operation or private state handling",
+                with failure_stage("revoke"):
+                    revoke(front, state)
+    except StageFailed as error:
+        print(f"Kind target project {args.action} failed (stage={error.stage} {failure_fields(error.failure)})",
               file=sys.stderr)
         return 1
     return 0

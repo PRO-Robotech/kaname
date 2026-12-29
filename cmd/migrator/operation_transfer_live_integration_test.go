@@ -4,6 +4,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"io"
 	"net"
@@ -43,18 +44,22 @@ func TestOperationWriterLiveTransferPostgreSQL(t *testing.T) {
 	clearAddressEnv(t)
 
 	sourceNode, selectedNode, otherNode := startLiveTransferTestCluster(t, ctx)
-	cli := func(dsn string, args ...string) (string, error) {
-		t.Helper()
-		out, _, err := runCommandFS(t, migrations.FS, append(args, "--dsn", dsn), nil)
-		return strings.TrimSpace(out), err
+	cli := func(ctx context.Context, dsn string, args ...string) (string, error) {
+		cmd := newRootCmd(migrations.FS)
+		var out bytes.Buffer
+		cmd.SetOut(&out)
+		cmd.SetErr(io.Discard)
+		cmd.SetArgs(append(args, "--dsn", dsn))
+		err := cmd.ExecuteContext(ctx)
+		return strings.TrimSpace(out.String()), err
 	}
 	binding := strings.Repeat("a", 64)
-	prepare := iamtemplate.WithOperationProtocol(func(_ context.Context, dsn string) error {
-		_, err := cli(dsn, "up")
+	prepare := iamtemplate.WithOperationProtocol(func(ctx context.Context, dsn string) error {
+		_, err := cli(ctx, dsn, "up")
 		require.NoError(t, err)
-		review, err := cli(dsn, "operation-writer", "inspect", "--binding", binding)
+		review, err := cli(ctx, dsn, "operation-writer", "inspect", "--binding", binding)
 		require.NoError(t, err)
-		out, err := cli(dsn, "operation-writer", "attach", "--binding", binding, "--review", review)
+		out, err := cli(ctx, dsn, "operation-writer", "attach", "--binding", binding, "--review", review)
 		require.NoError(t, err)
 		require.Equal(t, "attached", out)
 		return nil
@@ -79,10 +84,12 @@ func TestOperationWriterLiveTransferPostgreSQL(t *testing.T) {
 		GRANT INSERT ON kaname.live_transfer_test_facts TO transfer_runtime`)
 	seedLiveTransferCommitFixtures(t, ctx, source)
 
-	transfer := func(dsn, step string, args ...string) (string, error) {
-		t.Helper()
-		return cli(dsn, append([]string{"operation-writer", "transfer", "live", step,
+	transferCommand := func(ctx context.Context, dsn, step string, args ...string) (string, error) {
+		return cli(ctx, dsn, append([]string{"operation-writer", "transfer", "live", step,
 			"--binding", binding, "--seal", transferTestSeal}, args...)...)
+	}
+	transfer := func(dsn, step string, args ...string) (string, error) {
+		return transferCommand(ctx, dsn, step, args...)
 	}
 	confirm := func(dsn, step string, args ...string) string {
 		t.Helper()
@@ -254,7 +261,7 @@ func TestOperationWriterLiveTransferPostgreSQL(t *testing.T) {
 				FOR UPDATE NOWAIT RETURNING to_jsonb(d)::text`, event, generation).Scan(&legacyAttempt)
 		}))
 
-		state, receipt, err := loadOperationTransfer(ctx, tx, versions, binding, seal, false, false, true)
+		state, receipt, err := loadOperationTransfer(ctx, tx, versions, binding, seal, false, false, transferLive)
 		require.NoError(t, err)
 		require.Nil(t, receipt)
 		require.NoError(t, validateOperationLiveSource(state, receipt, seal))
@@ -369,7 +376,9 @@ func TestOperationWriterLiveTransferPostgreSQL(t *testing.T) {
 	require.True(t, selectedProof != otherProof)
 	proofs := []string{"--source-proof", sealProof, "--selected-standby-proof", selectedProof, "--other-standby-proof", otherProof}
 	out, err := transfer(selectedNode.dsn, "inspect-target", proofs...)
-	require.ErrorContains(t, err, "begin owner transfer transaction")
+	// A read-only inspection can open a snapshot on a standby, but must
+	// reject it as a candidate before producing a successor review.
+	require.ErrorIs(t, err, errOperationTransferOwner)
 	require.True(t, out == "", "a standby cannot be inspected as the successor")
 
 	heartbeatTrace.observeBreak.Store(true)
@@ -444,10 +453,14 @@ func TestOperationWriterLiveTransferPostgreSQL(t *testing.T) {
 	reject(sourceNode.dsn, "status", errOperationTransferOwner)
 	reject(selectedNode.runtimeDSN, "inspect-target", errOperationTransferOwner, proofs...)
 
-	review := confirm(selectedNode.dsn, "inspect-target", proofs...)
-	require.True(t, review != sourceReview, "source and target reviews must differ")
-	activation := append(proofs, "--review", review, "--confirm-source-fenced-and-rejoined", "--confirm-sole-successor")
-	require.Equal(t, "activated", confirm(selectedNode.dsn, "activate", activation...))
+	activateLiveTransferWithWaiters(t, ctx, selected, selectedNode.dsn, func() string {
+		review := confirm(selectedNode.dsn, "inspect-target", proofs...)
+		require.True(t, review != sourceReview, "source and target reviews must differ")
+		return review
+	}, func(ctx context.Context, review string) (string, error) {
+		return transferCommand(ctx, selectedNode.dsn, "activate", append(proofs, "--review", review,
+			"--confirm-source-fenced-and-rejoined", "--confirm-sole-successor")...)
+	})
 	commitChecks.requireConfirmed(t, ctx, selected)
 	require.Equal(t, "activated", confirm(selectedNode.dsn, "status"))
 	var activatedOK bool
@@ -568,7 +581,7 @@ func TestOperationWriterLiveTransferPostgreSQL(t *testing.T) {
 	const retrySeal = "3f6539ce-3d79-4f84-bada-bc1e712eb22a"
 	retryTransfer := func(dsn, step string, args ...string) (string, error) {
 		t.Helper()
-		return cli(dsn, append([]string{"operation-writer", "transfer", "live", step,
+		return cli(ctx, dsn, append([]string{"operation-writer", "transfer", "live", step,
 			"--binding", binding, "--seal", retrySeal}, args...)...)
 	}
 	retryProof, retryPosition := checkLiveTransferBoundaryRetry(t, ctx, selected, selectedNode.dsn, binding, retrySeal, retryTransfer)
@@ -591,6 +604,97 @@ func TestOperationWriterLiveTransferPostgreSQL(t *testing.T) {
 	require.NotEqual(t, standbyProofs[0], standbyProofs[1])
 }
 
+func activateLiveTransferWithWaiters(t *testing.T, ctx context.Context, observer *pgx.Conn, dsn string,
+	inspect func() string, activate func(context.Context, string) (string, error),
+) {
+	t.Helper()
+	const holdAuthority = `SELECT pg_catalog.pg_advisory_xact_lock_shared(1262569283,0)`
+	first := managedUpTestConn(t, dsn)
+	for _, key := range []int32{managedUpInitLock, managedUpAuthorityLock} {
+		// A managed migration's parent holds this shared gate while the
+		// child still needs a shared try-lock to commit on another backend.
+		parent, err := first.Begin(ctx)
+		require.NoError(t, err)
+		_, err = parent.Exec(ctx, "SELECT pg_catalog.pg_advisory_xact_lock_shared($1,$2)", managedUpLockNamespace, key)
+		require.NoError(t, err)
+		candidate, err := observer.Begin(ctx)
+		require.NoError(t, err)
+		require.ErrorIs(t, transferLiveActivation.lockOperationTransfer(ctx, candidate, false, false), errOperationTransferBusy)
+		// A lock timeout would have aborted the transaction. A try-lock
+		// refusal leaves the transaction usable up to the explicit rollback.
+		require.Equal(t, byte('T'), observer.PgConn().TxStatus(), "activation must not queue behind a migration")
+		require.NoError(t, candidate.Rollback(ctx))
+		require.NoError(t, parent.Rollback(ctx))
+	}
+	holder, err := first.Begin(ctx)
+	require.NoError(t, err)
+	defer holder.Rollback(ctx)
+	_, err = holder.Exec(ctx, holdAuthority)
+	require.NoError(t, err)
+
+	sealed := readOperationTransferTestSnapshot(t, ctx, observer)
+	review := inspect()
+	started := time.Now()
+	out, err := activate(ctx, review)
+	require.ErrorIs(t, err, errOperationTransferBusy)
+	require.Empty(t, out)
+	require.GreaterOrEqual(t, time.Since(started), time.Second, "activation returned before lock_timeout")
+	require.Equal(t, sealed, readOperationTransferTestSnapshot(t, ctx, observer),
+		"a timed-out activation must preserve the sealed protocol, epoch and receipt")
+
+	review = inspect()
+	second := managedUpTestConn(t, dsn)
+	secondPID := int32(second.PgConn().PID())
+	queueCtx, cancel := context.WithCancel(ctx)
+	type activationResult struct {
+		out string
+		err error
+	}
+	activated := make(chan activationResult, 1)
+	go func() {
+		defer close(activated)
+		out, err := activate(queueCtx, review)
+		activated <- activationResult{out: out, err: err}
+	}()
+	defer func() {
+		cancel()
+		<-activated
+	}()
+
+	var activationPID int32
+	waitLiveTransferTest(t, queueCtx, time.Second, "activation did not queue behind the first shared holder", func(ctx context.Context) bool {
+		return observer.QueryRow(ctx, `SELECT pid FROM pg_catalog.pg_locks
+			WHERE locktype='advisory' AND classid=1262569283 AND objid=0 AND objsubid=2
+			AND mode='ExclusiveLock' AND NOT granted AND $1::integer=ANY(pg_catalog.pg_blocking_pids(pid))`,
+			int32(first.PgConn().PID())).Scan(&activationPID) == nil
+	})
+
+	late := make(chan error, 1)
+	go func() {
+		defer close(late)
+		_, err := second.Exec(queueCtx, holdAuthority)
+		late <- err
+	}()
+	defer func() {
+		cancel()
+		<-late
+	}()
+	waitLiveTransferTest(t, queueCtx, time.Second, "second shared request did not queue behind activation", func(ctx context.Context) bool {
+		var waiting bool
+		err := observer.QueryRow(ctx, `SELECT EXISTS (SELECT FROM pg_catalog.pg_locks
+			WHERE pid=$1 AND locktype='advisory' AND classid=1262569283 AND objid=0 AND objsubid=2
+			AND mode='ShareLock' AND NOT granted AND $2::integer=ANY(pg_catalog.pg_blocking_pids(pid)))`,
+			secondPID, activationPID).Scan(&waiting)
+		return err == nil && waiting
+	})
+
+	require.NoError(t, holder.Rollback(ctx))
+	result := <-activated
+	require.NoError(t, result.err)
+	require.Equal(t, "activated", result.out)
+	require.NoError(t, <-late)
+}
+
 func checkLiveTransferBoundaryRetry(t *testing.T, ctx context.Context, source *pgx.Conn, dsn, binding, sealID string,
 	transfer func(dsn, step string, args ...string) (string, error),
 ) (proof, position string) {
@@ -610,7 +714,7 @@ func checkLiveTransferBoundaryRetry(t *testing.T, ctx context.Context, source *p
 	firstReview := inspect()
 	expected, err := operationWriterVersions(migrations.FS)
 	require.NoError(t, err)
-	tx, state, receipt, err := beginOperationTransferWithMode(ctx, source, expected, binding, seal, false, false, true)
+	tx, state, receipt, err := beginOperationTransferWithMode(ctx, source, expected, binding, seal, false, false, transferLive)
 	require.NoError(t, err)
 	defer tx.Rollback(ctx)
 	require.Nil(t, receipt)

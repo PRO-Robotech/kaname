@@ -225,6 +225,12 @@ class P12FixtureTest(unittest.TestCase):
         self.assertEqual(sum(not owner for _, _, owner in self.api.project_reads), 62)
         self.assertEqual(self.api.bindings, {})
 
+    def test_first_step_uses_the_whole_reader_cohort_without_reusing_pairs(self):
+        _, entries = fixture.prepare_p12("unused", 22, "ArmAnchor", owners=8, readers=16)
+        self.assertEqual(len({entry["reader_id"] for entry in entries[:16]}), 16)
+        self.assertEqual(len({entry["owner_id"] for entry in entries[:8]}), 8)
+        self.assertEqual(len({(e["project_id"], e["reader_id"]) for e in entries}), 22)
+
     def test_long_arm_names_has_9600_measurement_slots_and_distinct_controls(self):
         _, entries = fixture.prepare_p12("unused", 9602, "ArmNames", owners=8, readers=16)
         self.assertEqual(len(entries), 9602)

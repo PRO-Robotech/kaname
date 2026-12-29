@@ -137,8 +137,12 @@ func (r operationLiveTransferRequest) run(ctx context.Context, source fs.FS, dsn
 		_ = conn.Close(cleanup)
 	}()
 
+	mode := transferLive
+	if r.step == "activate" {
+		mode = transferLiveActivation
+	}
 	begin := func(observe, standby bool) (pgx.Tx, operationTransferState, *operationTransferReceipt, error) {
-		tx, state, receipt, err := beginOperationTransferWithMode(ctx, conn, expected, r.binding, r.seal, observe, standby, true)
+		tx, state, receipt, err := beginOperationTransferWithMode(ctx, conn, expected, r.binding, r.seal, observe, standby, mode)
 		if err == nil && r.endpointAddress != "" {
 			want, _ := netip.ParseAddr(r.endpointAddress)
 			got, _ := netip.ParseAddr(state.live.Address)
@@ -150,7 +154,10 @@ func (r operationLiveTransferRequest) run(ctx context.Context, source fs.FS, dsn
 		return tx, state, receipt, err
 	}
 	standby := r.step == "verify-standby"
-	tx, state, receipt, err := begin(r.step == "status" || standby, standby)
+	// Inspection only returns a review of the selected primary. Activation
+	// re-reads every input under the ordered writer barriers and verifies
+	// the review again before the first change.
+	tx, state, receipt, err := begin(r.step == "status" || r.step == "inspect-target" || standby, standby)
 	if err != nil {
 		return "", err
 	}

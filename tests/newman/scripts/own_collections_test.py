@@ -1207,6 +1207,7 @@ TARGET_PROJECT_CASES = {
 
 
 BINDING_VERIFICATION_CASES = {
+    "TestOrdinaryInviteRetriesWithReservedFullPolicyCensus": "",
     **TARGET_PROJECT_CASES,
     **BINDING_PROJECTION_CASES,
     "TestBindingProjectInviteConfirmationV3": "fresh_registration_and_confirmation invite_activation",
@@ -1725,6 +1726,8 @@ def test_binding_verification_wiring_rejects_disabled_checks(own_job, mutation):
     ("complete", None),
     ("nested-skip", "TestBindingVerificationSharedBudget/local/extra"),
     ("missing", "TestBindingProjectInviteConfirmationV3/invite_activation"),
+    ("missing", "TestOrdinaryInviteRetriesWithReservedFullPolicyCensus"),
+    ("nested-skip", "TestOrdinaryInviteRetriesWithReservedFullPolicyCensus/extra"),
     ("nested-skip", "TestBindingProjectAccountCreateKeepsIndependentSweep/FULL/extra"),
     ("go-failed", "TestBindingVerificationSharedBudget"),
     ("go-failed", "TestBindingTargetProjectSharedBudget"),
@@ -1787,6 +1790,7 @@ def test_binding_verification_step_requires_real_pass_lines(own_job, tmp_path, v
     left, right = sorted((group for group in groups if group is not target),
                          key=lambda cases: "TestBindingVerificationSharedBudget" in cases)
     assert "TestBindingProjectAdmissionProtocol" in right
+    assert "TestOrdinaryInviteRetriesWithReservedFullPolicyCensus" in left
     assert "TestBindingVerificationWitnessUpdateShape" in left
     assert "TestBindingProjectAccountCreateKeepsIndependentSweep" in left
     assert set(left) & BINDING_PROJECTION_CASES.keys() == {

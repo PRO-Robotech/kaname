@@ -520,7 +520,10 @@ def prepare_p12(env_path, total, arm, *, owners=1, readers=None, workers=P12_WOR
                     role = anchor_role
                 projects.append(project)
                 for slot in range(first, min(len(slots), first + readers)):
-                    reader = recipients[(owner_index + slot) % readers]
+                    # Spread the first rotation across the full cohort. For 8
+                    # owners and 16 readers the first two rounds use all
+                    # readers once, while every project retains unique pairs.
+                    reader = recipients[(owner_index * readers // owners + slot) % readers]
                     entry = {
                         "owner_token": token, "reader_token": reader.token,
                         "owner_id": owner.user, "reader_id": reader.user,

@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/spf13/cobra"
 
@@ -365,13 +366,21 @@ func verifyOperationTransferReplay(ctx context.Context, tx pgx.Tx, flushLSN stri
 	return nil
 }
 
+type operationTransferMode uint8
+
+const (
+	transferOffline operationTransferMode = iota
+	transferLive
+	transferLiveActivation
+)
+
 func beginOperationTransfer(ctx context.Context, conn *pgx.Conn, expected []int64, binding string, seal pgtype.UUID, observe, standby bool) (
 	pgx.Tx, operationTransferState, *operationTransferReceipt, error,
 ) {
-	return beginOperationTransferWithMode(ctx, conn, expected, binding, seal, observe, standby, false)
+	return beginOperationTransferWithMode(ctx, conn, expected, binding, seal, observe, standby, transferOffline)
 }
 
-func beginOperationTransferWithMode(ctx context.Context, conn *pgx.Conn, expected []int64, binding string, seal pgtype.UUID, observe, standby, live bool) (
+func beginOperationTransferWithMode(ctx context.Context, conn *pgx.Conn, expected []int64, binding string, seal pgtype.UUID, observe, standby bool, mode operationTransferMode) (
 	pgx.Tx, operationTransferState, *operationTransferReceipt, error,
 ) {
 	var state operationTransferState
@@ -383,7 +392,7 @@ func beginOperationTransferWithMode(ctx context.Context, conn *pgx.Conn, expecte
 	if err != nil {
 		return nil, state, nil, fmt.Errorf("begin owner transfer transaction: %w", err)
 	}
-	state, receipt, err := loadOperationTransfer(ctx, tx, expected, binding, seal, observe, standby, live)
+	state, receipt, err := loadOperationTransfer(ctx, tx, expected, binding, seal, observe, standby, mode)
 	if err != nil {
 		_ = tx.Rollback(ctx)
 		return nil, state, nil, err
@@ -393,11 +402,15 @@ func beginOperationTransferWithMode(ctx context.Context, conn *pgx.Conn, expecte
 
 // Run all transfer checks on the transaction that will commit the change.
 // A live handoff can already hold the claim gate when entering here.
-func loadOperationTransfer(ctx context.Context, tx pgx.Tx, expected []int64, binding string, seal pgtype.UUID, observe, standby, live bool) (
+func loadOperationTransfer(ctx context.Context, tx pgx.Tx, expected []int64, binding string, seal pgtype.UUID, observe, standby bool, mode operationTransferMode) (
 	operationTransferState, *operationTransferReceipt, error,
 ) {
 	var state operationTransferState
-	if err := lockOperationTransfer(ctx, tx, observe, standby); err != nil {
+	if mode != transferOffline && mode != transferLive && mode != transferLiveActivation ||
+		mode == transferLiveActivation && (observe || standby) {
+		return state, nil, errOperationTransferState
+	}
+	if err := mode.lockOperationTransfer(ctx, tx, observe, standby); err != nil {
 		return state, nil, err
 	}
 	if err := operationWriterLedger(ctx, tx, expected, &state.scope.Ledger); err != nil {
@@ -416,7 +429,7 @@ func loadOperationTransfer(ctx context.Context, tx pgx.Tx, expected []int64, bin
 		return state, nil, fmt.Errorf("read operation authority: %w", err)
 	}
 
-	receipt, err := readOperationTransferReceiptWithMode(ctx, tx, seal, live)
+	receipt, err := readOperationTransferReceiptWithMode(ctx, tx, seal, mode != transferOffline)
 	return state, receipt, err
 }
 
@@ -459,6 +472,10 @@ func readOperationTransferReceiptWithMode(ctx context.Context, tx pgx.Tx, seal p
 }
 
 func lockOperationTransfer(ctx context.Context, tx pgx.Tx, observe, standby bool) error {
+	return transferOffline.lockOperationTransfer(ctx, tx, observe, standby)
+}
+
+func (mode operationTransferMode) lockOperationTransfer(ctx context.Context, tx pgx.Tx, observe, standby bool) error {
 	if _, err := tx.Exec(ctx, `SET LOCAL search_path=pg_catalog,public,pg_temp;
 		SET LOCAL lock_timeout='1s';
 		SET LOCAL statement_timeout='10s';
@@ -474,11 +491,27 @@ func lockOperationTransfer(ctx context.Context, tx pgx.Tx, observe, standby bool
 	if !observe {
 		// The writer protocol has a separate lock used by SQL authority writers
 		// and guarded Down. Acquire it after the launcher's INIT and AUTH.
+		writerKey := [2]int32{1262569283, 0}
 		for _, key := range [][2]int32{
 			{managedUpLockNamespace, managedUpInitLock},
 			{managedUpLockNamespace, managedUpAuthorityLock},
-			{1262569283, 0},
+			writerKey,
 		} {
+			// Never queue on INIT or AUTH. A managed migration child needs
+			// a shared try-lock on another backend before it can commit.
+			// On a promoted primary new shared writers can continuously
+			// overtake a try-lock. Queue only activation at this final gate
+			// with the existing one-second lock timeout.
+			if mode == transferLiveActivation && key == writerKey {
+				if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock($1,$2)`, key[0], key[1]); err != nil {
+					var pgErr *pgconn.PgError
+					if errors.As(err, &pgErr) && pgErr.Code == "55P03" {
+						return errOperationTransferBusy
+					}
+					return fmt.Errorf("claim live activation barrier: %w", err)
+				}
+				continue
+			}
 			var acquired bool
 			if err := tx.QueryRow(ctx, `SELECT pg_try_advisory_xact_lock($1,$2)`, key[0], key[1]).Scan(&acquired); err != nil {
 				return fmt.Errorf("claim operation transfer barrier: %w", err)

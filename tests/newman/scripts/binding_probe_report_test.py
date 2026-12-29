@@ -1,0 +1,210 @@
+# Copyright (c) PRO-Robotech
+# SPDX-License-Identifier: AGPL-3.0-or-later
+
+"""Replay synthetic dispatches from the fixture generator to the rate grid."""
+
+from copy import deepcopy
+from dataclasses import asdict
+from importlib import import_module
+from pathlib import Path
+import sys
+from types import SimpleNamespace
+import unittest
+from unittest.mock import patch
+
+import binding_probe_verify_test as samples
+from binding_probe_p12_resources_test import resources
+from binding_probe_topology_test import IMAGES, _fixture, p12
+
+ROOT = Path(__file__).resolve().parents[3]
+with patch.object(sys, "path", [str(ROOT / "operator/test/kind"), *sys.path]):
+    reports = import_module("binding_p12_report")
+
+SHA = "c" * 40
+TRIAL = "FULL/ArmNames/3/short/0.25/0"
+PIN = {"size": 100, "sha256": "d" * 64}
+
+
+def _attempt(spec=TRIAL, index=1, *, variants=None, version=2):
+    plan = p12.Plan.parse(spec)
+    raw, _ = _fixture(plan, version)
+    pair = [1, 1] if plan.mode == "Gen1" else [2, 2]
+    raw.update(head_sha=SHA, run_id=index, attempt=1, plan=asdict(plan), status="scale_verified",
+               stage="finished", supplemental=True, report_type="binding_p12", clock="monotonic_ns",
+               database_limit_confirmed=False, installation=p12.fingerprint(("site", index)),
+               postgres=dict(migrations=213, version=reports.PREFIX[0], migration_digest=reports.PREFIX[1],
+                             server=160016, max=128, ordinary=125, fsync="on", sync="on", full_pages="on",
+                             mode=pair, identity=p12.fingerprint(("primary", index)), model="f" * 64))
+    entry = dict(sha=SHA, run_id=index, attempt=1, plan=spec, images=PIN.copy(), report=PIN.copy())
+    if plan.windows:
+        raw.update(cohort={"owners": 8, "readers": 16}, prepared=plan.total,
+                   preflight=reports._cohort(plan, version))
+        states = []
+        for i, (step, slot) in enumerate(zip(raw["measurements"], reports.windows(plan), strict=True)):
+            with patch.object(samples, "START", (i + 1) * 400 * samples.NS):
+                step.update(samples._report(plan, slot, variants if i >= 2 else None))
+            step["resource_pods"] = _fixture(plan, version)[0]["measurements"][i]["resource_pods"]
+            window = step["resources"]["window"]
+            step["resources"] = resources(plan.replicas, window, bindings=sum(
+                item["outcome"] == "verified" for item in step["backend"]["slots"]))
+            if version == 2:
+                step["drain_start_ns"] = window["sending_end_ns"]
+            states.extend(1 if row["outcome"] == "completed" else None for row in step["debt_end"]["rows"])
+        raw.update(revoked=states.count(1), without_grant=states.count(None))
+        census = SimpleNamespace(ids=states, plan=plan, next_index=len(states), unsettled=[])
+        raw["status"] = "observed" if p12.complete(census, raw) else "incomplete"
+    return entry, raw
+
+
+def _replay(*fixtures):
+    manifest = {"format": 1, "releases": [{"sha": SHA, "migrations": 213}],
+                "attempts": [entry for entry, _ in fixtures]}
+    with patch.object(reports, "load_attempt", side_effect=[(IMAGES, raw) for _, raw in fixtures]):
+        return reports.replay(ROOT, manifest)
+
+
+def _limits(result):
+    return next(item for item in result["limits"] if item["mode"] == "FULL"
+                and item["arm"] == "ArmNames" and item["replicas"] == 3)
+
+
+class P12ReportTest(unittest.TestCase):
+    def test_real_shapes_and_all_missing_combinations_are_explicit(self):
+        result = _replay(_attempt("Gen1/scale", 2, version=1), _attempt("FULL/scale", 3), _attempt())
+        self.assertFalse(result["database_limit_confirmed"])
+        self.assertFalse(result["both_releases"])
+        self.assertFalse(result["grid_complete"])
+        self.assertEqual([item["verified"] for item in result["scales"]], [True, True])
+        self.assertEqual(len(result["limits"]), 12)
+        slot = _limits(result)
+        self.assertEqual(slot["indices"], [2])
+        self.assertEqual(slot["next"], {"series": "short", "rate": 1, "repetition": 0, "retry": False})
+        self.assertEqual(slot["short"]["commit"]["last_passed_rps"], .25)
+        self.assertEqual(len(result["attempts"][2]["evidence"]["route_pods"]), 4)
+        self.assertEqual(result["attempts"][2]["stage"], "finished")
+
+    def test_measurements_at_the_threshold_and_failures_cannot_disappear_on_retry(self):
+        bad = _attempt(variants={9: "failed"})
+        ok = _attempt(index=2)
+        with self.assertRaises(ValueError):
+            _replay(bad, ok)
+        ok[0]["retry_reason"] = "reproduction"
+        result = _limits(_replay(bad, ok))
+        self.assertEqual(result["short"]["commit"]["first_failed_rps"], .25)
+        self.assertIsNone(result["short"]["commit"]["last_passed_rps"])
+        self.assertEqual(result["short"]["materialization"]["last_passed_rps"], .25)
+        self.assertEqual(result["indices"], [0, 1])
+        self.assertEqual(result["next"]["rate"], 1)
+        ambiguous = _limits(_replay(_attempt(variants={9: "straddles"})))
+        self.assertEqual(ambiguous["next"]["rate"], .25)
+        self.assertTrue(ambiguous["next"]["retry"])
+
+    def test_invalid_provenance_or_missing_post_invalidates_the_report(self):
+        seed = _attempt()
+        for field, value in (
+            ("head_sha", "a" * 40), ("run_id", 2), ("attempt", True), ("report_type", "binding_creation"),
+            ("clock", "utc"), ("plan.arm", "ArmAnchor"), ("postgres.mode", [1, 1]),
+            ("postgres.migrations", 214), ("postgres.version", 1), ("postgres.migration_digest", "f" * 64),
+            ("postgres.max", 100), ("postgres.ordinary", 113), ("postgres.fsync", "off"),
+            ("postgres.server", 170000), ("preflight.pairs", 21), ("preflight.readers", 9),
+            ("revoked", 21), ("without_grant", 1), ("restored", False), ("database_limit_confirmed", True),
+            ("criterion_coverage.commit.complete", False), ("status", "incomplete"),
+        ):
+            entry, raw = deepcopy(seed)
+            parent, _, key = field.rpartition(".")
+            target = raw
+            for part in parent.split(".") if parent else ():
+                target = target[part]
+            target[key] = value
+            with self.subTest(field=field), self.assertRaisesRegex(ValueError, "invalid P12 evidence"):
+                _replay((entry, raw))
+        for mutation in ("truncate", "substitute", "overlap"):
+            entry, raw = deepcopy(seed)
+            steps = raw["measurements"]
+            if mutation == "truncate":
+                steps[-1]["p12"]["requests"].pop()
+            elif mutation == "substitute":
+                steps[1]["route_pods"].reverse()
+            else:
+                steps[-1]["resources"]["window"]["sending_start_ns"] = 0
+            with self.subTest(mutation), self.assertRaises(ValueError):
+                _replay((entry, raw))
+
+    def test_attempt_identity_and_stands_are_unique(self):
+        first = _attempt()
+        with self.assertRaises(ValueError):
+            _replay()
+        with self.assertRaises(ValueError):
+            _replay(first, first)
+        for field in ("installation", "primary"):
+            entry, raw = _attempt(index=2)
+            entry["retry_reason"] = "reproduction"
+            if field == "primary":
+                raw["postgres"]["identity"] = first[1]["postgres"]["identity"]
+            else:
+                raw[field] = first[1][field]
+            with self.subTest(field=field), self.assertRaises(ValueError):
+                _replay(first, (entry, raw))
+        entry, raw = _attempt(index=3)
+        entry.update(attempt=2, retry_reason="cleanup")
+        raw["attempt"] = 2
+        with self.assertRaises(ValueError):
+            _replay(first, (entry, raw))
+
+    def test_setup_failure_remains_on_record_and_does_not_count_as_an_observation(self):
+        entry, raw = _attempt()
+        raw.update(stage="setup", failure="setup_time", status="incomplete", restored=False)
+        result = _replay((entry, raw))
+        self.assertFalse(result["attempts"][0]["eligible"])
+        self.assertIsNone(_limits(result)["short"]["joint"]["last_passed_rps"])
+        second = _attempt(index=2)
+        second[0]["retry_reason"] = "setup"
+        recovered = _replay((entry, raw), second)
+        self.assertEqual([trial["eligible"] for trial in recovered["attempts"]], [False, True])
+        self.assertEqual(_limits(recovered)["short"]["joint"]["last_passed_rps"], .25)
+
+    def test_finished_incomplete_sampler_is_retained_without_a_passing_rate(self):
+        first = _attempt()
+        raw = first[1]
+        raw["measurements"][-1]["resources"]["status"] = "partial"
+        raw["status"] = "incomplete"
+        for item in raw["criterion_coverage"].values():
+            item["outcomes"][-1] = "invalid"
+            item["complete"] = False
+        self.assertFalse(_replay(first)["attempts"][0]["eligible"])
+        repeat = _attempt(index=2)
+        repeat[0]["retry_reason"] = "observation"
+        result = _replay(first, repeat)
+        self.assertEqual([trial["eligible"] for trial in result["attempts"]], [False, True])
+        self.assertEqual(_limits(result)["short"]["joint"]["last_passed_rps"], .25)
+
+    def test_different_reader_distributions_cannot_share_the_same_grid(self):
+        old = _attempt(version=1)
+        self.assertEqual(old[1]["preflight"]["readers"], 9)
+        self.assertEqual(_limits(_replay(old))["short"]["joint"]["last_passed_rps"], .25)
+        new = _attempt(index=2)
+        new[0]["retry_reason"] = "reproduction"
+        with self.assertRaises(ValueError):
+            _replay(old, new)
+
+    def test_missing_drain_or_false_primary_budget_cannot_pass(self):
+        for field in ("clock", "sessions"):
+            entry, raw = _attempt()
+            step = raw["measurements"][-1]
+            if field == "clock":
+                del step["drain_start_ns"]
+            else:
+                raw["postgres"]["ordinary"] = 114
+            with self.subTest(field=field), self.assertRaises(ValueError):
+                _replay((entry, raw))
+
+    def test_long_requires_both_repetitions_and_cannot_replace_short(self):
+        trial = "FULL/ArmNames/3/long/0.25/"
+        result = _replay(_attempt(trial + "1", 5), _attempt(trial + "2", 6))
+        self.assertEqual(_limits(result)["next"]["series"], "short")
+        self.assertFalse(result["grid_complete"])
+        self.assertEqual([step["repetition"] for step in _limits(result)["attempts"]], [1, 2])
+
+
+if __name__ == "__main__":
+    unittest.main()

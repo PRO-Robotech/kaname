@@ -6,6 +6,7 @@ package pg_test
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -73,6 +74,7 @@ type bindingProjectAdmissionEvent struct {
 	pid             uint32
 	ok, coordinates bool
 	binding         string
+	profile         bindingProjectSQLCategory
 }
 
 type bindingProjectAdmissionSample struct {
@@ -82,7 +84,10 @@ type bindingProjectAdmissionSample struct {
 }
 
 func newBindingProjectAdmissionSample() *bindingProjectAdmissionSample {
-	return &bindingProjectAdmissionSample{operationTx: make(map[uint32]string)}
+	return &bindingProjectAdmissionSample{
+		events:      make([]bindingProjectAdmissionEvent, 0, 128),
+		operationTx: make(map[uint32]string),
+	}
 }
 
 type bindingProjectAdmissionTrace struct {
@@ -153,9 +158,13 @@ func (tr *bindingProjectAdmissionTrace) TraceQueryStart(ctx context.Context, con
 			event.label = "record-effect"
 		}
 	}
-	if event.label == "" {
+	// Include unlabeled commands inside an explicit transaction. Idle
+	// queries from the concurrent reader need no extra trace event.
+	begin := q.SQL == "begin" || strings.HasPrefix(q.SQL, "begin ")
+	if event.label == "" && event.lane == "" && !begin && conn.PgConn().TxStatus() == 'I' {
 		return ctx
 	}
+	event.profile = bindingProjectSQLBucket(q.SQL, event.label, begin)
 	return context.WithValue(ctx, bindingProjectAdmissionQueryKey{}, bindingProjectAdmissionQuery{sample, event})
 }
 
@@ -179,7 +188,7 @@ func (*bindingProjectAdmissionTrace) TraceQueryEnd(ctx context.Context, _ *pgx.C
 			event.ok = event.ok && event.label == "commit"
 			event.label = tx
 		} else if event.lane == "" {
-			return
+			event.label = ""
 		}
 	}
 	s.events = append(s.events, event)
@@ -192,6 +201,9 @@ func (s *bindingProjectAdmissionSample) check(t *testing.T, entry, binding strin
 	lanes := map[string][]bindingProjectAdmissionEvent{}
 	operation := map[string][]bindingProjectAdmissionEvent{}
 	for _, e := range s.events {
+		if e.label == "" {
+			continue
+		}
 		require.True(t, e.ok, "successful PostgreSQL statement or transaction outcome (%s %s)", e.lane, e.label)
 		if e.lane != "" {
 			lanes[e.lane] = append(lanes[e.lane], e)
@@ -237,4 +249,136 @@ func (s *bindingProjectAdmissionSample) check(t *testing.T, entry, binding strin
 	t.Logf("route=213 create_rpc=%s check_rollback=%s admission_commit=%s claim_commit=%s effect_send=%s effect_commit=%s terminal_ack=%s public_terminal=%s first_grant_reconcile=%s project_visibility_lower=%s project_visibility_upper=%s",
 		accepted.Sub(start), checkEnd.Sub(start), admit.end.Sub(start), claim.end.Sub(start), effect.start.Sub(start), effect.end.Sub(start),
 		ack.end.Sub(start), terminalSeen.Sub(start), grantDone.Sub(start), visibility.lower.Sub(start), visibility.upper.Sub(start))
+	s.logSQLProfile(t, start, check, write, admit, claim, point, grantDone)
+}
+
+type bindingProjectSQLCategory uint8
+
+const (
+	bindingSQLBegin bindingProjectSQLCategory = iota
+	bindingSQLCommit
+	bindingSQLRollback
+	bindingSQLDiscover
+	bindingSQLEntry
+	bindingSQLPolicyLock
+	bindingSQLPrepare
+	bindingSQLFinalize
+	bindingSQLRecord
+	bindingSQLAdmissionHold
+	bindingSQLAdmissionInsert
+	bindingSQLClaim
+	bindingSQLOther
+	bindingSQLCategories
+)
+
+// Match only fixed call sites for diagnostic buckets. All statements in the
+// measured transactions are counted, including those that fall into "other".
+func bindingProjectSQLBucket(sql, label string, begin bool) bindingProjectSQLCategory {
+	switch {
+	case begin:
+		return bindingSQLBegin
+	case label == "commit":
+		return bindingSQLCommit
+	case label == "rollback":
+		return bindingSQLRollback
+	case label == "authority_protocol_enter_full_v2", label == "authority_protocol_enter_full_v3", label == "authority_policy_reserved_enter_v1":
+		return bindingSQLEntry
+	case label == "finalize-decision":
+		return bindingSQLFinalize
+	case label == "record-effect":
+		return bindingSQLRecord
+	case label == "admit-row":
+		return bindingSQLAdmissionInsert
+	case label == "claim-row":
+		return bindingSQLClaim
+	case strings.Contains(sql, "kaname.operation_hold_active_account("):
+		return bindingSQLAdmissionHold
+	case strings.Contains(sql, "kaname.authority_protocol_discover("), strings.Contains(sql, "kaname.authority_policy_epoch_read("):
+		return bindingSQLDiscover
+	case strings.Contains(sql, "kaname.authority_policy_epoch_lock_full_v2("):
+		return bindingSQLPolicyLock
+	case strings.Contains(sql, "kaname.authority_binding_sequence_prepare_v3("), strings.Contains(sql, "kaname.authority_grant_mutation_preflight("):
+		return bindingSQLPrepare
+	default:
+		return bindingSQLOther
+	}
+}
+
+func (s *bindingProjectAdmissionSample) profileBegin(t *testing.T, close bindingProjectAdmissionEvent) bindingProjectAdmissionEvent {
+	t.Helper()
+	for i := len(s.events) - 1; i >= 0; i-- {
+		e := s.events[i]
+		if e.pid != close.pid || e.end.After(close.start) {
+			continue
+		}
+		switch e.profile {
+		case bindingSQLBegin:
+			return e
+		case bindingSQLCommit, bindingSQLRollback:
+			t.Fatal("missing SQL profile BEGIN for the confirmed transaction")
+			return bindingProjectAdmissionEvent{}
+		}
+	}
+	t.Fatal("missing SQL profile BEGIN for the confirmed transaction")
+	return bindingProjectAdmissionEvent{}
+}
+
+// QueryTracer measures top-level pgx Exec/Query calls, including result
+// consumption. The timings include network and driver work as well as
+// PostgreSQL execution. Server-side statements and wire frames are outside
+// this count. This method runs after the measured work, with the sample held.
+func (s *bindingProjectAdmissionSample) logSQLProfile(t *testing.T, start time.Time,
+	check, write []bindingProjectAdmissionEvent, admit, claim, point bindingProjectAdmissionEvent, grantDone time.Time) {
+	t.Helper()
+	bucketNames := [bindingSQLCategories]string{
+		"begin", "commit", "rollback", "discover", "entry", "policy_lock", "prepare", "finalize",
+		"record", "admission_hold", "admission_insert", "claim", "other",
+	}
+	phases := []struct {
+		name        string
+		open, close bindingProjectAdmissionEvent
+	}{
+		{"admission_rr", check[0], check[1]},
+		{"admission_rc", check[2], check[len(check)-1]},
+		{"admission_insert", s.profileBegin(t, admit), admit},
+		{"claim", s.profileBegin(t, claim), claim},
+		{"effect_rr", write[0], write[1]},
+		{"effect_rc", write[2], write[len(write)-1]},
+	}
+
+	var line strings.Builder
+	line.WriteString("sql_profile=1")
+	for _, phase := range phases {
+		var buckets [bindingSQLCategories]struct {
+			count int
+			time  time.Duration
+		}
+		var commands, failures int
+		var driver time.Duration
+		for _, e := range s.events {
+			if e.pid != phase.open.pid || e.start.Before(phase.open.start) || e.end.After(phase.close.end) {
+				continue
+			}
+			elapsed := e.end.Sub(e.start)
+			commands++
+			if !e.ok {
+				failures++
+			}
+			driver += elapsed
+			buckets[e.profile].count++
+			buckets[e.profile].time += elapsed
+		}
+		elapsed := phase.close.end.Sub(phase.open.start)
+		// Phase tuple: offset, elapsed, calls, driver elapsed, between calls, failures.
+		fmt.Fprintf(&line, " %s=%d,%d,%d,%d,%d,%d", phase.name, phase.open.start.Sub(start).Nanoseconds(),
+			elapsed.Nanoseconds(), commands, driver.Nanoseconds(), (elapsed - driver).Nanoseconds(), failures)
+		for i, bucket := range buckets {
+			if bucket.count > 0 {
+				fmt.Fprintf(&line, " %s.%s=%d,%d", phase.name, bucketNames[i], bucket.count, bucket.time.Nanoseconds())
+			}
+		}
+	}
+	fmt.Fprintf(&line, " grant_point=%d,%d grant_after_point=%d", point.start.Sub(start).Nanoseconds(),
+		point.end.Sub(point.start).Nanoseconds(), grantDone.Sub(point.end).Nanoseconds())
+	t.Log(line.String())
 }

@@ -2760,6 +2760,7 @@ jobs:
             TestBindingProjectAccountCreateKeepsIndependentSweep
             TestBindingProjectKindAckOrigins
             TestBindingInviteConfirmationProducer
+            TestOrdinaryInviteRetriesWithReservedFullPolicyCensus
             TestBindingProjectPublicationWitnessByWriterContract
             TestBindingFullPublicationRefusesIntersectingDependencies
           )

@@ -336,7 +336,7 @@ class Series:
         fronts = [peer.front for peer in peers]
         step = {"phase": phase, "repeat": repetition, "rate": rate, "seconds": seconds,
                 "size": size, "offset": index, "status": "invalid",
-                "routes": [fingerprint(peer.uid) for peer in peers]}
+                "route_pods": [fingerprint(peer.uid) for peer in peers]}
         self.report["measurements"].append(step)
         from binding_p12_debt import drain_check, start_check
         step["debt_start"] = start_check(topo.site, entries, deadline=time.monotonic() + 25,
@@ -364,7 +364,8 @@ class Series:
                         self.unsettled.remove(position)
                 end = start + seconds * NS
                 time.sleep(max(0, (end - time.monotonic_ns()) / NS))
-                deadline = time.monotonic() + 90
+                step["drain_start_ns"] = time.monotonic_ns()
+                deadline = step["drain_start_ns"] / NS + 90
                 monitor.drain(rows, timeout=90)
             observed = monitor.observations
             matched = (receipts == observed.binding_ids and all(
@@ -578,7 +579,7 @@ def experiment(directory, plan, report):
 
 
 def serve(directory, plan, run, attempt):
-    report = {"schema_version": 1, "report_type": "binding_p12", "supplemental": True,
+    report = {"schema_version": 2, "report_type": "binding_p12", "supplemental": True,
               "head_sha": os.environ["GITHUB_SHA"], "run_id": run, "attempt": attempt, "plan": asdict(plan),
               "clock": "monotonic_ns", "stage": "setup", "topology": [], "restored": False, "measurements": [],
               "status": "incomplete", "database_limit_confirmed": False}
