@@ -25,7 +25,7 @@ probe = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(probe)
 fixture = probe.fixture
 rights = fixture.rights
-EMPTY = {"@type": "type.googleapis.com/google.protobuf.Empty"}
+EMPTY = {"@type": "type.googleapis.com/google.protobuf.Empty", "value": {}}
 
 
 def resource(prefix, index):
@@ -54,7 +54,8 @@ def project(entry):
 def binding(entries, index):
     entry = entries[index]
     return {"@type": probe.BINDING_TYPE, "id": resource("acb", index), **entry["body"],
-            "grantedByUserId": entry["owner_id"], "status": "ACTIVE"}
+            "grantedByUserId": entry["owner_id"], "status": "ACTIVE",
+            "subjectType": "user", "subjectId": entry["reader_id"]}
 
 
 def terminal(entries, index, **overrides):
@@ -88,6 +89,9 @@ class Connection:
         self.requests = 0
         self.closed = False
 
+    def connect(self):
+        self.sock = SimpleNamespace(settimeout=lambda timeout: None)
+
     def request(self, method, path, body, headers):
         if self.sock is None:
             self.sock = SimpleNamespace(settimeout=lambda timeout: None)
@@ -109,11 +113,13 @@ class Wire:
         self.posted = set()
         self.lock = Lock()
         self.post_replies, self.read_replies, self.receipt_replies = {}, {}, {}
+        self.binding_replies = {}
         self.wait_for_later_post = False
         self.first_read = Event()
         self.later_post = Event()
         self.warm_reply = None
         self.close_warm_connection = False
+        self.cold = False
 
     def connection(self, host, port, *, context):
         lane = Connection(self, host, port, context)
@@ -133,6 +139,11 @@ class Wire:
             phase = "receipt"
             if bearer != self.entries[index]["owner_token"]:
                 raise AssertionError("Wrong operation author")
+        elif path.startswith(rights.BINDINGS + "/"):
+            index = next(i for i in range(len(self.entries)) if path == f"{rights.BINDINGS}/{resource('acb', i)}")
+            phase = "binding_get"
+            if bearer != self.entries[index]["owner_token"]:
+                raise AssertionError("Wrong binding owner")
         else:
             index = next(i for i, entry in enumerate(self.entries) if path == f"{rights.PROJECTS}/{entry['project_id']}")
             phase = "read"
@@ -142,7 +153,7 @@ class Wire:
         entry = self.entries[index]
         with self.lock:
             self.calls.append((conn.requests, conn.port, phase, index, time.monotonic_ns()))
-        if conn.requests == 1:
+        if conn.requests == 1 and not self.cold:
             if phase != "read":
                 raise AssertionError("The connection did not perform a warmup")
             if self.close_warm_connection:
@@ -168,8 +179,15 @@ class Wire:
         if phase == "receipt":
             replies = self.receipt_replies.get(index)
             if replies:
-                return replies.popleft()
+                reply = replies.popleft()
+                return reply() if callable(reply) else reply
             return 200, terminal(self.entries, index)
+        if phase == "binding_get":
+            replies = self.binding_replies.get(index)
+            if replies:
+                reply = replies.popleft()
+                return reply() if callable(reply) else reply
+            return 200, {key: value for key, value in binding(self.entries, index).items() if key != "@type"}
         with self.lock:
             replies = self.read_replies.get(index)
             answer = replies.popleft() if replies else (
@@ -178,6 +196,50 @@ class Wire:
         if index == 0:
             self.first_read.set()
         return answer
+
+
+class OpenWire(Wire):
+    """A socket-free transport with distinct preparation and write timestamps."""
+
+    def __init__(self, entries):
+        super().__init__(entries)
+        self.measuring = False
+        self.before_post_write = lambda _index: None
+        self.writes = {}
+        self.requests_prepared = {}
+        self.binding_lookups = []
+
+    def binding_for(self, operation, index, deadline):
+        self.binding_lookups.append((operation, index, deadline))
+        if operation != resource("iop", index) or time.monotonic_ns() >= deadline:
+            raise AssertionError("Wrong admitted operation or expired deadline")
+        return resource("acb", index)
+
+    def connection(self, host, port, *, context):
+        wire = self
+
+        class TimedConnection(Connection):
+            def request(self, method, path, body, headers):
+                if method == "POST":
+                    index = next(i for i, entry in enumerate(wire.entries) if entry["body"] == json.loads(body))
+                    wire.requests_prepared[index] = time.monotonic_ns()
+                    wire.before_post_write(index)
+                    self.send(index)
+                super().request(method, path, body, headers)
+
+            def send(self, index):
+                wire.writes[index] = time.monotonic_ns()
+
+        connection = TimedConnection(self, host, port, context)
+        self.connections.append(connection)
+        return connection
+
+    def exchange(self, conn, method, path, body, headers):
+        if not self.measuring:
+            entry = next(entry for entry in self.entries if path.endswith(entry["project_id"]))
+            owner = headers["Authorization"] == "Bearer " + entry["owner_token"]
+            return (200, project(entry)) if owner else (403, {"code": 7})
+        return super().exchange(conn, method, path, body, headers)
 
 
 class HttpTest(unittest.TestCase):
@@ -199,6 +261,22 @@ class HttpTest(unittest.TestCase):
             result = probe.run_http(self.env, fronts if len(fronts) > 1 else fronts[0], wire.entries, rate, timeout=timeout)
         self.assertTrue(all(connection.closed for connection in wire.connections))
         return result
+
+    def run_open_wire(self, wire, *, timeout=.12, binding_for=None):
+        fronts = [SimpleNamespace(own=f"https://localhost:{port}") for port in (19001, 19010)]
+        receipts = []
+
+        def begin(_start, _offsets):
+            wire.measuring = True
+
+        with (patch.object(probe, "HTTPSConnection", side_effect=wire.connection),
+              patch.object(probe, "OPEN_START_LEAD_NS", 10_000_000)):
+            _, (row,) = probe.run_http(
+                self.env, fronts, wire.entries, 1, timeout=timeout, strict_p12=True, begin_window=begin,
+                binding_for=wire.binding_for if binding_for is None else binding_for, receipt_ids=receipts,
+            )
+        self.assertTrue(all(connection.closed for connection in wire.connections))
+        return row, receipts
 
     def test_open_schedule_and_cross_replica_reads_with_all_connections_warm(self):
         wire = Wire(make_entries(3))
@@ -226,11 +304,221 @@ class HttpTest(unittest.TestCase):
             self.assertGreaterEqual(row["access"], row["start"])
         self.assertLess(rows[0]["last_denied"], rows[0]["access"])
 
+    def test_strict_records_first_transport_write_and_uses_bounded_cross_replica_lanes(self):
+        wire = OpenWire(make_entries(4))
+        fronts = [SimpleNamespace(own=f"https://localhost:{port}") for port in (19001, 19010)]
+        begun, settled, receipts = [], {}, []
+
+        def begin(start, offsets):
+            self.assertFalse(wire.writes)
+            begun.append((start, offsets))
+            wire.measuring = True
+
+        def settle(index, row):
+            self.assertNotIn(index, settled)
+            settled[index] = row.get("receipt")
+
+        wire.before_post_write = lambda index: time.sleep(.012) if index == 0 else None
+        with (patch.object(probe, "HTTPSConnection", side_effect=wire.connection),
+              patch.object(probe, "OPEN_LANES_PER_PHASE", 1),
+              patch.object(probe, "OPEN_START_LEAD_NS", 10_000_000)):
+            start, rows = probe.run_http(self.env, fronts, wire.entries, 50, timeout=.1,
+                                         strict_p12=True, window_ns=80_000_000,
+                                         begin_window=begin, settle=settle, receipt_ids=receipts,
+                                         binding_for=wire.binding_for)
+        self.assertEqual(begun, [(start, (0, 20_000_000, 40_000_000, 60_000_000))])
+        self.assertEqual(settled, {index: row["receipt"] for index, row in enumerate(rows)})
+        self.assertEqual(receipts, [resource("acb", index) for index in range(4)])
+        self.assertEqual(len(wire.connections), 8)
+        self.assertTrue(all(connection.closed for connection in wire.connections))
+        self.assertGreaterEqual(rows[0]["start"] - wire.requests_prepared[0], 10_000_000)
+        for index, row in enumerate(rows):
+            self.assertGreaterEqual(row["start"], row["due"])
+            self.assertGreaterEqual(wire.writes[index], row["start"])
+            self.assertGreaterEqual(row["admit"], wire.writes[index])
+            self.assertGreaterEqual(row["binding_get"], row["admit"])
+            self.assertEqual(row["errors"], {})
+        for _, port, phase, index, _ in wire.calls:
+            self.assertEqual(port, (19001, 19010)[(index + (phase != "post")) % 2])
+
+    def test_cold_control_only_establishes_tls_before_first_post(self):
+        wire = OpenWire(make_entries(1))
+        wire.cold = True
+        ids = []
+
+        def begin(start, offsets):
+            self.assertEqual(len(wire.connections), 4)
+            self.assertTrue(all(c.sock and not c.requests for c in wire.connections))
+            wire.measuring = True
+
+        with patch.object(probe, "HTTPSConnection", side_effect=wire.connection):
+            _, rows = probe.run_http(self.env, [SimpleNamespace(own="https://localhost:19001")],
+                                     wire.entries, 1, timeout=.3, strict_p12=True, cold=True, begin_window=begin,
+                                     operation_ids=ids, binding_for=wire.binding_for)
+        self.assertEqual(ids, [resource("iop", 0)])
+        self.assertNotIn(ids[0], json.dumps(rows))
+        self.assertIn("receipt", rows[0])
+        self.assertEqual(rows[0]["errors"], {})
+
+    def test_strict_saturation_preserves_unsent_row_without_post_response_backpressure(self):
+        wire = OpenWire(make_entries(3))
+        front = SimpleNamespace(own="https://localhost:19001")
+        capacity_miss = Event()
+        settled = []
+
+        def blocked_post():
+            if not wire.first_read.wait(.2) or not capacity_miss.wait(.2):
+                raise AssertionError("An in-flight POST blocked a later opportunity or its own GET")
+            return 200, terminal(wire.entries, 0)
+
+        def begin(_start, _offsets):
+            wire.measuring = True
+
+        def settle(index, row):
+            settled.append(index)
+            if index == 1 and row["errors"].get("post") == "generator_capacity":
+                capacity_miss.set()
+
+        wire.post_replies[0] = blocked_post
+        with (patch.object(probe, "HTTPSConnection", side_effect=wire.connection),
+              patch.object(probe, "OPEN_LANES_PER_PHASE", 1),
+              patch.object(probe, "OPEN_START_LEAD_NS", 10_000_000)):
+            _, rows = probe.run_http(self.env, front, wire.entries, 25, timeout=.25,
+                                     strict_p12=True, begin_window=begin, settle=settle, binding_for=wire.binding_for)
+        self.assertEqual(sorted(settled), [0, 1, 2])
+        self.assertEqual(rows[0]["errors"], {})
+        self.assertEqual(rows[1]["errors"], {"post": "generator_capacity"})
+        self.assertNotIn("start", rows[1])
+        self.assertNotIn(1, wire.writes)
+        self.assertEqual(rows[2]["errors"], {})
+
+    def test_strict_expired_window_never_writes_post(self):
+        wire = OpenWire(make_entries(1))
+        front = SimpleNamespace(own="https://localhost:19001")
+        wire.before_post_write = lambda _index: time.sleep(.015)
+
+        def begin(_start, _offsets):
+            wire.measuring = True
+
+        with (patch.object(probe, "HTTPSConnection", side_effect=wire.connection),
+              patch.object(probe, "OPEN_START_LEAD_NS", 10_000_000)):
+            _, (row,) = probe.run_http(self.env, front, wire.entries, 100, timeout=.1,
+                                       strict_p12=True, begin_window=begin, binding_for=wire.binding_for)
+        self.assertEqual(row["errors"], {"post": "generator_window"})
+        self.assertNotIn("start", row)
+        self.assertEqual(wire.writes, {})
+
+    def test_strict_minimal_receipt_and_owner_get_are_independent(self):
+        wire = OpenWire(make_entries(1))
+        binding_read = Event()
+        owner_document = {key: value for key, value in binding(wire.entries, 0).items() if key != "@type"}
+
+        def owner_get():
+            binding_read.set()
+            return 200, owner_document
+
+        def lro_get():
+            self.assertTrue(binding_read.wait(.2))
+            time.sleep(.005)
+            return 200, terminal(wire.entries, 0, metadata=None, response=EMPTY)
+
+        wire.binding_replies[0] = deque([(403, {"code": 7}), owner_get])
+        wire.receipt_replies[0] = deque([lro_get])
+        row, ids = self.run_open_wire(wire, timeout=.3)
+
+        self.assertEqual(row["errors"], {})
+        self.assertGreaterEqual(row["binding_get_last_denied"], row["admit"])
+        self.assertGreater(row["binding_get"], row["binding_get_last_denied"])
+        self.assertGreater(row["receipt"], row["binding_get"])
+        self.assertEqual(row["binding_gets"], 2)
+        self.assertEqual(ids, [resource("acb", 0)])
+        self.assertEqual(wire.binding_lookups, [(resource("iop", 0), 0, row["start"] + 300_000_000)])
+        self.assertTrue(all(call[1] == 19010 for call in wire.calls if call[2] in ("receipt", "binding_get")))
+
+    def test_strict_valid_receipt_survives_owner_get_failure_without_verified_id(self):
+        for response, error in (
+            ((403, {"code": 7}), "timeout"),
+            ((403, {"code": 5}), "http_client"),
+            ((403, {"code": 7, "status": "ACTIVE"}), "http_client"),
+            ((503, {"code": 14}), "http_server"),
+            ((200, {"id": resource("acb", 9)}), "identity_mismatch"),
+            ((200, b"invalid JSON"), "invalid_response"),
+        ):
+            with self.subTest(response=response):
+                wire = OpenWire(make_entries(1))
+                wire.binding_replies[0] = deque([response] * 200)
+                wire.receipt_replies[0] = deque([(200, terminal(wire.entries, 0, response=EMPTY))])
+                row, ids = self.run_open_wire(wire, timeout=.04)
+                self.assertEqual(row["errors"], {"binding_get": error})
+                self.assertIn("receipt", row)
+                self.assertNotIn("binding_get", row)
+                self.assertEqual(ids, [None])
+
+    def test_strict_owner_get_rejects_mismatched_active_binding(self):
+        for changes in (
+            {"roleId": resource("rol", 9)},
+            {"scopeId": resource("acc", 9)},
+            {"subjects": [{"type": "SUBJECT_TYPE_USER", "id": resource("usr", 9)}]},
+            {"subjectId": resource("usr", 9)},
+            {"status": "REVOKED"},
+            {"grantedByUserId": resource("usr", 9)},
+            {"target": {"resources": {"resources": [{"type": "iam.project", "id": resource("prj", 9)}]}}},
+            {"expiresAt": "2027-01-01T00:00:00Z"},
+            {"system": True},
+        ):
+            with self.subTest(changes=changes):
+                wire = OpenWire(make_entries(1))
+                owner_document = {key: value for key, value in binding(wire.entries, 0).items() if key != "@type"}
+                wire.binding_replies[0] = deque([(200, {**owner_document, **changes})])
+                row, ids = self.run_open_wire(wire)
+                self.assertEqual(row["errors"], {"binding_get": "identity_mismatch"})
+                self.assertIn("receipt", row)
+                self.assertNotIn("binding_get", row)
+                self.assertEqual(ids, [None])
+
+    def test_strict_receipt_does_not_substitute_identity_for_independent_lookup(self):
+        wire = OpenWire(make_entries(1))
+        row, ids = self.run_open_wire(wire, binding_for=lambda *_: None)
+        self.assertEqual(row["errors"], {"binding_get": "timeout"})
+        self.assertIn("receipt", row)
+        self.assertEqual(row["binding_gets"], 0)
+        self.assertEqual(ids, [None])
+
+    def test_strict_refuses_malformed_or_mismatched_lro_even_if_owner_get_succeeds(self):
+        for overrides, error in (
+            ({"response": {"@type": EMPTY["@type"]}}, "invalid_response"),
+            ({"response": {**EMPTY, "value": {"id": resource("acb", 0)}}}, "invalid_response"),
+            ({"response": EMPTY, "metadata": {"accessBindingId": resource("acb", 0)}}, "invalid_response"),
+            ({"response": EMPTY, "error": {"code": 6}}, "invalid_response"),
+            ({"response": EMPTY, "id": resource("iop", 9)}, "identity_mismatch"),
+            ({"response": {**binding(make_entries(1), 0), "id": resource("acb", 9)}}, "identity_mismatch"),
+        ):
+            with self.subTest(overrides=overrides):
+                wire = OpenWire(make_entries(1))
+                wire.receipt_replies[0] = deque([(200, terminal(wire.entries, 0, **overrides))])
+                row, ids = self.run_open_wire(wire)
+                self.assertEqual(row["errors"], {"receipt": error})
+                self.assertIn("binding_get", row)
+                self.assertNotIn("receipt", row)
+                self.assertEqual(ids, [None])
+
+    def test_strict_terminal_conflict_cancels_owner_polling(self):
+        wire = OpenWire(make_entries(1))
+        wire.binding_replies[0] = deque([(404, {"code": 5})] * 200)
+        wire.receipt_replies[0] = deque([(200, terminal(wire.entries, 0, response=None, error={"code": 10}))])
+        row, ids = self.run_open_wire(wire)
+        self.assertEqual(row["errors"], {"receipt": "operation_conflict"})
+        self.assertTrue(row["settled"])
+        self.assertNotIn("binding_get", row)
+        self.assertNotIn("receipt", row)
+        self.assertEqual(ids, [None])
+
     def test_matching_terminal_receipt_rejects_wrong_fields_and_keeps_settlement(self):
         for overrides, expected, settled in (
             ({"id": resource("iop", 9)}, "identity_mismatch", False),
             ({"done": "true"}, "invalid_response", False),
             ({"response": None}, "invalid_response", True),
+            ({"response": EMPTY}, "invalid_response", True),
             ({"response": {**binding(make_entries(1), 0), "@type": EMPTY["@type"]}}, "invalid_response", True),
             ({"response": {"@type": probe.BINDING_TYPE, "id": resource("acb", 0)}}, "identity_mismatch", True),
             ({"response": {**binding(make_entries(1), 0), "roleId": resource("rol", 4)}},

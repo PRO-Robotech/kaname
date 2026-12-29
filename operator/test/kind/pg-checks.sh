@@ -35,8 +35,84 @@ pg_admin() {
     env PGOPTIONS='-c statement_timeout=15000' psql -XqAtw -v ON_ERROR_STOP=1 -U postgres -d kaname -c "$sql"
 }
 
+pg_verify_binding_authority() {
+  local uid=$1 writer=$2 cluster primary creation contract=1 full_check=TRUE result
+  [[ $uid =~ ^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$ && $writer =~ ^[0-9a-f]{64}$ ]] || return 1
+  cluster=$(kn --request-timeout=10s get clusters.postgresql.cnpg.io/kaname-pg -o json) || return
+  primary=$(jq -er '.status.currentPrimary | strings | select(test("^kaname-pg-[0-9]+$"))' <<< "$cluster") || return
+  creation=$(jq -er '
+    .metadata.uid as $uid |
+    .metadata.annotations["install.kaname.cloud/postgres-creation"] |
+    select(startswith($uid+"/")) | split("/") | select(length==2) | .[1]' <<< "$cluster") || return
+  [[ $creation =~ ^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$ ]] || return 1
+  if [[ $binding_authority_mode = FULL ]]; then
+    contract=2
+    full_check="kaname.authority_full_contract_validate_v3(i.model_id,i.catalog_id,i.projector_version) IS TRUE"
+  fi
+  result=$(pg_admin "SELECT NOT pg_is_in_recovery() AND current_setting('transaction_read_only')='off'
+    AND current_setting('server_version_num')::int / 10000 = 16
+    AND current_setting('max_connections')::int=128
+    AND current_setting('max_connections')::int-current_setting('superuser_reserved_connections')::int
+      -current_setting('reserved_connections')::int>=114
+    AND EXISTS (SELECT FROM ONLY kaname_bootstrap.creation c CROSS JOIN ONLY kaname.delivery_protocol d
+      WHERE c.singleton AND d.singleton AND c.phase='consumed' AND c.installation_uid='$uid'
+        AND c.provisioning_id='$creation' AND c.initializer IS NOT NULL
+        AND c.database_oid=(SELECT oid FROM pg_database WHERE datname=current_database())
+        AND c.owner_oid='kaname_migrator'::regrole AND d.operation_attachment='$writer'
+        AND d.operation_seal IS NULL AND d.leased AND NOT d.pending AND NOT d.response_review_pending
+        AND (c.operation_instance,c.operation_epoch)=(d.operation_instance,d.operation_epoch)
+        AND (d.operation_instance,d.operation_timeline)=(SELECT instance_id,primary_timeline FROM kaname.operation_execution_instance)
+        AND d.operation_approved_epoch=d.operation_epoch)
+    AND EXISTS (SELECT FROM ONLY kaname.authority_semantic_identity i
+      CROSS JOIN ONLY kaname.authority_writer_protocol p CROSS JOIN ONLY kaname.authority_writer_contract c
+      WHERE i.singleton AND p.singleton AND c.singleton
+        AND i.phase='active' AND p.enforcement='strict' AND i.protocol_version=1 AND p.protocol_version=1
+        AND c.required_contract=$contract AND c.staged_contract=$contract
+        AND length(i.model_id)>0 AND length(i.catalog_id)>0 AND length(i.projector_version)>0
+        AND ($full_check))
+    AND NOT EXISTS (SELECT FROM ONLY kaname.publication_model_revision);" "$primary") || return
+  [[ $result = t ]] || { echo 'provenance: clean authority database contract or origin' >&2; return 1; }
+  [[ $(kn --request-timeout=10s get clusters.postgresql.cnpg.io/kaname-pg -o 'jsonpath={.status.currentPrimary}') = "$primary" ]]
+}
+
+# The imported own oracle requires a nonempty pass. An empty clean base
+# must still prove the report, the successful current startup and zero debt.
+pg_binding_empty_startup() {
+  local records result
+  records=$(pg_binding_census "$1") || return
+  jq -e 'any(.[]; .msg=="boot security posture") and
+    all(.[]; .component!="rsab_reconciler" and
+      (.component!="p8_backfill" or (.level=="INFO" and .err==null)))' <<< "$records" >/dev/null || return
+  # The product persists the empty report without logging a published census.
+  [[ $2 =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$ ]] || return 1
+  result=$(pg_admin "SELECT NOT EXISTS(SELECT FROM kaname.access_bindings WHERE status='ACTIVE')
+    AND NOT EXISTS(SELECT FROM kaname.binding_reconcile_work WHERE completed<requested)
+    AND EXISTS(SELECT FROM kaname.binding_reconcile_report r WHERE trigger_name='startup' AND started_at>='$2'::timestamptz
+      AND finished_at>=started_at AND expected=0 AND examined=0 AND converged=0 AND witnessed=0 AND failed=0 AND deferred=0
+      AND fingerprint=encode(sha256(convert_to('[]','UTF8')),'hex')
+      AND NOT EXISTS(SELECT FROM kaname.binding_reconcile_census c WHERE c.pass_id=r.pass_id));") || return
+  [[ $result = t ]]
+}
+
+pg_verify_clean_binding_convergence() {
+  local active started clean
+  clean=$(pg_admin "$(<"$fixtures/pg-binding-p12-clean.sql")") || return
+  [[ $clean = t ]] || { echo 'provenance: unexpected identity census before public seed' >&2; return 1; }
+  active=$(pg_admin "SELECT count(*) FROM kaname.access_bindings WHERE status='ACTIVE';") || return
+  case "$active" in
+    0)
+      started=$(api_pods_for_current_revision "$1" | jq -er '
+        .items | select(length==1) | .[0].status.containerStatuses[] |
+        select(.name=="kaname" and .ready) | .state.running.startedAt | strings') || return
+      pg_wait 360 'a confirmed empty startup binding census' pg_binding_empty_startup "$1" "$started" || return
+      stamp 'Verified PostgreSQL binding reconciliation for the empty startup population' ;;
+    ''|*[!0-9]*) return 1 ;;
+    *) pg_verify_binding_convergence "$1" ;;
+  esac
+}
+
 pg_verify_migrations() {
-  local expected applied
+  local expected applied mode=${binding_authority_mode:-Gen1}
   # Compare the whole embedded lineage, including duplicates. Historical SQL
   # lives in a separate directory and is intentionally excluded by go:embed.
   expected=$(printf '%s\n' "$repo"/internal/migrations/[0-9]*.sql | sed -E 's@.*/0*([0-9]+)_.*@\1@' | sort -n)
@@ -44,7 +120,7 @@ pg_verify_migrations() {
     SELECT version_id FROM goose_db_version WHERE is_applied AND version_id > 0 ORDER BY version_id;")
   diff -u <(printf '%s\n' "$expected") <(printf '%s\n' "$applied")
   test "$(pg_admin "SELECT phase FROM kaname.authority_semantic_identity WHERE singleton")" = active
-  stamp "Verified $(wc -l <<< "$applied") applied migrations through ${applied##*$'\n'} and active Gen1 authority"
+  stamp "Verified $(wc -l <<< "$applied") applied migrations through ${applied##*$'\n'} and active $mode authority"
 }
 
 pg_verify_database() {
@@ -88,7 +164,11 @@ pg_verify_database() {
   stamp "Verified PostgreSQL 16 writer $endpoint, schema ownership, three limited logins and TLS sessions"
   pg_verify_migrations
   pg_verify_logins
-  pg_verify_binding_convergence "$uid"
+  if [[ -n ${binding_authority_mode:-} ]]; then
+    pg_verify_clean_binding_convergence "$uid"
+  else
+    pg_verify_binding_convergence "$uid"
+  fi
 }
 
 # Ready does not cover background reconciliation. Inspect the census of the
@@ -194,7 +274,8 @@ pg_verify_binding_convergence() {
 # Reuse the exact read-only volumes and ServiceAccount of the current API.
 # The SQL client never mounts the migrator, the application keys or a token.
 pg_verify_logins() (
-  local name=kaname-ci-sql
+  local name=kaname-ci-sql full=false
+  if [[ ${binding_authority_mode:-} = FULL ]]; then full=true; fi
   assert_kind_context
   kn get deploy/kaname-api -o json | jq --arg name "$name" '
     .spec.template.spec as $pod | ($pod.containers[] | select(.name=="kaname")) as $app |
@@ -220,8 +301,8 @@ pg_verify_logins() (
       PGPASSWORD=$(cat "$dir/password")
       export PGUSER PGPASSWORD
       test "$PGUSER" = "kaname_$1"
-      exec psql -XqwtA -v ON_ERROR_STOP=1
-    ' sh "$role" <<'SQL'
+      exec psql -XqwtA -v ON_ERROR_STOP=1 -v "full=$2"
+    ' sh "$role" "$full" <<'SQL'
 BEGIN;
 CREATE TEMP TABLE ci_temporary (n int);
 INSERT INTO ci_temporary VALUES (1);
@@ -233,21 +314,6 @@ BEGIN
     OR NOT (SELECT ssl FROM pg_stat_ssl WHERE pid=pg_backend_pid())
     OR pg_has_role('kaname_migrator', 'SET') THEN
     RAISE EXCEPTION 'Unexpected application role or database grants';
-  END IF;
-  IF session_user = 'kaname_role_writer' THEN
-    IF kaname.authority_role_gen1_installation_required_v1() IS DISTINCT FROM true
-       OR NOT has_function_privilege(current_user,
-           'kaname._authority_role_gen1_apply_v1(jsonb,jsonb,oid,text,timestamptz)', 'EXECUTE')
-       OR kaname.authority_project_create_gen1_ready_v1('kaname_runtime'::regrole, 'kaname_runtime') IS DISTINCT FROM true
-       OR kaname.authority_group_create_ready_v1('kaname_runtime'::regrole, 'kaname_runtime') IS DISTINCT FROM true
-       OR has_any_column_privilege(current_user, 'kaname.groups', 'INSERT')
-       OR has_any_column_privilege(current_user, 'kaname.projects', 'INSERT') THEN
-      RAISE EXCEPTION 'The restricted Gen1 project or group creator is not ready';
-    END IF;
-  ELSIF NOT has_table_privilege(current_user, 'kaname.authority_project_create_executor', 'SELECT')
-     OR has_function_privilege(current_user, 'kaname.authority_group_create_ready_v1(oid,text)', 'EXECUTE')
-     OR has_function_privilege(current_user, 'kaname.authority_project_create_gen1_ready_v1(oid,text)', 'EXECUTE') THEN
-    RAISE EXCEPTION 'The runtime role has incorrect project or group creation privileges';
   END IF;
   BEGIN
     CREATE TABLE kaname.ci_persistent (n int);
@@ -266,6 +332,44 @@ BEGIN
   END;
 END
 $verify$;
+\if :full
+DO $verify$
+BEGIN
+  IF session_user = 'kaname_role_writer' THEN
+    IF kaname.authority_role_actor_pair_ready_v1('kaname_runtime'::regrole, 'kaname_runtime') IS DISTINCT FROM true
+       OR kaname.authority_group_create_ready_v1('kaname_runtime'::regrole, 'kaname_runtime') IS DISTINCT FROM true
+       OR kaname.authority_account_create_ready_v1('kaname_runtime'::regrole, 'kaname_runtime') IS DISTINCT FROM true
+       OR has_any_column_privilege(current_user, 'kaname.groups', 'INSERT')
+       OR has_any_column_privilege(current_user, 'kaname.projects', 'INSERT') THEN
+      RAISE EXCEPTION 'The restricted FULL role writer is not ready';
+    END IF;
+  ELSIF has_function_privilege(current_user, 'kaname.authority_group_create_ready_v1(oid,text)', 'EXECUTE')
+     OR has_function_privilege(current_user, 'kaname.authority_account_create_ready_v1(oid,text)', 'EXECUTE') THEN
+    RAISE EXCEPTION 'The runtime role has incorrect FULL creation privileges';
+  END IF;
+END
+$verify$;
+\else
+DO $verify$
+BEGIN
+  IF session_user = 'kaname_role_writer' THEN
+    IF kaname.authority_role_gen1_installation_required_v1() IS DISTINCT FROM true
+       OR NOT has_function_privilege(current_user,
+           'kaname._authority_role_gen1_apply_v1(jsonb,jsonb,oid,text,timestamptz)', 'EXECUTE')
+       OR kaname.authority_project_create_gen1_ready_v1('kaname_runtime'::regrole, 'kaname_runtime') IS DISTINCT FROM true
+       OR kaname.authority_group_create_ready_v1('kaname_runtime'::regrole, 'kaname_runtime') IS DISTINCT FROM true
+       OR has_any_column_privilege(current_user, 'kaname.groups', 'INSERT')
+       OR has_any_column_privilege(current_user, 'kaname.projects', 'INSERT') THEN
+      RAISE EXCEPTION 'The restricted Gen1 project or group creator is not ready';
+    END IF;
+  ELSIF NOT has_table_privilege(current_user, 'kaname.authority_project_create_executor', 'SELECT')
+     OR has_function_privilege(current_user, 'kaname.authority_group_create_ready_v1(oid,text)', 'EXECUTE')
+     OR has_function_privilege(current_user, 'kaname.authority_project_create_gen1_ready_v1(oid,text)', 'EXECUTE') THEN
+    RAISE EXCEPTION 'The runtime role has incorrect project or group creation privileges';
+  END IF;
+END
+$verify$;
+\endif
 ROLLBACK;
 SQL
     stamp "Verified $role over verify-full, CONNECT and TEMPORARY, denied persistent DDL and SET ROLE migrator"

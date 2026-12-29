@@ -198,6 +198,18 @@ require_edge_leaf() {
 	done
 }
 
+prepare_binding_public() {
+	[[ ${KANAME_BINDING_LOAD:-} = true && ${KANAME_BINDING_AUTHORITY_MODE:-} =~ ^(Gen1|FULL)$ &&
+		"$CLUSTER" = "kaname-own-keys-${GITHUB_RUN_ID:?}-${GITHUB_RUN_ATTEMPT:?}" &&
+		$KUBECONFIG = "$WORK/kubeconfig" ]] || unmet "нужен отдельный own/keys для П12"
+	product assert
+	local pki="$WORK/binding-pki"
+	mkdir -m 700 -- "$pki"
+	export_bundle "$pki/ca.crt"
+	export_leaf kaname-ci-edge-client "$pki/edge"
+	export_leaf kaname-ci-bootstrap-client "$pki/srv"
+}
+
 seed_ceremony() {
 	local pki="$WORK/ceremony-pki"
 	require_edge_leaf
@@ -421,8 +433,8 @@ down() {
 
 case "${1:-}" in
 	--self-test) self_test; exit ;;
-	assert|seed-login-lane|seed-ceremony|seed-stored-value|seed-key-person|verify-binding-convergence|verify-binding-history|down) ;;
-	*) printf 'Использование: %s {assert|seed-login-lane|seed-ceremony|seed-stored-value|seed-key-person|verify-binding-convergence|verify-binding-history|down|--self-test}\n' "$0" >&2; exit 2 ;;
+	assert|prepare-binding-public|seed-login-lane|seed-ceremony|seed-stored-value|seed-key-person|verify-binding-convergence|verify-binding-history|down) ;;
+	*) printf 'Использование: %s {assert|prepare-binding-public|seed-login-lane|seed-ceremony|seed-stored-value|seed-key-person|verify-binding-convergence|verify-binding-history|down|--self-test}\n' "$0" >&2; exit 2 ;;
 esac
 
 WORK="${KANAME_STAND_WORKDIR:-${KANAME_KIND_WORKDIR:-}}"
@@ -445,6 +457,7 @@ mkdir -p -- "$FORWARDS"
 
 case "$1" in
 	assert) assert_posture ;;
+	prepare-binding-public) prepare_binding_public ;;
 	verify-binding-convergence) verify_binding_convergence ;;
 	verify-binding-history) verify_binding_history ;;
 	seed-login-lane) seed_login_lane ;;

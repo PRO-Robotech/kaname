@@ -3,11 +3,14 @@
 
 """Prepare and clean up a public CreateAccessBinding load fixture in local Kind."""
 
+from concurrent.futures import ThreadPoolExecutor
 from importlib.util import module_from_spec, spec_from_file_location
+from itertools import islice
 import math
 from pathlib import Path
 import re
 import secrets
+from threading import Lock
 import time
 from typing import NamedTuple
 from urllib.parse import urlencode, urlsplit
@@ -18,6 +21,14 @@ _rights_spec.loader.exec_module(rights)
 PublicFront = rights.PublicFront
 
 SETUP_TIMEOUT = 60
+P12_SEED_SECONDS = 90 * 60
+P12_CLEANUP_SECONDS = 25 * 60
+P12_ARMS = {"ArmAnchor": "anchor", "ArmNames": "names"}
+P12_WORKERS = 8
+# Leave room below the product's public admission and OAuth exchange limits.
+P12_READ_INTERVAL = 1 / 80
+P12_MUTATION_INTERVAL = 1 / 16
+P12_EXCHANGE_INTERVAL = 1 / 4
 LOCAL_AUTHORITY = re.compile(r"(?:localhost|127\.0\.0\.1|\[::1\]):[0-9]{1,5}")
 ENTRY_FIELDS = {
     "owner_token", "reader_token", "owner_id", "reader_id",
@@ -50,7 +61,7 @@ def _local_origin(origin, scheme="https"):
 class Endpoints(NamedTuple):
     """Override stale service forwards after a replica replacement, entirely in memory."""
 
-    environment: Path
+    environment: Path | dict
     ports: dict
     pki: Path
 
@@ -67,6 +78,10 @@ def _environment(env_path):
         _local_origin(env[field])
     _local_origin(env["standMailboxUrl"], "http")
     return env, pki
+
+
+def _front(env, pki):
+    return PublicFront(env["ownRestBaseUrl"], env["iamRegistryTokenBaseUrl"], pki / "ca.crt")
 
 
 def _binding_body(account, role, project, reader):
@@ -123,8 +138,8 @@ def _role(front, account, owner, suffix):
     return role["id"]
 
 
-def _active_membership(front, owner, account, reader, email):
-    deadline = time.monotonic() + SETUP_TIMEOUT
+def _active_membership(front, owner, account, reader, email, timeout=SETUP_TIMEOUT):
+    deadline = time.monotonic() + timeout
     _, result = rights.operation(front, "POST", "/iam/v1/memberships", owner,
                                  {"accountId": account, "email": email}, deadline)
     path = f"/iam/v1/accounts/{account}/memberships?" + urlencode({"filter": f'userId="{reader}"'})
@@ -136,6 +151,15 @@ def _active_membership(front, owner, account, reader, email):
             or rows[0].get("userId") != reader or rows[0].get("accountId") != account
             or ("id" in result and result["id"] != rows[0].get("id"))):
         raise FixtureError("Expected a single active membership for the exact reader and account")
+
+
+def _create_project(front, owner, account, name, timeout):
+    project = rights.create(front, "projects", owner, {"accountId": account, "name": name}, {
+        "accountId": account, "filter": f'name="{name}"',
+    }, {"name": name, "accountId": account}, timeout)
+    if not rights.resource_id(project.get("id"), "prj"):
+        raise FixtureError("Project creation did not return a valid project ID")
+    return project["id"]
 
 
 def prepare(env_path, total, owners=1, *, readers=1):
@@ -152,7 +176,7 @@ def prepare(env_path, total, owners=1, *, readers=1):
     stage = "local environment setup"
     try:
         env, pki = _environment(env_path)
-        front = PublicFront(env["ownRestBaseUrl"], env["iamRegistryTokenBaseUrl"], pki / "ca.crt")
+        front = _front(env, pki)
         lane = rights.LaneHttp(env["loginLaneBaseUrl"], pki)
         mailbox = rights.Mailbox(env["standMailboxUrl"])
 
@@ -186,12 +210,7 @@ def prepare(env_path, total, owners=1, *, readers=1):
             projects = []
             for project_index in range((count + readers - 1) // readers):
                 name = f"probe-{label}-{project_index}"
-                project = rights.create(front, "projects", owner, {"accountId": account, "name": name}, {
-                    "accountId": account, "filter": f'name="{name}"',
-                }, {"name": name, "accountId": account}, SETUP_TIMEOUT)
-                if not rights.resource_id(project.get("id"), "prj"):
-                    raise FixtureError("Project creation did not return a valid project ID")
-                projects.append(project["id"])
+                projects.append(_create_project(front, owner, account, name, SETUP_TIMEOUT))
             grantors.append((owner, owner_id, account, role, projects, offset))
             offset += count
 
@@ -229,6 +248,322 @@ def prepare(env_path, total, owners=1, *, readers=1):
     except Exception:
         # Service responses and transport failures can contain fixture data.
         raise FixtureError(f"Binding probe failed during {stage}") from None
+
+
+def _p12_budget(timeout, limit, workers):
+    if (type(timeout) not in (int, float) or not 0 < timeout <= limit
+            or type(workers) is not int or not 1 <= workers <= P12_WORKERS):
+        raise FixtureError("Expected a bounded P12 fixture time and worker count")
+    return time.monotonic() + timeout
+
+
+def _remaining_setup(deadline):
+    remaining = deadline - time.monotonic()
+    if remaining <= 0:
+        raise FixtureError("The P12 fixture budget expired")
+    return min(remaining, SETUP_TIMEOUT)
+
+
+class _PacedFront:
+    """Bound setup and cleanup traffic without pacing the measured front."""
+
+    def __init__(self, front, deadline):
+        self.front = front
+        self.deadline = deadline
+        self.next_request = {}
+        self.lock = Lock()
+
+    def json(self, method, path, bearer, *, body=None, timeout=10):
+        read = method == "GET"
+        key = (bearer, read)
+        interval = P12_READ_INTERVAL if read else P12_MUTATION_INTERVAL
+        with self.lock:
+            now = time.monotonic()
+            cutoff = min(self.deadline, now + timeout)
+            due = max(now, self.next_request.get(key, now))
+            if due >= cutoff:
+                raise FixtureError("The P12 fixture request budget expired")
+            self.next_request[key] = due + interval
+        if due > now:
+            time.sleep(due - now)
+        return self.front.json(method, path, bearer, body=body, timeout=rights.remaining(cutoff, "P12 fixture"))
+
+
+class _P12Actor:
+    def __init__(self, user, email, level, session):
+        self.user, self.email, self.level, self.session = user, email, level, session
+        self.token = None
+        self.expires_at = 0
+        self.account = None
+
+
+class _P12Front:
+    """Keep the synthetic sessions and current bearer state in process memory."""
+
+    def __init__(self, front, env):
+        self._front = front
+        self._env = {key: env[key] for key in ("oauthClientId", "oauthClientSecret", "oauthRedirectUri")}
+        self.own, self.issuance = front.own, front.issuance
+        self._actors = {}
+        self._authorization = Lock()
+
+    def json(self, *args, **kwargs):
+        return self._front.json(*args, **kwargs)
+
+    def http(self, *args, **kwargs):
+        return self._front.http(*args, **kwargs)
+
+    def reconnect(self, front):
+        """Keep the original actors after their local port-forward ends."""
+        _local_origin(front.own)
+        _local_origin(front.issuance)
+        self._front = front
+        self.own, self.issuance = front.own, front.issuance
+
+    def register(self, lane, mailbox, email, level, deadline):
+        _remaining_setup(deadline)
+        session, user = rights.ceremony.new_human(lane, mailbox, email, secrets.token_urlsafe(24))
+        if level == "2":
+            session = rights.ceremony.level2_session(lane, session)
+        if not session or not rights.resource_id(user, "usr") or user in self._actors:
+            raise FixtureError("The P12 fixture did not receive distinct human sessions")
+        actor = _P12Actor(user, email, level, session)
+        self._actors[user] = actor
+        return actor
+
+    def token(self, actor, deadline, minimum=SETUP_TIMEOUT):
+        if actor.expires_at > time.time() + minimum:
+            return actor.token
+        with self._authorization:
+            _remaining_setup(deadline)
+            if actor.expires_at > time.time() + minimum:
+                return actor.token
+            # An interactive client has its own exchange quota. Space renewals
+            # for the common client without changing the installation's quota.
+            time.sleep(P12_EXCHANGE_INTERVAL)
+            _remaining_setup(deadline)
+            token = rights.session_bearer(self._front, self._env, actor.session, actor.user, actor.level)
+            expiry = rights.ceremony.token_claims(token).get("exp")
+            if type(expiry) is not int or expiry <= time.time() + minimum:
+                raise FixtureError("The synthetic bearer lacks the required P12 lifetime")
+            identity = rights.who_am_i(self._front, token, actor.user, actor.email)
+            if actor.level == "2":
+                account = rights.owned_account(identity)
+                if not rights.resource_id(account, "acc") or actor.account not in (None, account):
+                    raise FixtureError("The P12 owner did not have the same personal account")
+                actor.account = account
+            _remaining_setup(deadline)
+            actor.token, actor.expires_at = token, expiry
+        return actor.token
+
+
+def _p12_catalog(front, owner, timeout):
+    catalog = rights.get(front, "/iam/v1/permissionCatalog", owner, timeout)
+    iam = [row for row in catalog.get("modules", []) if row.get("module") == "iam"]
+    if len(iam) != 1:
+        raise FixtureError("The live permission catalog did not confirm a single iam module")
+    projects = [row for row in iam[0].get("resources", []) if row.get("resource") == "project"]
+    if (len(projects) != 1 or projects[0].get("hasVerbRelations") is not True
+            or not isinstance(projects[0].get("verbs"), list) or projects[0]["verbs"].count("get") != 1
+            or any(row.get("resource") == "iam.project" for row in catalog.get("retiredResources", []))):
+        raise FixtureError("The live permission catalog did not confirm iam.project get")
+
+
+def _p12_role(front, account, owner, name, deadline, project=None):
+    if not re.fullmatch(r"[a-z][a-z0-9_]{0,40}", name):
+        raise FixtureError("Invalid P12 custom role name")
+    tier = {"tierType": "iam.account", "tierId": account}
+    rule = {"module": "iam", "resources": ["project"], "verbs": ["get"]}
+    if project is not None:
+        rule["resourceNames"] = [project]
+    row = rights.create(front, "roles", owner, {
+        "name": name, "definitionTier": tier, "rules": [rule],
+    }, {"accountId": account, "filter": f'name="{name}"'}, {
+        "name": name, "accountId": account,
+    }, _remaining_setup(deadline))
+    binding_role = row.get("id")
+    if not rights.resource_id(binding_role, "rol"):
+        raise FixtureError("The P12 role did not return a valid role ID")
+
+    role = rights.get(front, f"{rights.ROLES}/{binding_role}", owner, _remaining_setup(deadline))
+    expected = {
+        "id": binding_role, "name": name, "definitionTier": tier, "accountId": account,
+        "health": "ROLE_HEALTH_HEALTHY", "declaredSegments": 1,
+        "authoredVerbs": ["get"], "effectiveVerbs": ["get"],
+    }
+    authored = role.get("rules")
+    states = role.get("ruleStates")
+    empty = {"matchLabels": {}, "matchAccessLabels": {}, "createdBySubject": False, "children": []}
+    if project is None:
+        empty["resourceNames"] = []
+    if (any(role.get(key) != value for key, value in expected.items())
+            or any(role.get(key) for key in ("permissions", "projectId", "clusterId", "labels", "accessLabels",
+                                            "withdrawnGrants", "prunedSelectorTypes", "unresolvedSegments"))
+            or role.get("isSystem", False) is not False
+            or not isinstance(authored, list) or len(authored) != 1 or not isinstance(authored[0], dict)
+            or {key: value for key, value in authored[0].items() if key not in empty or value != empty[key]} != rule
+            or not isinstance(states, list) or len(states) != 1 or not isinstance(states[0], dict)
+            or states[0].get("state") != "RULE_LIFECYCLE_ACTIVE" or states[0].get("segments") != 1
+            or any(states[0].get(key) for key in ("ruleIndex", "lostSegments", "explainedSegments", "children"))):
+        raise FixtureError("The P12 role did not read back with the exact authored rule and live preview")
+    return binding_role
+
+
+def _bounded_map(pool, function, items, workers):
+    items = iter(items)
+    while batch := list(islice(items, workers * 4)):
+        yield from pool.map(function, batch)
+
+
+def _refresh_p12(front, entries, minimum, deadline):
+    if type(minimum) not in (int, float) or not math.isfinite(minimum) or minimum < 0:
+        raise FixtureError("Expected a finite nonnegative P12 bearer lifetime")
+    _group_entries(entries)
+    users = set()
+    for entry in entries:
+        owner, reader = (front._actors.get(entry[field]) for field in ("owner_id", "reader_id"))
+        if (owner is None or owner.level != "2" or owner.account != entry["account_id"]
+                or reader is None or reader.level != "1"):
+            raise FixtureError("P12 bearer renewal requires the exact synthetic fixture participants")
+        users.update((owner.user, reader.user))
+    # Hold the mapping locally until every participant has enough life left.
+    for user in sorted(users):
+        front.token(front._actors[user], deadline, minimum)
+    cut = time.time() + minimum
+    if any(front._actors[user].expires_at <= cut for user in users):
+        raise FixtureError("The synthetic bearers lack a common P12 lifetime")
+    for entry in entries:
+        for role in ("owner", "reader"):
+            entry[f"{role}_token"] = front._actors[entry[f"{role}_id"]].token
+
+
+def refresh_p12(front, entries, *, min_token_seconds=60, timeout=SETUP_TIMEOUT):
+    """Renew the original fixture's bearers in memory between measurement windows."""
+    deadline = _p12_budget(timeout, P12_SEED_SECONDS, 1)
+    try:
+        _local_origin(front.own)
+        _local_origin(front.issuance)
+        _refresh_p12(front, list(entries), min_token_seconds, deadline)
+    except FixtureError:
+        raise
+    except Exception:
+        raise FixtureError("P12 bearer renewal did not complete") from None
+
+
+def prepare_p12(env_path, total, arm, *, owners=1, readers=None, workers=P12_WORKERS,
+                timeout=P12_SEED_SECONDS, min_token_seconds=60):
+    """Return a local front and ordered, unused P12 pairs for all planned slots.
+
+    Slots are spread round-robin across a fixed owner and reader cohort. A
+    project can be used once per reader, and ArmNames has one role per project.
+    Include any cold or control slots in total and use disjoint slices at send
+    time. Use the same explicit owner and reader counts in comparable runs.
+    min_token_seconds is the required shared lifetime when returning.
+    """
+    readers = 1 if readers is None else readers
+    counts = (total, owners, readers)
+    if (not isinstance(arm, str) or arm not in P12_ARMS
+            or any(type(count) is not int or count < 1 for count in counts) or max(owners, readers) > total
+            or type(min_token_seconds) not in (int, float) or not math.isfinite(min_token_seconds)
+            or min_token_seconds < 0):
+        raise FixtureError("Expected a P12 arm, positive pair and participant counts, and a valid bearer lifetime")
+    deadline = _p12_budget(timeout, P12_SEED_SECONDS, workers)
+    stage = "local environment setup"
+    try:
+        env, pki = _environment(env_path)
+        front = _P12Front(_front(env, pki), env)
+        paced = _PacedFront(front, deadline)
+        lane = rights.LaneHttp(env["loginLaneBaseUrl"], pki)
+        mailbox = rights.Mailbox(env["standMailboxUrl"])
+        suffix = secrets.token_hex(6)
+
+        stage = "synthetic participants"
+        recipients = [front.register(lane, mailbox, f"probe-reader-{suffix}-{i}@kaname.example.test", "1", deadline)
+                      for i in range(readers)]
+        grantors = [front.register(lane, mailbox, f"probe-owner-{suffix}-{i}@kaname.example.test", "2", deadline)
+                    for i in range(owners)]
+        for actor in (*recipients, *grantors):
+            front.token(actor, deadline, max(SETUP_TIMEOUT, min_token_seconds))
+        if len({actor.account for actor in grantors}) != owners:
+            raise FixtureError("The P12 fixture did not receive distinct personal account identities")
+
+        stage = "permission catalog"
+        _p12_catalog(paced, grantors[0].token, _remaining_setup(deadline))
+
+        def seed(owner_index):
+            owner = grantors[owner_index]
+            token = front.token(owner, deadline)
+            account = owner.account
+            row = rights.get(paced, f"/iam/v1/accounts/{account}", token, _remaining_setup(deadline))
+            if (row.get("id") != account or row.get("ownerUserId") != owner.user
+                    or not isinstance(row.get("name"), str) or not row["name"].startswith("personal-cloud-")):
+                raise FixtureError("Account.Get did not confirm the exact personal account and owner")
+            for reader in recipients:
+                token = front.token(owner, deadline)
+                _active_membership(paced, token, account, reader.user, reader.email, _remaining_setup(deadline))
+
+            slots = range(owner_index, total, owners)
+            label = f"{suffix}_{owner_index}"
+            role_name = f"probe_{P12_ARMS[arm]}_{label}"
+            token = front.token(owner, deadline)
+            anchor_role = _p12_role(paced, account, token, role_name, deadline) if arm == "ArmAnchor" else None
+            projects, roles, pairs = [], [], []
+            for project_index, first in enumerate(range(0, len(slots), readers)):
+                token = front.token(owner, deadline)
+                project = _create_project(paced, token, account, f"probe-{suffix}-{owner_index}-{project_index}",
+                                          _remaining_setup(deadline))
+                if anchor_role is None:
+                    token = front.token(owner, deadline)
+                    role = _p12_role(paced, account, token, f"{role_name}_{project_index}", deadline, project)
+                    roles.append(role)
+                else:
+                    role = anchor_role
+                projects.append(project)
+                for slot in range(first, min(len(slots), first + readers)):
+                    reader = recipients[(owner_index + slot) % readers]
+                    entry = {
+                        "owner_token": token, "reader_token": reader.token,
+                        "owner_id": owner.user, "reader_id": reader.user,
+                        "account_id": account, "role_id": role, "project_id": project,
+                        "body": _binding_body(account, role, project, reader.user),
+                    }
+                    pairs.append((slots[slot], entry))
+            return account, projects, roles if anchor_role is None else [anchor_role], pairs
+
+        stage = "synthetic P12 account, membership, project and role setup"
+        with ThreadPoolExecutor(max_workers=workers) as pool:
+            groups = list(_bounded_map(pool, seed, range(owners), workers))
+        accounts = {row[0] for row in groups}
+        projects = [project for row in groups for project in row[1]]
+        roles = [role for row in groups for role in row[2]]
+        if len(accounts) != owners or len(set(projects)) != len(projects) or len(set(roles)) != len(roles):
+            raise FixtureError("The P12 fixture did not receive distinct account, project and role identities")
+        entries = [entry for _, entry in sorted(pair for row in groups for pair in row[3])]
+        stage = "initial P12 access verification"
+        # Replace temporary bearers retained in earlier entries before grouping
+        # or reading them. One token per actor is used by the measured batch.
+        for entry in entries:
+            for position in ("owner", "reader"):
+                actor = front._actors[entry[f"{position}_id"]]
+                entry[f"{position}_token"] = actor.token
+        _refresh_p12(front, entries, max(SETUP_TIMEOUT, min_token_seconds), deadline)
+
+        def verify(entry):
+            owner, reader = (front._actors[entry[field]] for field in ("owner_id", "reader_id"))
+            authorized = {**entry, "owner_token": front.token(owner, deadline),
+                          "reader_token": front.token(reader, deadline)}
+            _owner_project(paced, authorized, _remaining_setup(deadline))
+            _project_denied(paced, authorized, _remaining_setup(deadline))
+
+        with ThreadPoolExecutor(max_workers=workers) as pool:
+            for _ in _bounded_map(pool, verify, entries, workers):
+                pass
+        _refresh_p12(front, entries, min_token_seconds, deadline)
+        return front, entries
+    except FixtureError as error:
+        raise FixtureError(f"P12 fixture failed during {stage} ({error})") from None
+    except Exception:
+        raise FixtureError(f"P12 fixture failed during {stage}") from None
 
 
 def _group_entries(entries):
@@ -300,6 +635,163 @@ def _list_bindings(front, group, timeout):
         query["pageToken"] = token
 
 
+def _delete_binding(front, binding, owner, timeout):
+    path = f"{rights.BINDINGS}/{binding}"
+    deadline = time.monotonic() + timeout
+    _, reply = rights.operation(front, "DELETE", path, owner, None, deadline)
+    if reply.get("@type") != "type.googleapis.com/google.protobuf.Empty":
+        raise FixtureError("Binding deletion did not return a successful receipt")
+    status, doc = front.json("GET", path, owner, timeout=rights.remaining(deadline, "binding disappearance"))
+    if not _permission_denial(status, doc):
+        raise FixtureError("The deleted binding remained visible")
+
+
+def _p12_binding_matches(row, entry, binding):
+    return (
+        row.get("id") == binding and row.get("status") == "ACTIVE"
+        and row.get("grantedByUserId") == entry["owner_id"]
+        and row.get("subjectType") == "user" and row.get("subjectId") == entry["reader_id"]
+        and all(row.get(key) == value for key, value in entry["body"].items())
+        and row.get("deletionProtection", False) is False and row.get("system", False) is False
+        and all(row.get(key, "") == "" for key in ("delegationId", "grantedRelation", "revokedByUserId"))
+        and all(row.get(key, {}) == {} for key in ("labels", "accessLabels"))
+        and all(row.get(key) is None for key in ("expiresAt", "revokedAt", "revocationReason"))
+    )
+
+
+def _p12_delete(front, entry, binding, deadline):
+    owner = entry["owner_token"]
+    row = rights.get(front, f"{rights.BINDINGS}/{binding}", owner, _remaining_setup(deadline))
+    if not _p12_binding_matches(row, entry, binding):
+        raise FixtureError("The measured ID did not read back as the exact owned P12 binding")
+    _delete_binding(front, binding, owner, _remaining_setup(deadline))
+
+
+def cleanup_p12(front, entries, binding_ids, *, unsettled=(), timeout=P12_CLEANUP_SECONDS, workers=P12_WORKERS):
+    """Clean only successful measured receipt IDs and verify initial access again.
+
+    The ID list follows the order of entries. None means there was no proved
+    successful receipt. Pass every slot whose outcome is ambiguous in
+    unsettled. An unlisted grant or an unproved outcome leaves cleanup
+    incomplete even if the exact known grants were withdrawn. Use the
+    prepared fixture front, which can renew its original sessions between
+    batches. The caller's measured entries are read-only.
+    """
+    deadline = _p12_budget(timeout, P12_CLEANUP_SECONDS, workers)
+    try:
+        _local_origin(front.own)
+        _local_origin(front.issuance)
+        entries, binding_ids, unsettled = [dict(entry) for entry in entries], list(binding_ids), tuple(unsettled)
+        groups = _group_entries(entries)
+        known = [binding for binding in binding_ids if binding is not None]
+        if (len(binding_ids) != len(entries)
+                or any(not rights.resource_id(binding, "acb") for binding in known)
+                or len(set(known)) != len(known)
+                or any(type(slot) is not int or not 0 <= slot < len(entries) for slot in unsettled)
+                or len(set(unsettled)) != len(unsettled)):
+            raise FixtureError("Expected one unambiguous measured binding identity per settled P12 slot")
+    except FixtureError:
+        raise
+    except Exception:
+        raise FixtureError("Invalid P12 cleanup inputs") from None
+
+    paced = _PacedFront(front, deadline)
+    users = {
+        entry[f"{actor}_id"]: entry[f"{actor}_token"] for entry in entries for actor in ("owner", "reader")
+    }
+    authorization_until = 0
+
+    def ensure_authorization():
+        nonlocal authorization_until
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise FixtureError("P12 cleanup authorization budget expired")
+        # The existing 600-second start reserve covers a full bounded batch.
+        # A shorter remaining run needs authorization only through its deadline.
+        reserve = min(600, remaining)
+        if authorization_until > time.time() + reserve:
+            return
+        try:
+            _refresh_p12(front, entries, reserve, deadline)
+        except Exception:
+            raise FixtureError("P12 cleanup authorization could not be renewed") from None
+        authorization_until = min(front._actors[user].expires_at for user in users)
+        for user, previous in users.items():
+            renewed = front._actors[user].token
+            if previous != renewed:
+                # The server's allowance belongs to the participant. Preserve
+                # the local pacing schedule across bearer replacement as well.
+                for read in (True, False):
+                    due = paced.next_request.pop((previous, read), 0)
+                    key = (renewed, read)
+                    paced.next_request[key] = max(due, paced.next_request.get(key, 0))
+                users[user] = renewed
+
+    def phase(pool, function, items):
+        items = iter(items)
+        while batch := list(islice(items, workers * 4)):
+            ensure_authorization()
+            # Fully collect this batch before renewal can change its tokens.
+            yield from pool.map(function, batch)
+
+    def delete(pair):
+        entry, binding = pair
+        try:
+            _p12_delete(paced, entry, binding, deadline)
+            return True
+        except Exception:
+            # One ambiguous outcome cannot license deleting another resource.
+            return False
+
+    def role_empty(group):
+        try:
+            return not _list_bindings(paced, group, _remaining_setup(deadline))
+        except Exception:
+            return False
+
+    def project_permissions(check):
+        entry, check_owner = check
+        try:
+            if check_owner:
+                _owner_project(paced, entry, _remaining_setup(deadline))
+            _project_denied(paced, entry, _remaining_setup(deadline), wait=True)
+            return True
+        except Exception:
+            return False
+
+    seen = set()
+    access_checks = []
+    for entry in entries:
+        project = entry["project_id"]
+        access_checks.append((entry, project not in seen))
+        seen.add(project)
+    unresolved = set(unsettled)
+    measured = ((entry, binding) for slot, (entry, binding) in enumerate(zip(entries, binding_ids))
+                if binding is not None and slot not in unresolved)
+    removed, unchecked_roles, unchecked_pairs = 0, len(groups), len(access_checks)
+    auth_failed = False
+    with ThreadPoolExecutor(max_workers=workers) as pool:
+        try:
+            for deleted in phase(pool, delete, measured):
+                removed += deleted
+            if removed == len(known) and not unsettled:
+                for empty in phase(pool, role_empty, groups.values()):
+                    unchecked_roles -= empty
+                for verified in phase(pool, project_permissions, access_checks):
+                    unchecked_pairs -= verified
+        except FixtureError:
+            auth_failed = True
+    if (removed != len(known) or unchecked_roles or unchecked_pairs or unsettled or auth_failed
+            or time.monotonic() >= deadline):
+        authorization = "checked" if authorization_until and not auth_failed else "unverified"
+        raise FixtureError(
+            f"P12 cleanup incomplete (confirmed deletions {removed}/{len(known)}, unresolved slots {len(unsettled)}, "
+            f"unverified roles {unchecked_roles}, unverified pairs {unchecked_pairs}, "
+            f"authorization {authorization})"
+        )
+    return removed
+
+
 def cleanup(front, entries, *, timeout=60):
     """Revoke the probe bindings and verify the entries are ready to replay.
 
@@ -326,14 +818,7 @@ def cleanup(front, entries, *, timeout=60):
 
         stage = "binding deletion"
         for binding_id, owner in bindings.items():
-            path = f"{rights.BINDINGS}/{binding_id}"
-            deadline = time.monotonic() + timeout
-            _, reply = rights.operation(front, "DELETE", path, owner, None, deadline)
-            if reply.get("@type") != "type.googleapis.com/google.protobuf.Empty":
-                raise FixtureError("Binding deletion did not return a successful receipt")
-            status, doc = front.json("GET", path, owner, timeout=rights.remaining(deadline, "binding disappearance"))
-            if not _permission_denial(status, doc):
-                raise FixtureError("The deleted binding remained visible")
+            _delete_binding(front, binding_id, owner, timeout)
 
         stage = "cleanup access verification"
         for group in groups.values():

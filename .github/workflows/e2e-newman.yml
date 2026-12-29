@@ -69,6 +69,10 @@ on:
         description: Все тесты Kind через оператор (четыре профиля и обе половины own)
         type: boolean
         default: false
+      aa11_experiment:
+        description: 'Дополнительный П12 в own/keys с operator_only, например FULL/scale или Gen1/ArmAnchor/1/short/0.25/0'
+        type: string
+        default: ''
       srci04_initializer:
         description: Изолированная проверка восстановления администратора до FULL
         type: boolean
@@ -82,7 +86,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: e2e-newman-${{ github.ref }}${{ inputs.operator_only && '-operator' || inputs.srci04_signed_public && '-srci04-signed-public' || (inputs.srci04_initializer && '-srci04-initializer' || '') }}
+  group: e2e-newman-${{ github.ref }}${{ inputs.aa11_experiment && format('-p12-{0}', github.run_id) || inputs.operator_only && '-operator' || inputs.srci04_signed_public && '-srci04-signed-public' || (inputs.srci04_initializer && '-srci04-initializer' || '') }}
   cancel-in-progress: true
 
 # Используемые поставщики инструментов; эти объявления также питают bootstrap нативного исполнителя.
@@ -1668,6 +1672,7 @@ jobs:
     env:
       KANAME_KIND_PROFILE: own
       KANAME_BINDING_LOAD: ${{ matrix.half == 'keys' && 'true' || 'false' }}
+      KANAME_P12_EXPERIMENT: ${{ matrix.half == 'keys' && inputs.aa11_experiment || '' }}
       KANAME_KIND_CLUSTER: kaname-own-${{ matrix.half }}-${{ github.run_id }}-${{ github.run_attempt }}
       KANAME_PRODUCT_IMAGE: kaname:${{ github.sha }}
       KANAME_OPERATOR_IMAGE: kaname-installation-operator:${{ github.sha }}
@@ -1676,6 +1681,11 @@ jobs:
         with:
           ref: ${{ github.sha }}
           persist-credentials: false
+      - name: П12 — проверить параметры отдельного опыта и начать отсчёт подготовки
+        if: env.KANAME_P12_EXPERIMENT != ''
+        env:
+          KANAME_OPERATOR_ONLY: ${{ inputs.operator_only }}
+        run: python3 -B operator/test/kind/binding_p12.py configure
       - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e  # v7
         with:
           go-version-file: go.mod
@@ -2441,7 +2451,7 @@ jobs:
       # На короткой половине запускаем управляемое пересечение записи и
       # пересчёта. Число случайных конфликтов в живом Kind зависит от нагрузки.
       - name: пересчёт после параллельных регистраций в PostgreSQL
-        if: matrix.half == 'keys'
+        if: env.KANAME_P12_EXPERIMENT == '' && matrix.half == 'keys'
         timeout-minutes: 12
         env:
           KANAME_REQUIRE_INTEGRATION: '1'
@@ -2529,7 +2539,7 @@ jobs:
             python3 -B tests/newman/scripts/role_output_cases.py --expected-sha "$GITHUB_SHA" --checkout-sha "$(git rev-parse HEAD)"
 
       - name: распределение заданий и защита от потерь в PostgreSQL 16
-        if: matrix.half == 'keys'
+        if: env.KANAME_P12_EXPERIMENT == '' && matrix.half == 'keys'
         timeout-minutes: 15
         env:
           KANAME_REQUIRE_INTEGRATION: '1'
@@ -2723,7 +2733,7 @@ jobs:
 
       - name: подтверждение адреса, публикация проекта и создание аккаунта при пересчёте привязок в PostgreSQL 16
         id: binding-verification-pg
-        if: matrix.half == 'keys'
+        if: env.KANAME_P12_EXPERIMENT == '' && matrix.half == 'keys'
         timeout-minutes: 13
         env:
           KANAME_REQUIRE_INTEGRATION: '1'
@@ -2762,6 +2772,7 @@ jobs:
             TestBindingProjectInviteConfirmationV3
             TestBindingVerificationRefusesUnprovenInterval
             TestBindingVerificationSharedBudget
+            TestBindingProjectAdmissionProtocol
             TestBindingVerificationMigrationErrors
             TestBindingAccountCreateMigrationErrors
             TestBindingDeltaCapabilityBudget
@@ -2876,6 +2887,9 @@ jobs:
             projection-one-read-short
           require_subtests TestBindingProjectionLease expired_at_commit takeover_before_rebase intersecting_project
           require_subtests TestBindingProjectionRollback before-capture before-writer
+          require_subtests TestBindingProjectAdmissionProtocol clean_seed Gen1 Gen1/ArmAnchor Gen1/ArmAnchor/sample-1 \
+            Gen1/ArmNames Gen1/ArmNames/sample-1 FULL FULL/ArmAnchor FULL/ArmAnchor/sample-1 \
+            FULL/ArmNames FULL/ArmNames/sample-1
           require_subtests TestBindingTargetProjectEligibility scope anchor account status revocation delegation \
             relation issuer wide no_target many_targets other_type empty wildcard bad_name no_subject subjects \
             class empty_subject all_users subject_id role_id owner state empty_rules two_rules module resources \
@@ -3017,6 +3031,7 @@ jobs:
 
       - name: восстановление операций и подтверждение фиксации в PostgreSQL 16
         id: operation-recovery-pg
+        if: env.KANAME_P12_EXPERIMENT == ''
         timeout-minutes: 12
         env:
           KANAME_REQUIRE_INTEGRATION: '1'
@@ -3176,6 +3191,7 @@ jobs:
       # продукта на полосе и утверждает способность («входит паролем»), а не
       # наличие строки; три переменные набора он пишет сам.
       - name: условие создано — человек входит паролем через полосу
+        if: env.KANAME_P12_EXPERIMENT == ''
         timeout-minutes: 5
         run: |
           rc=0
@@ -3198,6 +3214,7 @@ jobs:
       # `authorization_code` и предъявителя человека уровня «1» он пишет сам;
       # людей всей волны церемонии куёт режим `--wave` задания `stand-ceremony`.
       - name: условие создано — предъявитель человека своей церемонией
+        if: env.KANAME_P12_EXPERIMENT == ''
         timeout-minutes: 5
         run: |
           rc=0
@@ -3220,6 +3237,7 @@ jobs:
       # значение в хранилище, а не вход: вход переписал бы формат A (Р5). Люди
       # свежие на каждый посев, поэтому посев стоит перед прогоном набора.
       - name: условие создано — значения форматов A и B положены посевом
+        if: env.KANAME_P12_EXPERIMENT == ''
         id: seed_stored_value
         # keys also checks two real five-minute P8 periods before seeding mail.
         timeout-minutes: ${{ matrix.half == 'keys' && 28 || 15 }}
@@ -3243,14 +3261,14 @@ jobs:
       # report still recomputes them and requires the continuous window.
       - name: Проверить время пересчёта на одной, трёх и пяти репликах
         id: binding_throughput
-        if: matrix.half == 'keys'
+        if: env.KANAME_P12_EXPERIMENT == '' && matrix.half == 'keys'
         run: |
           python3 -B .github/scripts/active-active-report.py --throughput \
             "$KANAME_KIND_WORKDIR" "$RUNNER_TEMP/kaname-binding-throughput.json"
           sha256sum < "$RUNNER_TEMP/kaname-binding-throughput.json" | cut -d" " -f1 | sed "s/^/digest=/" >> "$GITHUB_OUTPUT"
 
       - name: Сохранить обезличенные измерения перед Newman
-        if: matrix.half == 'keys'
+        if: env.KANAME_P12_EXPERIMENT == '' && matrix.half == 'keys'
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a  # v7
         with:
           name: kaname-binding-throughput-${{ github.sha }}
@@ -3261,7 +3279,7 @@ jobs:
       # window. An open scaling result must not discard functional evidence.
       - name: Сверить обе границы скорости по исходным измерениям
         id: binding_acceptance
-        if: matrix.half == 'keys'
+        if: env.KANAME_P12_EXPERIMENT == '' && matrix.half == 'keys'
         run: |
           set -euo pipefail
           control="$KANAME_KIND_WORKDIR/binding-cpu"
@@ -3294,7 +3312,7 @@ jobs:
           esac
 
       - name: Сохранить результат проверки AC-15
-        if: matrix.half == 'keys' && !cancelled() && steps.binding_acceptance.outcome == 'success'
+        if: env.KANAME_P12_EXPERIMENT == '' && matrix.half == 'keys' && !cancelled() && steps.binding_acceptance.outcome == 'success'
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a  # v7
         with:
           name: kaname-binding-performance-acceptance-${{ github.sha }}
@@ -3306,6 +3324,7 @@ jobs:
       - name: Проверить сохранившиеся измерения при незавершённой серии
         id: binding_partial
         if: >-
+          env.KANAME_P12_EXPERIMENT == '' &&
           matrix.half == 'keys' && !cancelled() &&
           (steps.seed_stored_value.outcome == 'failure' ||
            (steps.seed_stored_value.outcome == 'success' && steps.binding_acceptance.outputs.code != '0'))
@@ -3314,7 +3333,7 @@ jobs:
             "$KANAME_KIND_WORKDIR" "$RUNNER_TEMP/binding-partial-report.json"
 
       - name: Сохранить подтверждённые результаты завершённых повторов
-        if: matrix.half == 'keys' && !cancelled() && steps.binding_partial.outcome == 'success'
+        if: env.KANAME_P12_EXPERIMENT == '' && matrix.half == 'keys' && !cancelled() && steps.binding_partial.outcome == 'success'
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a  # v7
         with:
           name: kaname-binding-partial-${{ github.sha }}
@@ -3369,6 +3388,7 @@ jobs:
       # контракте, съедает запас половины, где оно ждётся, — и пересчёт идёт
       # здесь, по журналу шага, а не подъёмом предела вслепую.
       - name: наборы посадки own гоняются — ${{ matrix.title }} (числовой вердикт)
+        if: env.KANAME_P12_EXPERIMENT == ''
         timeout-minutes: ${{ matrix.suite-minutes }}
         env:
           OWN_HALF: ${{ matrix.half }}
@@ -3415,7 +3435,7 @@ jobs:
 
       - name: история обоих фоновых проходов за весь прогон (own keys)
         id: binding_history
-        if: matrix.half == 'keys'
+        if: env.KANAME_P12_EXPERIMENT == '' && matrix.half == 'keys'
         timeout-minutes: 2
         env:
           ACCEPTANCE_CODE: ${{ steps.binding_acceptance.outputs.code }}
@@ -3433,7 +3453,7 @@ jobs:
       # Артефакт публичного репозитория — только после чистки: окружение
       # прогона несёт пароль человека и печенья сессии.
       - name: отчёт прогона вычищен от удостоверений
-        if: always()
+        if: env.KANAME_P12_EXPERIMENT == '' && always()
         timeout-minutes: 5
         run: |
           mkdir -p tests/newman/out-public
@@ -3461,7 +3481,7 @@ jobs:
           fi
 
       - name: отчёт прогона полосы формы (вычищенный)
-        if: always()
+        if: env.KANAME_P12_EXPERIMENT == '' && always()
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a  # v7
         with:
           name: own-landing-newman-report-${{ matrix.half }}
@@ -3566,7 +3586,7 @@ jobs:
 
       - name: active-active — регистрации, выдача, отзыв и потеря занятой реплики
         id: active_active
-        if: matrix.half == 'keys'
+        if: env.KANAME_P12_EXPERIMENT == '' && matrix.half == 'keys'
         timeout-minutes: 60
         run: |
           KANAME_BINDING_COLLECT_PERFORMANCE_DIAGNOSTICS=true operator/test/kind/product.sh binding-distribution
@@ -3581,7 +3601,7 @@ jobs:
 
       - name: Подтвердить рост или проверенную причину насыщения по каждой границе
         id: binding_verdict
-        if: matrix.half == 'keys'
+        if: env.KANAME_P12_EXPERIMENT == '' && matrix.half == 'keys'
         env:
           THROUGHPUT_DIGEST: ${{ steps.binding_throughput.outputs.digest }}
           VERDICT_DIGEST: ${{ steps.binding_acceptance.outputs.digest }}
@@ -3637,6 +3657,7 @@ jobs:
 
       - name: обезличенные измерения active-active
         if: >-
+          env.KANAME_P12_EXPERIMENT == '' &&
           matrix.half == 'keys' &&
           ((success() && steps.active_active.outputs.report == 'passed' && steps.binding_verdict.outcome == 'success') ||
            (failure() && steps.active_active.outcome == 'failure' &&
@@ -3649,14 +3670,31 @@ jobs:
           path: ${{ runner.temp }}/kaname-active-active.json
           if-no-files-found: error
 
+      - name: П12 — подготовить чистую установку и отдельные пары
+        id: p12_fixture
+        if: env.KANAME_P12_EXPERIMENT != ''
+        timeout-minutes: 90
+        run: |
+          set -euo pipefail
+          if [[ "$KANAME_P12_EXPERIMENT" != */scale ]]; then
+            .github/scripts/stand-operator.sh prepare-binding-public
+          fi
+          python3 -B operator/test/kind/binding_p12.py prepare
+
       - name: AA-11 — фиксация и материализация новых прав на 1, 3 и 5 репликах
         id: binding_creation
         if: >-
           !cancelled() && matrix.half == 'keys' &&
-          (steps.active_active.outcome == 'success' || steps.active_active.outcome == 'failure')
+          ((env.KANAME_P12_EXPERIMENT == '' &&
+            (steps.active_active.outcome == 'success' || steps.active_active.outcome == 'failure')) ||
+           (env.KANAME_P12_EXPERIMENT != '' && steps.p12_fixture.outcome == 'success'))
         timeout-minutes: 20
         run: |
           set -euo pipefail
+          if [[ -n "$KANAME_P12_EXPERIMENT" ]]; then
+            python3 -B operator/test/kind/binding_p12.py measure
+            exit 0
+          fi
           out="$RUNNER_TEMP/kaname-binding-creation.json"
           rc=0
           python3 -B operator/test/kind/binding-probe.py \
@@ -3682,6 +3720,33 @@ jobs:
         with:
           name: kaname-binding-creation-${{ github.sha }}
           path: ${{ runner.temp }}/kaname-binding-creation.json
+          if-no-files-found: error
+
+      - name: П12 — сверить квитанции, отозвать выдачи и вернуть одну реплику
+        id: p12_collect
+        if: >-
+          !cancelled() && env.KANAME_P12_EXPERIMENT != '' &&
+          (steps.p12_fixture.outcome == 'success' || steps.p12_fixture.outcome == 'failure')
+        timeout-minutes: 25
+        run: |
+          set -euo pipefail
+          out="$RUNNER_TEMP/kaname-binding-p12.json"
+          rc=0
+          python3 -B operator/test/kind/binding_p12.py collect > "$out" || rc=$?
+          jq -e --arg head "$GITHUB_SHA" --arg run "$GITHUB_RUN_ID" --arg attempt "$GITHUB_RUN_ATTEMPT" '
+            .report_type=="binding_p12" and .supplemental==true and .head_sha==$head
+            and .run_id==($run|tonumber) and .attempt==($attempt|tonumber)
+          ' "$out" >/dev/null
+          echo "report=true" >> "$GITHUB_OUTPUT"
+          test "$rc" = 0
+
+      - name: П12 — отдельный отчёт одной попытки
+        if: >-
+          !cancelled() && env.KANAME_P12_EXPERIMENT != '' && steps.p12_collect.outputs.report == 'true'
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a  # v7
+        with:
+          name: kaname-binding-p12-${{ github.sha }}-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/kaname-binding-p12.json
           if-no-files-found: error
 
       - name: Диагностика KanameInstallation

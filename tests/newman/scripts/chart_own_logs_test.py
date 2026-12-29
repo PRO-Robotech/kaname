@@ -52,7 +52,11 @@ def wiring():
     race = next(step for step in steps if "TestBindingStage(ConvergesAfterConcurrentRegistrations" in step.get("run", ""))
     if not steps.index(race) < steps.index(newman) < steps.index(history) < steps.index(capture):
         raise AssertionError("в keys сначала проверяется гонка в PostgreSQL, после Newman проверяется история")
-    if any(step.get("if") != "matrix.half == 'keys'" or step.get("continue-on-error") for step in (race, history)):
+    # Only a supplemental clean installation lacks the imported own fixtures.
+    if job["env"]["KANAME_P12_EXPERIMENT"] != "${{ matrix.half == 'keys' && inputs.aa11_experiment || '' }}":
+        raise AssertionError("подмена флага отдельного опыта П12")
+    keys = "env.KANAME_P12_EXPERIMENT == '' && matrix.half == 'keys'"
+    if any(step.get("if") != keys or step.get("continue-on-error") for step in (race, history)):
         raise AssertionError("в keys обязательны проверка пересечения регистраций и полная история сверок")
     return capture["run"], upload["with"]["path"]
 

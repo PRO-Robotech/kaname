@@ -2,6 +2,7 @@
 # Copyright (c) PRO-Robotech
 # SPDX-License-Identifier: AGPL-3.0-or-later
 
+# shellcheck disable=SC2030,SC2031 # Each negative test mutates its own copy of the fixture.
 set -euo pipefail
 umask 077
 
@@ -13,10 +14,11 @@ stderr="$fixture_dir/stderr"
 
 # Load the provenance checks without invoking the Kind dispatcher.
 # shellcheck source=/dev/null
-source <(sed -n '/^assert_no_installation_jobs() {$/,/^}$/p; /^assert_provenance() {$/,/^}$/p' "$fixtures/product.sh")
+source <(sed -n '/^assert_no_installation_jobs() {$/,/^}$/p; /^provenance_condition_snapshot() {$/,/^}$/p; /^assert_provenance() {$/,/^}$/p' "$fixtures/product.sh")
 declare -F assert_no_installation_jobs assert_provenance >/dev/null
 
-readonly profile=external product_image=kaname:fixture api_replicas=2
+profile=external product_image=kaname:fixture
+readonly api_replicas=2
 readonly installation_uid=00000000-0000-4000-8000-000000000013
 readonly image_id=fixture-image-id
 readonly fixture_message=arbitrary-fixture-message
@@ -96,7 +98,7 @@ check_sanitized_output() {
 
 expect_success() {
   local case_name=$1
-  if ! assert_provenance > "$stdout" 2> "$stderr"; then
+  if ! assert_provenance "" "" "" > "$stdout" 2> "$stderr"; then
     fail "$case_name unexpectedly failed"
   fi
   check_sanitized_output "$case_name"
@@ -108,7 +110,7 @@ expect_failure() {
   local case_name=$1 code=$2 expected_status=${3:-} status
   local marker="provenance: $code([[:space:]:]|$)"
   # The conditional disables errexit inside the production function.
-  if assert_provenance > "$stdout" 2> "$stderr"; then
+  if assert_provenance "" "" "" > "$stdout" 2> "$stderr"; then
     fail "$case_name unexpectedly passed"
   else
     status=$?
@@ -154,6 +156,15 @@ for condition in DatabaseReady MigrationsReady Ready; do
   expect_installation_failure "$condition is duplicated" "$condition" --arg type "$condition" \
     '.status.conditions += [.status.conditions[] | select(.type == $type)]'
 done
+(
+  installation_json=$(jq -c '(.status.conditions[] | select(.type=="Ready")) |=
+    (.status="False" | .reason="RolloutPending")' <<< "$installation_json")
+  expect_failure 'Status diagnosis comes from the rejected GET' Ready
+  grep -Fq '"type":"Ready","status":"False","reason":"RolloutPending","observedGeneration":13' "$stderr"
+  installation_json=$(jq -c --arg text "$fixture_message" '(.status.conditions[] | select(.type=="Ready") | .reason)=$text' <<< "$installation_json")
+  expect_failure 'Reject arbitrary status reasons without displaying them' Ready
+  grep -Fq '"type":"Ready","status":"False","reason":"unrecognized","observedGeneration":13' "$stderr"
+)
 
 expect_installation_failure 'Job in installation inventory' inventory-job \
   '.status.inventory += [{kind:"Job",name:"fixture-inventory-job"}]'
@@ -184,3 +195,255 @@ for failed_step in installation-read deployment-read deployment pods-read pods j
 done
 
 printf '%s\n' "Product provenance checks passed for the $profile profile"
+
+# shellcheck disable=SC2329 # Stubs used by the sourced renewal waiter.
+(
+  # shellcheck source=/dev/null
+  source <(sed -n '/^renewal_installation_state() {$/,/^}$/p; /^renewal_deployment_state() {$/,/^}$/p; /^wait_renewal_provenance() {$/,/^}$/p' "$fixtures/tls-checks.sh")
+  reads="$fixture_dir/renewal-reads"
+  events="$fixture_dir/renewal-events"
+  ready=$(jq -c '
+    .metadata.resourceVersion="i-ready" | .spec.tls.certificates["login-lane"].renewBefore="8h" |
+    .status.conditions += [{type:"DeliveryReady",status:"True",observedGeneration:13,reason:"LeasedDelivery"}]' <<< "$installation_json")
+  rolling=$(jq -c '
+    .metadata.resourceVersion="i-rolling" |
+    (.status.conditions[] | select(.type=="Ready")) |= (.status="False" | .reason="RolloutPending")' <<< "$ready")
+  ready_final=$(jq -c '.metadata.resourceVersion="i-stable"' <<< "$ready")
+  failed=$(jq -c '
+    (.status.conditions[] | select(.type=="Ready" or .type=="MigrationsReady")) |= (.status="False" | .reason="InitializationFailed")
+    ' <<< "$rolling")
+  deployment=$(jq -cn --arg uid "$installation_uid" --arg image "$product_image" '
+    {metadata:{uid:"deployment-uid",resourceVersion:"d-first",generation:4,ownerReferences:[
+      {kind:"KanameInstallation",uid:$uid,controller:true}]},
+      spec:{replicas:2,template:{metadata:{annotations:{"install.kaname.cloud/revision":"candidate"}},
+        spec:{containers:[{name:"kaname",image:$image}],volumes:[{name:"login-lane",secret:{secretName:"login"}}]}}},
+      status:{observedGeneration:4,replicas:2,updatedReplicas:2,readyReplicas:2,availableReplicas:2}}')
+  deployment_final=$(jq -c '.metadata.resourceVersion="d-stable" |
+    .spec.template.metadata.annotations["install.kaname.cloud/revision"]="final"' <<< "$deployment")
+  pods_final='{"items":[{"metadata":{"name":"current-1","uid":"current-uid-1"}},{"metadata":{"name":"current-2","uid":"current-uid-2"}}]}'
+
+  renewal_read() {
+    local index
+    index=$(wc -l < "$reads")
+    [[ $index -lt ${#timeline[@]} ]] || fail 'Renewal waiter read past the end of the fixture'
+    [[ ${timeline[index]} == "$2:"* ]] || fail 'Unexpected resource read in the renewal fixture'
+    printf '%s\n' "$2" >> "$reads"
+    printf '%s\n' "${timeline[index]#*:}"
+  }
+  assert_no_installation_jobs() { [[ $1 == "$installation_uid" && $2 =~ ^[0-9]+s$ ]]; }
+  api_pods_for_current_revision() {
+    [[ $1 == "$installation_uid" && $3 =~ ^[0-9]+s$ ]] || fail 'Unexpected Pod selection in the renewal fixture'
+    if [[ $2 == "$deployment_final" ]]; then printf '%s\n' "$pods_final"; else printf '%s\n' "$pods_json"; fi
+  }
+  assert_provenance() {
+    [[ $1 == "$ready_final" && $2 == "$deployment_final" && $3 == "$pods_final" ]] ||
+      fail 'Provenance verification did not receive the coherent final snapshots'
+    printf '%s\n' provenance >> "$events"
+    return "${provenance_rc:-0}"
+  }
+  tls_probe() {
+    [[ $1 == secret && $2 == "$pods_final" && $3 == serial=NEW && $4 == login ]] ||
+      fail 'TLS did not receive the pinned Pod cohort and renewed serial'
+    printf '%s\n' tls >> "$events"
+  }
+  sleep() {
+    printf '%s\n' waited >> "$events"
+    if [[ ${expire_fixture:-} == yes ]]; then SECONDS=$((SECONDS + 360)); fi
+  }
+  invoke_renewal() {
+    : > "$reads"
+    : > "$events"
+    wait_renewal_provenance "$installation_uid" 13 deployment-uid old login serial=NEW > "$stdout" 2> "$stderr"
+  }
+
+  timeline=("kanameinstallation/kaname:$ready" "deploy/kaname-api:$deployment" "deploy/kaname-api:$deployment_final"
+    "kanameinstallation/kaname:$rolling" "kanameinstallation/kaname:$ready_final" "deploy/kaname-api:$deployment_final"
+    "deploy/kaname-api:$deployment_final" "kanameinstallation/kaname:$ready_final")
+  invoke_renewal
+  [[ $(cat "$events") == $'waited\nprovenance\ntls' && $(wc -l < "$reads") == 8 ]] ||
+    fail 'Renewal accepted a mixed rollout or verified the final cohort twice'
+
+  timeline[3]="kanameinstallation/kaname:$failed"
+  if invoke_renewal; then fail 'Renewal retried or accepted a confirmed initialization failure'; fi
+  [[ $(wc -l < "$reads") == 4 && ! -s $events ]] || fail 'A true error was retried'
+  grep -Fq '"type":"Ready","status":"False","reason":"InitializationFailed","observedGeneration":13' "$stderr"
+  check_sanitized_output 'TLS renewal failure'
+
+  different_generation=$(jq -c '.metadata.generation+=1' <<< "$ready")
+  different_uid=$(jq -c '.metadata.uid="another-installation"' <<< "$ready")
+  for wrong in "$different_generation" "$different_uid"; do
+    timeline[0]="kanameinstallation/kaname:$wrong"
+    if invoke_renewal; then fail 'Renewal accepted the wrong installation identity'; fi
+    [[ $(wc -l < "$reads") == 1 && ! -s $events ]] || fail 'Renewal retried an identity violation'
+  done
+
+  timeline=("kanameinstallation/kaname:$ready_final" "deploy/kaname-api:$deployment_final"
+    "deploy/kaname-api:$deployment_final" "kanameinstallation/kaname:$ready_final")
+  if provenance_rc=38 invoke_renewal; then fail 'Renewal retried a final provenance error'; else [[ $? == 38 ]]; fi
+  [[ $(wc -l < "$reads") == 4 && $(cat "$events") == provenance ]] ||
+    fail 'Renewal continued past a final provenance error'
+
+  timeline=("kanameinstallation/kaname:$rolling" "deploy/kaname-api:$deployment")
+  if expire_fixture=yes invoke_renewal; then fail 'Renewal accepted after the original deadline'; fi
+  [[ $(wc -l < "$reads") == 2 && $(cat "$events") == waited ]] || fail 'Renewal read past its original deadline'
+  printf '%s\n' 'TLS renewal fenced concurrent rollouts and rejected real failures within the original wait'
+)
+
+(
+  repo=$(cd -- "$fixtures/../../.." && pwd)
+  revision=$(git -C "$repo" rev-parse HEAD)
+  export GITHUB_SHA=$revision KANAME_KIND_CLUSTER=kaname-offline-profile
+  export KANAME_PRODUCT_IMAGE="kaname:$revision" KANAME_OPERATOR_IMAGE="kaname-installation-operator:$revision"
+  export KUBECONFIG="$fixture_dir/kubeconfig" KANAME_KIND_WORKDIR="$fixture_dir"
+  export KANAME_KIND_PROFILE=own KANAME_BINDING_LOAD=true
+  unset KANAME_BINDING_AUTHORITY_MODE
+  printf '%064d\n' 0 > "$fixture_dir/bootstrap-public.sha256"
+  legacy=$(bash "$fixtures/product.sh" manifest)
+  jq -e '.spec | has("authorityProtocol") | not' <<< "$legacy" >/dev/null
+  for mode in Gen1 FULL; do
+    fresh=$(KANAME_BINDING_AUTHORITY_MODE="$mode" bash "$fixtures/product.sh" manifest)
+    jq -e --arg mode "$mode" '
+      .spec.authorityProtocol.mode==$mode and
+      .spec.replicas==1 and .spec.maxReplicas==5 and
+      .spec.postgres.cloudNativePG.cluster.instances==1 and
+      .spec.postgres.cloudNativePG.cluster.postgresql.maxConnections==128 and
+      .spec.postgres.tls.sslMode=="verify-full"' <<< "$fresh" >/dev/null
+    jq -e --argjson legacy "$legacy" 'del(.spec.authorityProtocol)==$legacy' <<< "$fresh" >/dev/null
+  done
+  for mode in '' full gen1 invalid; do
+    if KANAME_BINDING_AUTHORITY_MODE="$mode" bash "$fixtures/product.sh" manifest > "$stdout" 2> "$stderr"; then
+      fail 'Unexpected acceptance of an invalid authority mode'
+    fi
+    [[ ! -s $stdout && $(cat "$stderr") == *'requires Gen1 or FULL'* ]]
+  done
+  if KANAME_BINDING_AUTHORITY_MODE=Gen1 KANAME_KIND_PROFILE=external bash "$fixtures/product.sh" manifest > "$stdout" 2> "$stderr" ||
+     KANAME_BINDING_AUTHORITY_MODE=FULL KANAME_BINDING_LOAD=false bash "$fixtures/product.sh" manifest > "$stdout" 2> "$stderr"; then
+    fail 'A clean authority profile was accepted outside own binding load'
+  fi
+
+  # shellcheck source=/dev/null
+  source <(sed -n '/^binding_profile_pods() {$/,/^}$/p; /^assert_binding_authority_profile() {$/,/^}$/p' "$fixtures/product.sh")
+  operator_image=$KANAME_OPERATOR_IMAGE
+  fixture_writer=$(printf '%064d' 1)
+  for binding_authority_mode in Gen1 FULL; do
+    init_env='[]'
+    serving_config=$'authority-protocol:\n  participation: participant\nauthn: {}'
+    if [[ $binding_authority_mode == FULL ]]; then
+      init_env='[{"name":"KANAME_INITIALIZER_AUTHORITY_MODE","value":"FULL"}]'
+      serving_config=$'authority-protocol:\n  full-semantics: true\n  participation: participant\nauthn: {}'
+    fi
+    launcher_log="Preparing Kaname $binding_authority_mode authority"$'\nPostgreSQL initialization complete'
+    deployment=$(jq -cn --arg operator "$operator_image" --arg writer "$fixture_writer" --argjson init "$init_env" '
+      {spec:{template:{spec:{enableServiceLinks:false,
+        initContainers:[
+          {name:"install-launcher",image:$operator,command:["/kaname-launch","install","/run/kaname/tools/kaname-launch"]},
+          {name:"db-check"},
+          {name:"initialize-db",command:["/run/kaname/tools/kaname-launch","initialize"],
+           env:($init+[{name:"KANAME_OPERATION_WRITER_BINDING",value:$writer}])}],
+        containers:[{name:"kaname",command:["/run/kaname/tools/kaname-launch","serve","/usr/local/bin/kaname","serve"],
+          env:[{name:"KANAME_OPERATION_WRITER_BINDING",value:$writer},
+            {name:"KANAME_CONFIG_PATH",value:"/etc/kaname/config.yaml"}]}]}}}}')
+    pods=$(jq -c '{items:[{metadata:{uid:"fixture-pod",name:"kaname-api-test"},spec:.spec.template.spec,
+      status:{initContainerStatuses:[
+        {name:"install-launcher",imageID:"fixture-operator",state:{terminated:{exitCode:0}}},
+        {name:"initialize-db",state:{terminated:{message:({deliveryState:"leased",responseReviewPending:false}|tojson)}}}]}}]}' <<< "$deployment")
+    installation=$(KANAME_BINDING_AUTHORITY_MODE="$binding_authority_mode" bash "$fixtures/product.sh" manifest |
+      jq -c '.metadata.generation=1 | .status={databaseEndpoint:"kaname-pg-rw.kaname.svc:5432",
+        conditions:[{type:"DeliveryReady",status:"True",observedGeneration:1}]}')
+    # shellcheck disable=SC2329 # Called by the sourced provenance assertions.
+    kn() {
+      case "$*" in
+        '--request-timeout=10s get pods -l app.kubernetes.io/name=kaname-installation-operator -o json')
+          jq -cn --arg image "$operator_image" '{items:[{spec:{containers:[{name:"operator",image:$image}]},
+            status:{containerStatuses:[{name:"operator",ready:true,imageID:"fixture-operator"}]}}]}' ;;
+        '--request-timeout=15s exec kaname-api-test -c kaname -- cat /etc/kaname/config.yaml') printf '%s\n' "$serving_config" ;;
+        '--request-timeout=15s logs kaname-api-test -c initialize-db') printf '%s\n' "$launcher_log" ;;
+        *) fail 'Unexpected command in authority provenance fixture' ;;
+      esac
+    }
+    # shellcheck disable=SC2329 # Called by the sourced provenance assertions.
+    pg_verify_binding_authority() { [[ $1 == fixture-uid && $2 == "$fixture_writer" ]]; }
+    assert_binding_authority_profile "$installation" "$deployment" "$pods" fixture-uid >/dev/null
+    changed=$(jq -c '.items[0].status.initContainerStatuses[0].imageID="another-operator-image"' <<< "$pods")
+    if assert_binding_authority_profile "$installation" "$deployment" "$changed" fixture-uid > "$stdout" 2> "$stderr"; then
+      fail 'Accepted a launcher image different from the ready operator'
+    fi
+    [[ $(cat "$stderr") == 'provenance: launcher image differs from the ready operator' ]]
+    changed=$(jq -c '.items[0].spec.containers[0].env[0].value="another-writer"' <<< "$pods")
+    if binding_profile_pods "$deployment" "$changed" >/dev/null 2>&1; then fail 'Accepted conflicting serve writer'; fi
+    changed=$(jq -c '.items[0].spec.initContainers[2].env += [{name:"KANAME_INITIALIZER_AUTHORITY_MODE",value:"FULL"}]' <<< "$pods")
+    if binding_profile_pods "$deployment" "$changed" >/dev/null 2>&1; then fail 'Accepted missing or duplicate mode contract'; fi
+    changed=$(jq -c '.items[0].spec.containers[0].env += [{name:"KANAME_AUTHORITY_PROTOCOL__FULL_SEMANTICS",value:"true"}]' <<< "$pods")
+    if binding_profile_pods "$deployment" "$changed" >/dev/null 2>&1; then fail 'Accepted a serve mode override'; fi
+    (
+      launcher_log='PostgreSQL initialization complete'
+      if assert_binding_authority_profile "$installation" "$deployment" "$pods" fixture-uid > "$stdout" 2> "$stderr"; then
+        fail 'Accepted missing launcher preparation evidence'
+      fi
+      [[ $(cat "$stderr") == 'provenance: confirmed authority preparation in launcher' ]]
+    )
+    (
+      serving_config=$'authority-protocol:\n  participation: follower'
+      if assert_binding_authority_profile "$installation" "$deployment" "$pods" fixture-uid > "$stdout" 2> "$stderr"; then
+        fail 'Accepted differing serve profile'
+      fi
+      [[ $(cat "$stderr") == 'provenance: authority protocol of serving container' ]]
+    )
+  done
+  printf '%s\n' 'Clean own manifests and authority provenance checks passed for Gen1 and FULL'
+)
+
+# shellcheck disable=SC2329 # Stubs invoked by the dynamically sourced dispatcher.
+(
+  # Run the deployment dispatcher against local functions, with no tools
+  # capable of contacting a Kubernetes cluster.
+  # shellcheck source=/dev/null
+  source <(sed -n '/^deploy() {$/,/^}$/p' "$fixtures/product.sh")
+  # shellcheck disable=SC2034 # Used by deploy.
+  scenario=own profile=cnpg product_image=fixture-product operator_image=fixture-operator cluster=fixture repo=fixture
+  trace="$fixture_dir/deploy-trace"
+  # shellcheck disable=SC2329 # Called by the sourced deployment dispatcher.
+  assert_kind_context() { :; }
+  # shellcheck disable=SC2329
+  kind() { [[ $* == "load docker-image --name fixture fixture-product fixture-operator" ]]; }
+  # shellcheck disable=SC2329
+  k() { [[ $* == 'apply -f fixture/operator/config/namespace.yaml' ]]; }
+  # shellcheck disable=SC2329
+  kn() {
+    case "$*" in
+      'create -f -') cat >/dev/null; printf '%s\n' create >> "$trace" ;;
+      'apply --server-side -f -') cat >/dev/null; printf '%s\n' apply >> "$trace" ;;
+      'wait --for=condition=Ready kanameinstallation/kaname --timeout=12m') printf '%s\n' ready >> "$trace" ;;
+      'rollout status deploy/kaname-api --timeout=2m') printf '%s\n' rollout >> "$trace" ;;
+      "apply -f $fixtures/public-edge.yaml") printf '%s\n' edge >> "$trace" ;;
+      'rollout status deploy/kaname-ci-edge --timeout=3m') printf '%s\n' edge-ready >> "$trace" ;;
+      *) fail 'Unexpected Kubernetes call in the deployment fixture' ;;
+    esac
+  }
+  record() { printf '%s\n' "$1" >> "$trace"; }
+  install_support() { record install_support; }
+  install_operator() { record install_operator; }
+  prepare_clean_own_keys() { record prepare_clean_own_keys; }
+  prepare_own_identities() { record prepare_own_identities; }
+  assert_provenance() { record assert_provenance; }
+  pg_verify_admission() { record pg_verify_admission; }
+  pg_verify_database() { record pg_verify_database; }
+  verify_initial_tls() { record verify_initial_tls; }
+  verify_binding_authority_edge() { record verify_binding_authority_edge; }
+  stamp() { :; }
+  installation() { printf '%s\n' '{}'; }
+  for binding_authority_mode in '' Gen1 FULL; do
+    : > "$trace"
+    deploy
+    expected=$'install_support\ninstall_operator\n'
+    if [[ -z $binding_authority_mode ]]; then
+      expected+=$'apply\nprepare_own_identities\n'
+    else
+      expected+=$'prepare_clean_own_keys\ncreate\n'
+    fi
+    expected+=$'ready\nrollout\nassert_provenance\npg_verify_admission\npg_verify_database\nverify_initial_tls\nedge\nedge-ready'
+    if [[ -n $binding_authority_mode ]]; then expected+=$'\nverify_binding_authority_edge'; fi
+    [[ $(cat "$trace") == "$expected" ]] || fail 'Wrong order in the clean or legacy own deployment fixture'
+  done
+  printf '%s\n' 'Clean own deployment used fresh keys, the normal checks and no fixture import'
+)

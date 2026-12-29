@@ -253,10 +253,33 @@ END
     kn --request-timeout=15s patch kanameinstallation/kaname --type=json --patch-file=/dev/stdin >/dev/null 2>&1
 }
 
+create_own_wrapping_secret() {
+  local key directory=$1
+  for key in jwks second-factor; do
+    openssl rand -hex 32 | tr -d '\n' > "$directory/$key-keyring" || return
+  done
+  kn create secret generic kaname-ci-authn \
+    --from-file="jwks-encryption-key-hex=$directory/jwks-keyring" \
+    --from-file="second-factor-encryption-key-hex=$directory/second-factor-keyring"
+}
+
+prepare_clean_own_keys() (
+  local existing keys
+  existing=$(kn get kanameinstallation/kaname deploy/kaname-api clusters.postgresql.cnpg.io/kaname-pg \
+    databases.postgresql.cnpg.io/kaname-pg secret/kaname-ci-authn secret/kaname-authn --ignore-not-found -o name) || return
+  if [[ -n $existing ]]; then
+    echo 'The clean own profile requires an unused installation and database' >&2
+    return 1
+  fi
+  keys=$(mktemp -d "$work/own-keys.XXXXXXXX") || return
+  trap 'rm -rf -- "$keys"' EXIT
+  create_own_wrapping_secret "$keys"
+)
+
 # Hold AUTH through the import. Release INIT after the owner has committed
 # retirement so only the Deployment applies migrations and prepares Gen1.
 prepare_own_identities() (
-  local plan="$work/passwordless-fixtures.json" pgpod importer key fixture fixture_sql
+  local plan="$work/passwordless-fixtures.json" pgpod importer fixture fixture_sql
   local installation uid generation deployment_uid missing operation_mode
   local namespace=$((0x4b414e41)) init=$((0x494e4954)) activation=$((0x41555448)) # KANA / INIT / AUTH
   local has_operation_schema="coalesce((SELECT is_applied FROM ONLY public.goose_db_version
@@ -360,12 +383,7 @@ SQL
         WHERE $match AND granted AND application_name='kaname-ci-import-reserved' AND client_addr IS NULL" "$pgpod")" = 1
   }
   pg_wait 30 'the initial identity import lock after origin retirement' import_reserved || exit 1
-  for key in jwks second-factor; do
-    openssl rand -hex 32 | tr -d '\n' > "$work/$key-keyring" || exit 1
-  done
-  kn create secret generic kaname-ci-authn \
-    --from-file="jwks-encryption-key-hex=$work/jwks-keyring" \
-    --from-file="second-factor-encryption-key-hex=$work/second-factor-keyring" || exit 1
+  create_own_wrapping_secret "$work" || exit 1
   if ! wait "$importer"; then
     echo 'Pre-activation identity import failed. The SQL log remains private.' >&2
     exit 1

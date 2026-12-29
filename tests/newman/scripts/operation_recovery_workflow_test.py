@@ -38,7 +38,7 @@ def require_recovery_workflow(job):
     assert {row["half"]: row["job-minutes"] for row in rows} == {"entry": 100, "keys": 145}
     steps = job["steps"]
     [recovery] = [step for step in steps if step.get("id") == RECOVERY_STEP]
-    assert "if" not in recovery and not recovery.get("continue-on-error")
+    assert recovery.get("if") == "env.KANAME_P12_EXPERIMENT == ''" and not recovery.get("continue-on-error")
     assert recovery["timeout-minutes"] == 12
     assert recovery.get("env", {}).get("KANAME_REQUIRE_INTEGRATION") == "1"
     assert recovery["env"]["KANAME_OPERATION_RECOVERY_HALF"] == "${{ matrix.half }}"
@@ -61,6 +61,8 @@ def test_recovery_and_credential_delivery_use_existing_matrix(chart_own):
 @pytest.mark.parametrize(
     ("field", "value"),
     [
+        ("if", None),
+        ("if", "env.KANAME_P12_EXPERIMENT == '' && false"),
         ("if", "matrix.half == 'entry'"),
         ("continue-on-error", True),
         ("timeout-minutes", 13),

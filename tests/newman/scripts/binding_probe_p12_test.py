@@ -1,0 +1,252 @@
+# Copyright (c) PRO-Robotech
+# SPDX-License-Identifier: AGPL-3.0-or-later
+
+"""The supplemental P12 plan must never qualify as a normal own run."""
+
+from copy import deepcopy
+from importlib import import_module
+import json
+import os
+from pathlib import Path
+import sys
+from tempfile import TemporaryDirectory
+from types import SimpleNamespace
+import unittest
+from unittest.mock import patch
+
+import yaml
+
+ROOT = Path(__file__).resolve().parents[3]
+KIND = ROOT / "operator/test/kind"
+with patch.object(sys, "path", [str(KIND), *sys.path]):
+    p12 = import_module("binding_p12")
+    runner = import_module("binding-probe")
+
+
+class DispatchTests(unittest.TestCase):
+    def test_short_and_long_never_share_a_pair_or_round_a_window(self):
+        for mode in ("Gen1", "FULL"):
+            scale = p12.Plan.parse(mode + "/scale")
+            self.assertEqual(scale.windows, ())
+            self.assertEqual(scale.total, 0)
+            for arm in ("ArmAnchor", "ArmNames"):
+                for pods in (1, 3, 5):
+                    head = f"{mode}/{arm}/{pods}/"
+                    for rate in (.25, 1, 2, 4, 8, 16, 32):
+                        short = p12.Plan.parse(f"{head}short/{rate}/0")
+                        seconds = 40 if rate == .25 else 15
+                        size = 10 if rate == .25 else 15 * rate
+                        self.assertEqual(short.windows, ((1, seconds, size), (2, seconds, size)))
+                        self.assertEqual(short.total, 2 + 2 * size)
+                        for n in (1, 2):
+                            long = p12.Plan.parse(f"{head}long/{rate}/{n}")
+                            self.assertEqual(long.windows, ((n, 300, 300 * rate),))
+                            self.assertEqual(long.total, 2 + 300 * rate)
+
+    def test_unknown_modes_rates_sizes_and_extra_commands_stop(self):
+        for value in ("", "full/scale", "FULL/scale\nMODE=Gen1", "Gen1/scale/3", "Gen1/ArmAnchor/2/short/1/0",
+                      "FULL/ArmAnchor/5/long/32/0", "FULL/ArmAnchor/5/short/32/1", "Gen1/Other/1/short/0.25/0",
+                      "FULL/ArmNames/3/short/0.250/0", "FULL/ArmNames/3/short/4/0\n", "FULL/scale;false"):
+            with self.subTest(value=value), self.assertRaises(p12.InvalidRun):
+                p12.Plan.parse(value)
+
+    def test_only_the_clean_keys_job_can_configure_a_profile(self):
+        with TemporaryDirectory() as base:
+            env = {"GITHUB_ENV": str(Path(base) / "environ"), "KANAME_KIND_PROFILE": "own",
+                   "GITHUB_RUN_ID": "91", "GITHUB_RUN_ATTEMPT": "2", "GITHUB_SHA": "b" * 40,
+                   "GITHUB_EVENT_NAME": "workflow_dispatch", "KANAME_OPERATOR_ONLY": "true",
+                   "KANAME_BINDING_LOAD": "true", "KANAME_KIND_CLUSTER": "kaname-own-keys-91-2"}
+            plan = p12.Plan.parse("FULL/scale")
+            for key, value in (("GITHUB_EVENT_NAME", "push"), ("KANAME_OPERATOR_ONLY", "false"),
+                               ("KANAME_BINDING_LOAD", "false"), ("GITHUB_RUN_ATTEMPT", "1"),
+                               ("KANAME_KIND_CLUSTER", "kaname-dev"), ("KANAME_KIND_PROFILE", "cnpg")):
+                with self.subTest(key=key), patch.dict(os.environ, {**env, key: value}), self.assertRaises(p12.InvalidRun):
+                    p12.dispatch("configure", plan)
+                self.assertFalse(Path(env["GITHUB_ENV"]).exists())
+            with patch.dict(os.environ, env):
+                p12.dispatch("configure", plan)
+            lines = Path(env["GITHUB_ENV"]).read_text().splitlines()
+            self.assertEqual(len(lines), 2)
+            self.assertRegex(lines[0], r"^KANAME_P12_STARTED_NS=[0-9]+$")
+            self.assertEqual(lines[1], "KANAME_BINDING_AUTHORITY_MODE=FULL")
+
+    def test_original_dispatch_retains_the_measurement_and_its_artifact(self):
+        document = yaml.safe_load((ROOT / ".github/workflows/e2e-newman.yml").read_text())
+        trigger = document.get("on", document.get(True))
+        self.assertEqual(trigger["workflow_dispatch"]["inputs"]["aa11_experiment"]["default"], "")
+        job = document["jobs"]["chart-own"]
+        self.assertEqual(job["env"]["KANAME_P12_EXPERIMENT"],
+                         "${{ matrix.half == 'keys' && inputs.aa11_experiment || '' }}")
+        self.assertEqual([(row["half"], row["job-minutes"]) for row in job["strategy"]["matrix"]["include"]],
+                         [("entry", 100), ("keys", 145)])
+        steps = job["steps"]
+        prepare, = [step for step in steps if step.get("id") == "p12_fixture"]
+        measure, = [step for step in steps if step.get("id") == "binding_creation"]
+        collect, = [step for step in steps if step.get("id") == "p12_collect"]
+        self.assertLess(steps.index(prepare), steps.index(measure))
+        self.assertLess(steps.index(measure), steps.index(collect))
+        self.assertEqual([s["timeout-minutes"] for s in (prepare, measure, collect)], [90, 20, 25])
+        self.assertTrue(all("continue-on-error" not in s for s in (prepare, measure, collect)))
+        self.assertIn("env.KANAME_P12_EXPERIMENT == ''", measure["if"])
+        self.assertIn("steps.active_active.outcome == 'failure'", measure["if"])
+        self.assertIn("steps.p12_fixture.outcome == 'success'", measure["if"])
+        self.assertIn('if [[ -n "$KANAME_P12_EXPERIMENT" ]]', measure["run"])
+        self.assertIn("binding-probe.py", measure["run"])
+        self.assertIn("binding_p12.py measure", measure["run"])
+        self.assertIn("steps.binding_creation.outputs.report", steps[steps.index(measure)+1]["if"])
+        upload = steps[steps.index(collect)+1]
+        self.assertIn("steps.p12_collect.outputs.report", upload["if"])
+        self.assertEqual(upload["with"]["path"], "${{ runner.temp }}/kaname-binding-p12.json")
+        self.assertEqual(upload["with"]["if-no-files-found"], "error")
+        self.assertNotIn("inputs.aa11_experiment", "\n".join(step.get("run", "") for step in steps))
+
+    def test_only_expected_interactive_fields_survive_port_replacement(self):
+        data = {"oauthClientId": "client", "oauthClientSecret": "test", "oauthRedirectUri": "https://example.test",
+                "unrelated": "x"}
+        ports = {"ownRestBaseUrl": 4100, "loginLaneBaseUrl": 4101,
+                 "iamRegistryTokenBaseUrl": 4102, "standMailboxUrl": 4103}
+        result = runner.session.rights.environment(data, ports)
+        self.assertNotIn("unrelated", result)
+        self.assertEqual(result["ownRestBaseUrl"], "https://localhost:4100")
+        self.assertEqual(result["standMailboxUrl"], "http://127.0.0.1:4103")
+        self.assertNotIn("ownRestBaseUrl", data)
+
+
+class Primary:
+    def __init__(self):
+        self.server = "kaname-pg-1"
+        self.value = {"writable": True, "server": 160016, "max": 128, "ordinary": 122, "mode": [1, 1],
+                      "ledger": p12.release_ledger()[0], "model": ["model", "catalog", "projector"],
+                      "postmaster": "started", "timeline": 1, "instance": "instance", "fsync": "on",
+                      "sync": "on", "full_pages": "on"}
+
+    def k(self, verb, name, *_):
+        if name.startswith("pod/"):
+            return "uid"
+        return json.dumps({"metadata": {"uid": "cluster"}, "spec": {"instances": 1},
+                           "status": {"readyInstances": 1, "currentPrimary": self.server}})
+
+    def database_command(self):
+        return ["exec", "kaname-pg-1"]
+
+    def query(self, sql, *, deadline):
+        if not sql.strip().startswith("BEGIN READ ONLY;") or deadline <= 0:
+            raise AssertionError()
+        return self.value
+
+
+class PrimaryTests(unittest.TestCase):
+    def test_steady_primary_and_complete_journal(self):
+        site = Primary()
+        expected = p12.primary(site, "Gen1")
+        self.assertNotIn("instance", json.dumps(expected))
+        self.assertEqual(expected["migrations"], len(site.value["ledger"]))
+        self.assertEqual(expected, p12.primary(site, "Gen1"))
+        for k, v in (("mode", [1, 2]), ("server", 170003), ("ordinary", 113), ("fsync", "off"),
+                     ("sync", "off"), ("full_pages", "off"), ("writable", False), ("model", ["a", "b", ""]),
+                     ("ledger", site.value["ledger"][1:]), ("ledger", site.value["ledger"] * 2)):
+            with self.subTest(field=k), patch.dict(site.value, {k: v}), self.assertRaises(p12.InvalidRun):
+                p12.primary(site, "Gen1")
+        site.value["timeline"] += 1
+        self.assertNotEqual(expected, p12.primary(site, "Gen1"))
+        site.server = "kaname-pg-2"
+        with self.assertRaises(p12.InvalidRun):
+            p12.primary(site, "Gen1")
+
+    def test_full_cannot_be_selected_using_only_the_requested_mode(self):
+        site = Primary()
+        with self.assertRaises(p12.InvalidRun):
+            p12.primary(site, "FULL")
+        site.value["mode"] = [2, 2]
+        self.assertEqual(p12.primary(site, "FULL")["mode"], [2, 2])
+        with self.assertRaises(p12.InvalidRun):
+            p12.primary(site, "Gen1")
+
+class ExperimentTests(unittest.TestCase):
+    def test_cold_replacement_and_repeat_coverage(self):
+        plan = p12.Plan.parse("FULL/ArmAnchor/3/short/4/0")
+        topo = SimpleNamespace(probe=runner, site=object(), plan=plan, report={},
+                               replace_one=lambda: "new", peers=lambda port, first=None:
+                               [SimpleNamespace(front=first or "first")])
+        series = p12.Series(topo)
+        attached, captures = [], []
+        series.front = SimpleNamespace(reconnect=attached.append)
+
+        def capture(phase, peers, size, rate, seconds, repetition=0):
+            captures.append((phase, peers[0].front, size, rate, seconds, repetition))
+            series.next_index += size
+
+        series.entries = list(range(plan.total))
+        with (patch.object(series, "capture", side_effect=capture),
+              patch.object(p12, "refresh_p12") as renew):
+            series.run(None, object())
+            renew.assert_called_once_with(series.front, [1], min_token_seconds=600)
+        self.assertEqual(attached, ["new"])
+        self.assertEqual(captures, [("first", "first", 1, 1, 1, 0), ("replacement", "new", 1, 1, 1, 0),
+                                    ("window", "new", 60, 4, 15, 1), ("window", "new", 60, 4, 15, 2)])
+        self.assertEqual(series.next_index, 122)
+
+    def test_expiring_bearer_does_not_warm_the_replacement(self):
+        series = p12.Series(SimpleNamespace(probe=runner, plan=None, report={}))
+        actor = SimpleNamespace(token="fixture", expires_at=351)
+        series.front = SimpleNamespace(_actors={"first": actor, "second": actor})
+        entries = [dict(owner_id="first", reader_id="second", owner_token="fixture", reader_token="fixture")]
+        with patch.object(p12, "refresh_p12") as renew, patch.object(p12.time, "time", return_value=100):
+            series.reserve("replacement", entries, 1)
+            actor.expires_at = 341
+            with self.assertRaises(p12.InvalidRun):
+                series.reserve("replacement", entries, 1)
+            renew.assert_not_called()
+            series.reserve("window", entries, 15)
+            renew.assert_called_once_with(series.front, entries, min_token_seconds=255)
+
+    def test_confirmed_rejection_is_a_completed_failed_observation(self):
+        plan = p12.Plan.parse("Gen1/ArmAnchor/1/short/0.25/0")
+        step = {"status": "failed", "resources": {"status": "observed"}, "monitor_ok": True,
+                "debt_start": {"complete": True}, "debt_end": {"complete": True},
+                "receipt_ids_match": True,
+                "p12": {"schedule": {"complete": True}, "criteria": {
+                    name: {"status": "failed"} for name in p12.CRITERIA}}}
+        series = SimpleNamespace(plan=plan, unsettled=set(), next_index=22, ids=[1] * 21 + [None])
+        report = {"revoked": 21, "without_grant": 1, "measurements": [deepcopy(step) for _ in range(4)]}
+        self.assertTrue(p12.complete(series, report))
+        mixed = deepcopy(report)
+        for key in ("materialization", "project_get"):
+            mixed["measurements"][2]["p12"]["criteria"][key]["status"] = "indeterminate"
+        self.assertFalse(p12.complete(series, mixed))
+        self.assertTrue(mixed["criterion_coverage"]["joint"]["complete"])
+        self.assertTrue(mixed["criterion_coverage"]["commit"]["complete"])
+        self.assertFalse(mixed["criterion_coverage"]["materialization"]["complete"])
+        self.assertEqual(mixed["criterion_coverage"]["commit"]["outcomes"], ["failed"] * 4)
+        for wrong in ({"revoked": 20}, {"without_grant": 0}, {"measurements": report["measurements"][:3]}):
+            self.assertFalse(p12.complete(series, {**report, **wrong}))
+        for wrong in ({"status": "indeterminate"}, {"resources": {"status": "partial"}},
+                      {"debt_start": {"complete": False}}, {"debt_end": {"complete": False}},
+                      {"monitor_ok": False}, {"receipt_ids_match": False}):
+            changed = deepcopy(report)
+            changed["measurements"][2].update(wrong)
+            self.assertFalse(p12.complete(series, changed))
+        series.unsettled.add(21)
+        self.assertFalse(p12.complete(series, report))
+
+    def test_spurious_scale_or_changed_identity_cannot_qualify(self):
+        for sizes, expected in (((1, 3, 5, 1), True), ((1, 5, 1), False), ((1, 3, 5), False)):
+            self.assertEqual(p12.complete(None, {"topology": [{"replicas": n} for n in sizes]}), expected)
+        with self.assertRaises(runner.active.Failed):
+            runner.active.verify_scale(1, 3, (("d", "r", "rs"), {"p": "one"}),
+                                       (("d", "r", "rs"), {"p": "two", "q": "q", "r": "r"}))
+
+    def test_collapsed_error_does_not_copy_headers_or_bodies_to_the_report(self):
+        with TemporaryDirectory() as folder, patch.dict(os.environ, GITHUB_SHA="a" * 40):
+            directory = Path(folder)
+            with patch.object(p12, "experiment", side_effect=RuntimeError("private data")):
+                p12.serve(directory, p12.Plan.parse("Gen1/scale"), 7, 1)
+            raw = (directory / "report.json").read_text()
+            self.assertNotIn("private data", raw)
+            self.assertEqual(json.loads(raw)["status"], "incomplete")
+            self.assertTrue((directory / "done").is_file())
+            self.assertFalse((directory / "measured").exists())
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -57,7 +57,7 @@ def test_factor_reset_checks_the_same_user_after_access_key_reset():
 
 def required_active_active_report_upload(job, report="kaname-active-active"):
     name = report + "-${{ github.sha }}"
-    condition = "matrix.half == 'keys'"
+    condition = "env.KANAME_P12_EXPERIMENT == '' && matrix.half == 'keys'"
     if report == "kaname-active-active":
         name = ("${{ steps.active_active.outputs.report == 'performance-failed' && "
                 "'kaname-active-active-performance-failed' || steps.binding_verdict.outputs.report == 'unverified' && "
@@ -105,7 +105,7 @@ def test_active_active_rejects_disabled_report_publication(own_job, gate, report
 def test_window_publication_step_marks_only_a_verified_report(own_job, tmp_path, distribution, publisher,
                                                        status, published):
     [step] = [s for s in own_job["steps"] if s.get("id") == "active_active"]
-    assert step["if"] == "matrix.half == 'keys'" and not step.get("continue-on-error")
+    assert step["if"] == "env.KANAME_P12_EXPERIMENT == '' && matrix.half == 'keys'" and not step.get("continue-on-error")
     output = tmp_path / "step-output"
     program = r'''
 function operator/test/kind/product.sh() {
@@ -269,7 +269,8 @@ def test_active_active_keeps_one_build_and_six_kind_scenarios(own_job):
 
     def required(needle, half="keys"):
         [step] = [s for s in steps if needle in s.get("run", "")]
-        assert step["if"] == f"matrix.half == '{half}'"
+        guard = "env.KANAME_P12_EXPERIMENT == '' && " if half == "keys" else ""
+        assert step["if"] == guard + f"matrix.half == '{half}'"
         assert not step.get("continue-on-error")
         if step.get("id") in PAIRED_PG:
             preload, left, right = paired_postgres_step(step)
@@ -1054,7 +1055,7 @@ def test_active_active_keeps_one_build_and_six_kind_scenarios(own_job):
     history = required(".github/scripts/stand-operator.sh verify-binding-history")
     upload = required_active_active_report_upload(own_job)
     [verdict] = [s for s in steps if s.get("id") == "binding_verdict"]
-    assert verdict["if"] == "matrix.half == 'keys'" and not verdict.get("continue-on-error")
+    assert verdict["if"] == "env.KANAME_P12_EXPERIMENT == '' && matrix.half == 'keys'" and not verdict.get("continue-on-error")
     assert verdict["env"]["THROUGHPUT_DIGEST"] == "${{ steps.binding_throughput.outputs.digest }}"
     assert verdict["env"]["VERDICT_DIGEST"] == "${{ steps.binding_acceptance.outputs.digest }}"
     assert steps.index(postgres) < steps.index(history) < steps.index(load) < steps.index(verdict) < steps.index(upload)
@@ -1088,7 +1089,7 @@ def test_active_active_keeps_one_build_and_six_kind_scenarios(own_job):
     early_upload = required_active_active_report_upload(own_job, "kaname-binding-throughput")
     [newman] = [s for s in steps if s.get("env", {}).get("OWN_HALF") == "${{ matrix.half }}"]
     assert steps.index(seed) < steps.index(early) < steps.index(early_upload) < steps.index(newman) < steps.index(history)
-    assert not seed.get("if") and not seed.get("continue-on-error")
+    assert seed["if"] == "env.KANAME_P12_EXPERIMENT == ''" and not seed.get("continue-on-error")
     assert 'binding-baseline.py" || exit 76' in fixture and "product binding-throughput || exit 76" in fixture
     assert "76)" in seed["run"] and "Сверка и скорость пересчёта привязок" in seed["run"]
     entry = required("python3 -B operator/test/kind/binding-baseline.py --entry", "entry")
@@ -1144,6 +1145,9 @@ def test_active_active_keeps_one_build_and_six_kind_scenarios(own_job):
 
 
 BINDING_PROJECTION_CASES = {
+    "TestBindingProjectAdmissionProtocol": (
+        "clean_seed Gen1 Gen1/ArmAnchor Gen1/ArmAnchor/sample-1 Gen1/ArmNames Gen1/ArmNames/sample-1 "
+        "FULL FULL/ArmAnchor FULL/ArmAnchor/sample-1 FULL/ArmNames FULL/ArmNames/sample-1"),
     "TestBindingProjectionCapability": "previous complete partial_projection missing_invite changed_invite missing_creation",
     "TestBindingProjectionCaptureAndReplay": "previous narrow_project attested_project account inconsistent_attestation",
     "TestBindingProjectionBudget": "exact one-row-short one-read-short projection-one-row-short projection-one-read-short",
@@ -1680,7 +1684,7 @@ def required_binding_verification_step(job):
     candidates = [step for step in steps if step.get("id") == "binding-verification-pg"]
     assert len(candidates) == 1, "chart-own must execute V01–V06 in one dedicated step"
     step = candidates[0]
-    assert step.get("if") == "matrix.half == 'keys'"
+    assert step.get("if") == "env.KANAME_P12_EXPERIMENT == '' && matrix.half == 'keys'"
     assert not step.get("continue-on-error")
     assert step.get("timeout-minutes") == 13
     assert step["env"]["KANAME_REQUIRE_INTEGRATION"] == "1"
@@ -1694,14 +1698,16 @@ def test_binding_verification_job_requires_the_keys_step(own_job):
     required_binding_verification_step(own_job)
 
 
-@pytest.mark.parametrize("mutation", ["deleted", "never-runs", "continues-on-error"])
+@pytest.mark.parametrize("mutation", ["deleted", "never-runs", "supplemental-runs", "continues-on-error"])
 def test_binding_verification_wiring_rejects_disabled_checks(own_job, mutation):
     mutated = deepcopy(own_job)
     step = required_binding_verification_step(mutated)
     if mutation == "deleted":
         mutated["steps"].remove(step)
     elif mutation == "never-runs":
-        step["if"] = "matrix.half == 'keys' && false"
+        step["if"] += " && false"
+    elif mutation == "supplemental-runs":
+        step["if"] = "matrix.half == 'keys'"
     else:
         step["continue-on-error"] = True
     with pytest.raises(AssertionError):
@@ -1751,6 +1757,8 @@ def test_binding_verification_wiring_rejects_disabled_checks(own_job, mutation):
       for name in (parent, *(f"{parent}/{child}" for child in children.split()))),
     *(("missing", name) for parent, children in TARGET_PROJECT_CASES.items()
       for name in (parent, *(f"{parent}/{child}" for child in children.split()))),
+    ("nested-skip", "TestBindingProjectAdmissionProtocol/FULL/ArmNames/sample-1"),
+    ("wrong-log", "TestBindingProjectAdmissionProtocol/Gen1/ArmAnchor/sample-1"),
     ("nested-skip", "TestBindingTargetProjectChanges/owner-moves"),
     ("wrong-log", "TestBindingTargetProjectClaim/names/steady"),
     ("nested-skip", "TestBindingProjectRejectedProjection/v5_continues/steady"),
@@ -1771,6 +1779,7 @@ def test_binding_verification_step_requires_real_pass_lines(own_job, tmp_path, v
     }
     left, right = sorted((group for group in groups if group is not target),
                          key=lambda cases: "TestBindingVerificationSharedBudget" in cases)
+    assert "TestBindingProjectAdmissionProtocol" in right
     assert "TestBindingVerificationWitnessUpdateShape" in left
     assert "TestBindingProjectAccountCreateKeepsIndependentSweep" in left
     assert set(left) & BINDING_PROJECTION_CASES.keys() == {
@@ -2196,7 +2205,8 @@ def own_runner(own_job, tmp_path):
     steps = [step for step in job["steps"] if step.get("env", {}).get("OWN_HALF") == "${{ matrix.half }}"]
     assert len(steps) == 1
     step = steps[0]
-    assert not step.get("if") and not step.get("continue-on-error")
+    assert step["if"] == "env.KANAME_P12_EXPERIMENT == ''" and not step.get("continue-on-error")
+    assert job["env"]["KANAME_P12_EXPERIMENT"] == "${{ matrix.half == 'keys' && inputs.aa11_experiment || '' }}"
 
     runner = tmp_path / "tests/newman/scripts/run.sh"
     runner.parent.mkdir(parents=True)

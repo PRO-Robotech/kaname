@@ -590,8 +590,12 @@ class ExchangeFront(PublicFront):
 
 
 def environment(path, ports=None):
-    document = json.loads(path.read_text(encoding="utf-8"))
-    env = {entry["key"]: entry["value"] for entry in document["values"]}
+    if isinstance(path, dict) and ports:
+        # The clean operator fixture keeps the interactive client in memory.
+        env = {key: path[key] for key in ("oauthClientId", "oauthClientSecret", "oauthRedirectUri")}
+    else:
+        document = json.loads(path.read_text(encoding="utf-8"))
+        env = {entry["key"]: entry["value"] for entry in document["values"]}
     urls = {
         "loginLaneBaseUrl": "https", "standMailboxUrl": "http",
         "iamRegistryTokenBaseUrl": "https", "ownRestBaseUrl": "https",

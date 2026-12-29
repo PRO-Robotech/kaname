@@ -11,6 +11,8 @@ NS = 1_000_000_000
 MS = 1_000_000
 MAX_CLOCK_NS = (1 << 63) - 1
 CLOCK_FIELDS = ("due", "start", "admit", "access", "receipt", "last_denied")
+OWNER_CLOCKS = ("binding_get", "binding_get_last_denied")
+OWNER_FIELDS = frozenset((*OWNER_CLOCKS, "binding_gets"))
 DB_FIELDS = ("binding", "subject", "ledger", "object")
 ROW_FIELDS = frozenset((*CLOCK_FIELDS, "route", "gets", "polls", "settled", "rejected", "errors"))
 STATE_FIELDS = frozenset((*DB_FIELDS, "same_subject"))
@@ -29,6 +31,8 @@ ERROR_CATEGORIES = {
     "operation_rejected": "business",
     "operation_failed": "server",
     "internal": "client",
+    "generator_capacity": "generator",
+    "generator_window": "generator",
 }
 TARGETS_MS = {
     "admit": (50, 80),
@@ -38,6 +42,7 @@ TARGETS_MS = {
     "access": (100, 200),
     "project_visibility": (100, 200),
     "object": (100, 200),
+    "access_and_ledger": (100, 200),
 }
 GATES = ("binding", "subject", "ledger", "access")
 STAGES = {
@@ -69,8 +74,21 @@ def _is_count(value):
     return type(value) is int and value >= 0
 
 
-def _valid_row(row, replicas, window_start, window_end):
-    if not isinstance(row, dict) or set(row) - ROW_FIELDS:
+def open_schedule(rate, offered, window_ns=None):
+    """Return duration, ordinal offsets and maximum admissible lag in nanoseconds."""
+    if type(rate) not in (int, float) or not 0 < rate <= NS or not _is_count(offered) or not offered:
+        raise ValueError("Invalid open schedule rate or sample size")
+    period = NS / Fraction(str(rate))
+    next_due = round(offered * period)
+    duration = next_due if window_ns is None else window_ns
+    if not _is_clock(duration) or not round((offered - 1) * period) < duration <= next_due:
+        raise ValueError("The window does not contain exactly the offered schedule")
+    offsets = tuple(round(ordinal * period) for ordinal in range(offered))
+    return duration, offsets, min(10 * MS, period // 4)
+
+
+def _valid_row(row, replicas, window_start, window_end, *, allow_early=False):
+    if not isinstance(row, dict) or set(row) - ROW_FIELDS - (OWNER_FIELDS if allow_early else set()):
         return False
     if not {"due", "route", "gets", "polls", "errors"} <= row.keys():
         return False
@@ -85,17 +103,29 @@ def _valid_row(row, replicas, window_start, window_end):
     if any(type(row[key]) is not bool for key in ("settled", "rejected") if key in row):
         return False
     errors = row["errors"]
-    if not isinstance(errors, dict) or set(errors) - ERROR_PHASES:
+    if not isinstance(errors, dict) or set(errors) - ERROR_PHASES - ({"binding_get"} if allow_early else set()):
         return False
     if any(type(code) is not str or code not in ERROR_CATEGORIES for code in errors.values()):
         return False
+    if OWNER_FIELDS.intersection(row) or "binding_get" in errors:
+        if not _is_count(row.get("binding_gets")):
+            return False
+        if row["binding_gets"] and ("admit" not in row or "start" not in row):
+            return False
+        if any(not row["binding_gets"] or not _is_clock(row[key]) or row[key] < row["admit"]
+               for key in OWNER_CLOCKS if key in row):
+            return False
+        if ("binding_get_last_denied" in row and "binding_get" in row and
+                (row["binding_gets"] < 2 or row["binding_get_last_denied"] > row["binding_get"])):
+            return False
     if "start" not in row:
         return (
             not any(key in row for key in CLOCK_FIELDS[2:])
             and not (row["gets"] or row["polls"] or row.get("settled") or row.get("rejected"))
         )
     start = row["start"]
-    if start < row["due"] or any(row[key] < start for key in CLOCK_FIELDS[2:] if key in row):
+    if ((not allow_early and start < row["due"])
+            or any(row[key] < start for key in CLOCK_FIELDS[2:] if key in row)):
         return False
     if ("access" in row or "last_denied" in row) and not row["gets"]:
         return False
@@ -169,6 +199,11 @@ def _event_intervals(row, db, same_subject):
                 events[key] = (max(lo, commit_lo), hi)
         if any(events[key][0] < commit_lo for key in ("access", "receipt") if key in events):
             return None
+    if "binding_get" in row:
+        lower = max(row.get("binding_get_last_denied", row["admit"]), events.get("binding", (start, start))[0])
+        if lower > row["binding_get"]:
+            return None
+        events["binding_get"] = (lower, row["binding_get"])
     if "access" in row:
         lower = max(row.get("last_denied", start), events.get("binding", (start, start))[0])
         events["project_visibility"] = (lower, row["access"])
@@ -231,8 +266,14 @@ def _before(bounds, cutoff):
     return [sum(hi < cutoff for _, hi in bounds), sum(lo < cutoff for lo, _ in bounds)]
 
 
-def _stage(bounds, window_end, duration_ns):
-    totals = _before(bounds, window_end)
+def _stage(bounds, window_end, duration_ns, *, window_start=None):
+    if window_start is None:
+        totals = _before(bounds, window_end)
+    else:
+        totals = [
+            sum(window_start <= lo and hi < window_end for lo, hi in bounds),
+            sum(hi >= window_start and lo < window_end for lo, hi in bounds),
+        ]
     return {
         "observed": len(bounds),
         "in_window": totals,
@@ -262,6 +303,9 @@ def _peak_debt(begins, ends, window_end):
 
 def _debt(stage_events, offered, start, end):
     duration = end - start
+    transitions = DEBT_STAGES
+    if "access_and_materialization" in stage_events:
+        transitions = transitions | {"access_and_materialization": ("submitted", "access_and_materialization")}
     timeline = []
     for cutoff in sorted({start + (i * duration + 9) // 10 for i in range(1, 11)}):
         stages = {key: _before(bounds, cutoff) for key, bounds in stage_events.items()}
@@ -271,18 +315,18 @@ def _debt(stage_events, offered, start, end):
             "pending": {
                 key: [max(0, stages[begin][0] - stages[finish][1]),
                       max(0, stages[begin][1] - stages[finish][0])]
-                for key, (begin, finish) in DEBT_STAGES.items()
+                for key, (begin, finish) in transitions.items()
             },
         })
     return {
         "timeline": timeline,
         "peak_in_window": {
             key: _peak_debt(stage_events[begin], stage_events[finish], end)
-            for key, (begin, finish) in DEBT_STAGES.items()
+            for key, (begin, finish) in transitions.items()
         },
         "drain_after_window_ms": {
             key: _drain(stage_events[finish], offered, end)
-            for key, (_, finish) in DEBT_STAGES.items()
+            for key, (_, finish) in transitions.items()
         },
     }
 
@@ -291,7 +335,120 @@ def _invalid(reason):
     return {"status": "invalid", "pass": False, "stop": True, "reason": reason}
 
 
-def measure_step(*, rate, window_start_ns, rows, states, replicas, offered, monitor_ok=True):
+P12_METRICS = {
+    "commit": "binding",
+    "project_get": "project_visibility",
+    "own_v_get": "ledger",
+    "materialization": "access_and_ledger",
+}
+
+
+def _evidence(bounds, cutoff):
+    if bounds is None:
+        return "missing"
+    lower, upper = bounds
+    if upper <= cutoff:
+        return "within"
+    if lower > cutoff:
+        return "over"
+    return "straddles"
+
+
+def _joint_evidence(bounds, commit_ms, rights_ms):
+    outcomes = (
+        _evidence(bounds.get("binding"), commit_ms * MS),
+        _evidence(bounds.get("project_visibility"), rights_ms * MS),
+        _evidence(bounds.get("ledger"), rights_ms * MS),
+    )
+    return next((kind for kind in ("over", "missing", "straddles") if kind in outcomes), "within")
+
+
+def _p12_measurement(planned, aligned, start_ns, end_ns, max_lag_ns, replicas, monitor_ok, result):
+    """Keep generator failures separate from observed violations of product budgets."""
+    requests = []
+    submission_counts = Counter()
+    joint_counts = {"50/100": Counter(), "80/200": Counter()}
+    for ordinal, due in enumerate(planned):
+        row, event = aligned.get(due, ({}, {}))
+        start = row.get("start")
+        if not row:
+            submission = "missing_row"
+        elif start is None:
+            submission = "unsent"
+        elif start < due:
+            submission = "early"
+        elif start >= end_ns:
+            submission = "after_window"
+        elif start - due > max_lag_ns:
+            submission = "late"
+        else:
+            submission = "on_time"
+        submission_counts[submission] += 1
+
+        bounds = {
+            key: [lo - start, hi - start]
+            for key, (lo, hi) in event.items() if key not in ("due", "start") and start is not None
+        }
+        joint = _joint_evidence(bounds, 80, 200)
+        joint_counts["50/100"][_joint_evidence(bounds, 50, 100)] += 1
+        joint_counts["80/200"][joint] += 1
+        requests.append({
+            **row, "ordinal": ordinal, "due": due, "route": ordinal % replicas,
+            "submission": submission, "latency_bounds_ns_from_post": bounds, "joint": joint,
+        })
+
+    offered = len(planned)
+    schedule_complete = submission_counts["on_time"] == offered
+    outcomes = result["outcomes"]
+    if not monitor_ok or outcomes["rejected_with_effects"]:
+        common_status = "invalid"
+    elif (not schedule_complete or outcomes["unsettled"]
+          or any(category in outcomes["errors_by_category"]
+                 for category in ("connection", "generator", "protocol", "client"))
+          or outcomes["observed_effect_without_receipt"]
+          or outcomes["confirmed_without_effect_proof"] or outcomes["unproved_subject"]):
+        common_status = "indeterminate"
+    elif outcomes["failed_rows"] or outcomes["mismatched_subject"]:
+        common_status = "failed"
+    else:
+        common_status = None
+
+    def criterion(counts):
+        if common_status is not None:
+            return common_status
+        if counts["over"]:
+            return "failed"
+        return "passed" if counts["within"] == offered else "indeterminate"
+
+    thresholds = result["latencies"]
+    criteria = {}
+    for name, key in P12_METRICS.items():
+        metric = thresholds[key]
+        counts = {target: {**values, "missing": metric["missing"]}
+                  for target, values in metric["thresholds_ms"].items()}
+        upper = str(TARGETS_MS[key][-1])
+        criteria[name] = {"status": criterion(counts[upper]), "thresholds_ms": counts}
+    counts = {
+        target: {name: values[name] for name in ("within", "over", "straddles", "missing")}
+        for target, values in joint_counts.items()
+    }
+    criteria["joint"] = {"status": criterion(counts["80/200"]), "thresholds_ms": counts}
+
+    return {
+        "schedule": {
+            "complete": schedule_complete, "max_lag_ns": max_lag_ns,
+            "window_start_ns": start_ns, "window_end_ns": end_ns,
+            "counts": {name: submission_counts[name] for name in
+                       ("on_time", "early", "late", "after_window", "unsent", "missing_row")},
+        },
+        "criteria": criteria,
+        "commit_evidence": "primary_visibility_interval",
+        "requests": requests,
+    }
+
+
+def measure_step(*, rate, window_start_ns, rows, states, replicas, offered, monitor_ok=True,
+                 strict_p12=False, window_ns=None):
     """Measure a stage on one monotonic clock and return aggregate JSON data.
 
     The window is half-open, with duration offered / rate rounded to nanoseconds.
@@ -306,18 +463,31 @@ def measure_step(*, rate, window_start_ns, rows, states, replicas, offered, moni
     Rows and states correspond by index. A route is the zero-based POST replica
     index. Project reads use the next replica. The caller supplies final
     monitor health and is responsible for enforcing the stop decision.
+
+    Strict P12 mode validates each ordinal and actual POST against the same
+    open schedule as the generator, retaining all misses and threshold
+    outcomes. An explicit window may end before the next due time.
     """
     if (
         type(rate) not in (int, float) or not 0 < rate <= NS
         or not _is_clock(window_start_ns)
         or not _is_count(offered) or offered == 0
         or not _is_count(replicas) or not 1 <= replicas <= 5
-        or type(monitor_ok) is not bool
+        or type(monitor_ok) is not bool or type(strict_p12) is not bool
+        or (window_ns is not None and not strict_p12)
         or not isinstance(rows, (list, tuple)) or not isinstance(states, (list, tuple))
         or len(rows) != len(states) or len(rows) > offered
     ):
         return _invalid("step_shape")
-    duration_ns = round(offered * NS / Fraction(str(rate)))
+    if strict_p12:
+        try:
+            duration_ns, offsets, max_lag_ns = open_schedule(rate, offered, window_ns)
+        except ValueError:
+            return _invalid("window")
+        planned = {window_start_ns + offset: index for index, offset in enumerate(offsets)}
+        aligned = {}
+    else:
+        duration_ns = round(offered * NS / Fraction(str(rate)))
     window_end = window_start_ns + duration_ns
     if not _is_clock(window_end) or duration_ns == 0:
         return _invalid("window")
@@ -327,25 +497,40 @@ def measure_step(*, rate, window_start_ns, rows, states, replicas, offered, moni
     widths = {key: [] for key in DB_FIELDS}
     previous_due = window_start_ns - 1
     for ordinal, (row, state) in enumerate(zip(rows, states)):
-        if not _valid_row(row, replicas, window_start_ns, window_end) or row["due"] <= previous_due:
+        if (not _valid_row(row, replicas, window_start_ns, window_end, allow_early=strict_p12)
+                or row["due"] <= previous_due):
             return _invalid("row")
-        if len(rows) == offered and row["due"] != window_start_ns + round(ordinal * NS / rate):
+        if strict_p12:
+            slot = planned.get(row["due"])
+            if slot is None or row["route"] != slot % replicas:
+                return _invalid("schedule")
+        elif len(rows) == offered and row["due"] != window_start_ns + round(ordinal * NS / rate):
             return _invalid("schedule")
         previous_due = row["due"]
         db = _db_intervals(row, state)
-        if db is None:
+        if db is None or (strict_p12 and db and "binding" not in db):
             return _invalid("database_interval")
         paired = state.get("same_subject") is True
         event = _event_intervals(row, db, paired)
         if event is None:
             return _invalid("event_order")
+        if strict_p12:
+            if "project_visibility" in event and "ledger" in event:
+                event["access_and_ledger"] = tuple(map(max, zip(event["project_visibility"], event["ledger"])))
+            aligned[row["due"]] = row, event
         events.append(event)
         same_subject.append(paired)
         for key, (lo, hi) in db.items():
             widths[key].append(hi - lo)
 
     stage_events = {stage: [ev[key] for ev in events if key in ev] for stage, key in STAGES.items()}
-    stages = {key: _stage(bounds, window_end, duration_ns) for key, bounds in stage_events.items()}
+    if strict_p12:
+        stage_events["scheduled"] = [(due, due) for due in planned]
+        stage_events["access_and_materialization"] = [ev["access_and_ledger"] for ev in events
+                                                      if "access_and_ledger" in ev]
+    stage_start = window_start_ns if strict_p12 else None
+    stages = {key: _stage(bounds, window_end, duration_ns, window_start=stage_start)
+              for key, bounds in stage_events.items()}
     offered_per_s = offered * NS / duration_ns
     stages["offered"] = {
         "observed": offered,
@@ -355,17 +540,21 @@ def measure_step(*, rate, window_start_ns, rows, states, replicas, offered, moni
     routes = []
     for route in range(replicas):
         per_route = [ev for row, ev in zip(rows, events) if row["route"] == route]
-        routes.append({
-            "post": route,
-            "project_get": (route + 1) % replicas,
-            "stages": {
-                stage: _stage([ev[key] for ev in per_route if key in ev], window_end, duration_ns)
-                for stage, key in STAGES.items()
-            },
-        })
+        route_stages = {
+            stage: _stage([ev[key] for ev in per_route if key in ev], window_end, duration_ns,
+                          window_start=stage_start)
+            for stage, key in STAGES.items()
+        }
+        if strict_p12:
+            route_stages["scheduled"] = _stage(
+                stage_events["scheduled"][route::replicas], window_end, duration_ns, window_start=stage_start,
+            )
+        routes.append({"post": route, "project_get": (route + 1) % replicas, "stages": route_stages})
 
     latency_fields = ("admit", "binding", "subject", "ledger", "access", "project_visibility",
                       "object", "receipt")
+    if strict_p12:
+        latency_fields += ("access_and_ledger", "binding_get")
     latencies = {
         key: _latency(_since_send(events, key), offered, TARGETS_MS.get(key, ()))
         for key in latency_fields
@@ -375,12 +564,16 @@ def measure_step(*, rate, window_start_ns, rows, states, replicas, offered, moni
          for ev in events if "start" in ev],
         offered,
     )
+    after_commit = ("subject", "ledger", "access", "project_visibility", "object", "receipt")
+    if strict_p12:
+        after_commit += ("binding_get",)
     post_commit = {
         key: _latency(_since_commit(events, key, same_subject), offered)
-        for key in ("subject", "ledger", "access", "project_visibility", "object", "receipt")
+        for key in after_commit
     }
 
-    by_phase = {phase: Counter() for phase in sorted(ERROR_PHASES)}
+    phases = ERROR_PHASES | {"binding_get"} if strict_p12 else ERROR_PHASES
+    by_phase = {phase: Counter() for phase in sorted(phases)}
     failed_rows = 0
     unsettled = 0
     without_effect_proof = 0
@@ -404,6 +597,7 @@ def measure_step(*, rate, window_start_ns, rows, states, replicas, offered, moni
     mismatched_subject = sum(state.get("same_subject") is False for state in states)
     unproved_subject = sum("receipt" in ev and not paired for ev, paired in zip(events, same_subject))
     incomplete = any(stages[key]["observed"] != offered for key in STAGES)
+    sent_after_window = sum(ev["start"][0] >= window_end for ev in events if "start" in ev)
     missing_submission = stages["submitted"]["in_window"][0] != offered
     if not monitor_ok or rejected_with_effects:
         status = "invalid"
@@ -426,7 +620,7 @@ def measure_step(*, rate, window_start_ns, rows, states, replicas, offered, moni
             for key in latency_fields if key in events[0]
         }
 
-    return {
+    result = {
         "status": status,
         "pass": status == "passed",
         "stop": stop,
@@ -451,7 +645,7 @@ def measure_step(*, rate, window_start_ns, rows, states, replicas, offered, moni
             "observed_rows": len(rows),
             "missing_rows": offered - len(rows),
             "unsent": offered - stages["submitted"]["observed"],
-            "sent_after_window": stages["submitted"]["observed"] - stages["submitted"]["in_window"][0],
+            "sent_after_window": sent_after_window,
             "settled": sum(row.get("settled", False) for row in rows),
             "rejected": sum(row.get("rejected", False) for row in rows),
             "failed_rows": failed_rows,
@@ -468,3 +662,13 @@ def measure_step(*, rate, window_start_ns, rows, states, replicas, offered, moni
             )),
         },
     }
+    if strict_p12:
+        result["p12"] = _p12_measurement(
+            planned, aligned, window_start_ns, window_end, max_lag_ns, replicas, monitor_ok, result,
+        )
+        result["activity"]["binding_gets"] = sum(row.get("binding_gets", 0) for row in rows)
+        status = result["p12"]["criteria"]["joint"]["status"]
+        result["status"] = status
+        result["pass"] = status == "passed"
+        result["stop"] |= status in ("invalid", "indeterminate")
+    return result

@@ -11,6 +11,14 @@ repo=$(cd -- "$fixtures/../../.." && pwd)
 readonly fixtures repo
 readonly work=${KANAME_KIND_WORKDIR:?} cluster=${KANAME_KIND_CLUSTER:?} config=${KUBECONFIG:?}
 readonly scenario=${KANAME_KIND_PROFILE:?} revision=${GITHUB_SHA:?}
+readonly binding_authority_mode=${KANAME_BINDING_AUTHORITY_MODE-}
+if [[ -v KANAME_BINDING_AUTHORITY_MODE ]]; then
+  if [[ $scenario != own || ${KANAME_BINDING_LOAD:-} != true ||
+    ( $binding_authority_mode != Gen1 && $binding_authority_mode != FULL ) ]]; then
+    echo 'KANAME_BINDING_AUTHORITY_MODE requires Gen1 or FULL in the own binding load profile' >&2
+    exit 2
+  fi
+fi
 # The full own collections use managed CNPG and cert-manager, with a
 # pre-existing set of identities and one API replica for process-local limits.
 if [[ $scenario = own ]]; then
@@ -202,7 +210,7 @@ installation() {
       postgres=$(jq -c '.cloudNativePG.cluster.postgresql.maxConnections = 128' <<< "$postgres")
     fi
   fi
-  jq -n -L "$fixtures" --arg pin "$pin" --argjson replicas "$api_replicas" --argjson capacity "$capacity" --arg profile "$profile" --argjson source "$key_source" --argjson postgres "$postgres" '
+  jq -n -L "$fixtures" --arg pin "$pin" --arg mode "$binding_authority_mode" --argjson replicas "$api_replicas" --argjson capacity "$capacity" --arg profile "$profile" --argjson source "$key_source" --argjson postgres "$postgres" '
     include "tls-profile";
     {apiVersion:"install.kaname.cloud/v1alpha1",kind:"KanameInstallation",metadata:{name:"kaname",namespace:"kaname"},
       spec:{replicas:$replicas, exposure:{type:"ClusterIP"},
@@ -213,6 +221,7 @@ installation() {
         postgres:($postgres + {database:"kaname",tls:{sslMode:"verify-full"}}),
         tls:installation_tls($profile)}} |
     if $capacity != null then .spec.maxReplicas = $capacity else . end |
+    if $mode != "" then .spec.authorityProtocol = {mode:$mode} else . end |
     if $pin != "" then
       .spec.access.clientTokenBodyCeiling = 16384 |
       .spec.access.bootstrapMint = {
@@ -225,6 +234,8 @@ installation() {
 
 api_pods_for_current_revision() {
   local uid=$1 deployment=${2:-} pod_revision
+  local -a timeout_args=()
+  if [[ -n ${3:-} ]]; then timeout_args=(--request-timeout="$3"); fi
   if [[ -z $deployment ]]; then
     deployment=$(kn get deploy/kaname-api -o json) || return
   fi
@@ -233,7 +244,7 @@ api_pods_for_current_revision() {
     then true else error("The API Deployment is not owned by the current KanameInstallation") end' <<< "$deployment" >/dev/null || return
   pod_revision=$(jq -er '.spec.template.metadata.annotations["install.kaname.cloud/revision"] //
     error("The API Pod template has no installation revision")' <<< "$deployment") || return
-  kn get pod -l "install.kaname.cloud/instance=$uid,install.kaname.cloud/workload=api" -o json |
+  kn "${timeout_args[@]}" get pod -l "install.kaname.cloud/instance=$uid,install.kaname.cloud/workload=api" -o json |
     jq -c --arg revision "$pod_revision" '
       .items |= map(select(.metadata.deletionTimestamp == null and
         .metadata.annotations["install.kaname.cloud/revision"] == $revision))'
@@ -308,7 +319,9 @@ assert_api_pods() {
 
 assert_no_installation_jobs() {
   local uid=$1 jobs rc
-  jobs=$(kn get jobs -o json) || { rc=$?; echo 'provenance: jobs-read' >&2; return "$rc"; }
+  local -a timeout_args=()
+  if [[ -n ${2:-} ]]; then timeout_args=(--request-timeout="$2"); fi
+  jobs=$(kn "${timeout_args[@]}" get jobs -o json) || { rc=$?; echo 'provenance: jobs-read' >&2; return "$rc"; }
   jq -e --arg uid "$uid" '
     (.items | type == "array") and all(.items[];
       .metadata.name != "kaname-db-check" and
@@ -317,10 +330,112 @@ assert_no_installation_jobs() {
     { rc=$?; echo 'provenance: installation-job' >&2; return "$rc"; }
 }
 
+binding_profile_pods() {
+  local deployment=$1 pods=$2
+  jq -er --arg mode "$binding_authority_mode" --arg operator "$operator_image" --argjson pods "$pods" '
+    def env($name): [.env[]? | select(.name==$name)];
+    def writer: env("KANAME_OPERATION_WRITER_BINDING") |
+      if length==1 and .[0].valueFrom==null and (.[0].value | type=="string" and test("^[a-f0-9]{64}$"))
+      then .[0].value else null end;
+    def launch_contract($binding):
+      .initContainers[0] as $install | .initContainers[2] as $init |
+      (.containers | map(select(.name=="kaname"))) as $apps |
+      $install.image==$operator and $install.command==["/kaname-launch","install","/run/kaname/tools/kaname-launch"] and
+      $init.command==["/run/kaname/tools/kaname-launch","initialize"] and
+      ($init | env("KANAME_INITIALIZER_AUTHORITY_MODE")) ==
+        (if $mode=="FULL" then [{name:"KANAME_INITIALIZER_AUTHORITY_MODE",value:"FULL"}] else [] end) and
+      ($init | writer)==$binding and
+      ($apps | length)==1 and ($apps[0] | writer)==$binding and
+      ($apps[0].command==["/run/kaname/tools/kaname-launch","serve","/usr/local/bin/kaname","serve"]) and
+      ($apps[0] | env("KANAME_CONFIG_PATH"))==[{name:"KANAME_CONFIG_PATH",value:"/etc/kaname/config.yaml"}] and
+      .enableServiceLinks==false and all((.containers[]?, .initContainers[]?); (.envFrom // [])==[] and
+        all(.env[]?; (.name | startswith("KANAME_AUTHORITY_PROTOCOL")) | not) and
+        (.name=="initialize-db" or (env("KANAME_INITIALIZER_AUTHORITY_MODE") | length)==0));
+    .spec.template.spec as $template |
+    ($template.initContainers[2] | writer) as $binding |
+    select($binding!=null) |
+    select($template | launch_contract($binding)) |
+    select(($pods.items | length)>0 and
+      ($pods.items | all(.[]; .metadata.uid | type=="string" and length>0)) and
+      ($pods.items | map(.metadata.uid) | unique | length)==($pods.items | length) and
+      all($pods.items[]; (.spec | launch_contract($binding)) and
+        ([.status.initContainerStatuses[] | select(.name=="install-launcher" and .state.terminated.exitCode==0
+           and (.imageID | strings | length>0))] | length)==1 and
+        ([.status.initContainerStatuses[] | select(.name=="initialize-db") | .state.terminated.message | fromjson]
+         | length==1 and .[0].deliveryState=="leased" and .[0].responseReviewPending==false))) |
+    $binding' <<< "$deployment"
+}
+
+assert_binding_authority_profile() {
+  local installation=$1 deployment=$2 pods=$3 uid=$4 binding pod expected config launcher operator_id
+  jq -e --arg mode "$binding_authority_mode" '
+    .spec.authorityProtocol.mode==$mode and .spec.replicas==1 and .spec.maxReplicas==5 and
+    .spec.postgres.provider=="CloudNativePG" and .spec.postgres.database=="kaname" and
+    .spec.postgres.cloudNativePG.cluster.instances==1 and
+    .spec.postgres.cloudNativePG.cluster.postgresql.maxConnections==128 and
+    .spec.postgres.tls.sslMode=="verify-full" and
+    .status.databaseEndpoint=="kaname-pg-rw.kaname.svc:5432" and
+    .status.previousProcessesChallenge==null and
+    .metadata.annotations["install.kaname.cloud/previous-processes-isolated"]==null and
+    (.metadata.generation as $g |
+      [.status.conditions[]? | select(.type=="DeliveryReady")]|length==1 and
+      .[0].observedGeneration==$g and .[0].status=="True")' <<< "$installation" >/dev/null ||
+    { echo 'provenance: clean authority installation' >&2; return 1; }
+  binding=$(binding_profile_pods "$deployment" "$pods") ||
+    { echo 'provenance: clean authority launcher and Pod specification' >&2; return 1; }
+  [[ $binding =~ ^[0-9a-f]{64}$ ]] || return 1
+  operator_id=$(kn --request-timeout=10s get pods -l app.kubernetes.io/name=kaname-installation-operator -o json |
+    jq -er --arg image "$operator_image" '
+      [.items[] | select(.metadata.deletionTimestamp==null and
+        any(.spec.containers[]; .name=="operator" and .image==$image)) |
+        .status.containerStatuses[]? | select(.name=="operator" and .ready) | .imageID] |
+      select(length==1) | .[0] | strings | select(length>0)') || return
+  jq -e --arg id "$operator_id" '
+    all(.items[]; any(.status.initContainerStatuses[]; .name=="install-launcher" and .imageID==$id))' <<< "$pods" >/dev/null ||
+    { echo 'provenance: launcher image differs from the ready operator' >&2; return 1; }
+  expected='  participation: participant'
+  if [[ $binding_authority_mode = FULL ]]; then
+    expected=$'  full-semantics: true\n'"$expected"
+  fi
+  pod=$(jq -er '.items | select(length==1) | .[0].metadata.name | strings | select(length>0)' <<< "$pods") || return
+  config=$(kn --request-timeout=15s exec "$pod" -c kaname -- cat /etc/kaname/config.yaml |
+    awk '/^authority-protocol:$/ {blocks++; active=1; next}
+      /^[^ ]/ {active=0} active {print} END {if (blocks != 1) exit 1}') || return
+  [[ $config = "$expected" ]] || { echo 'provenance: authority protocol of serving container' >&2; return 1; }
+  launcher=$(kn --request-timeout=15s logs "$pod" -c initialize-db |
+    awk '/^Preparing Kaname .* authority$/ || /^PostgreSQL initialization complete$/') || return
+  [[ $launcher = "Preparing Kaname $binding_authority_mode authority"$'\nPostgreSQL initialization complete' ]] ||
+    { echo 'provenance: confirmed authority preparation in launcher' >&2; return 1; }
+  pg_verify_binding_authority "$uid" "$binding" || return
+  stamp "Verified $binding_authority_mode in the serving Pod, launcher and PostgreSQL"
+}
+
+provenance_condition_snapshot() {
+  jq -c '
+    def allowed_reason:
+      if IN("Ready","RuntimeVerified","Migrated","TLSConfigured","CertificatesPending",
+        "RolloutPending","ImagePending","DatabaseCheckPending","DatabaseCheckRequired",
+        "InitializationPending","DeliveryEvidencePending","Pruning","DatabaseCheckFailed",
+        "UnexpectedRuntimeIdentity","InitializationFailed","RestoreReviewRequired","KeyRecoveryRequired",
+        "ResourceConflict","DependencyMissing","DatabaseObjectsPending","ClusterPending",
+        "RolloutFailed","CertificatesFailed","PostgreSQLFailed","MigrationsFailed","DeliveryFailed",
+        "PreviousProcessesUnconfirmed","PreviousMigrationPending","DeliveryPaused",
+        "LeasedDelivery","LegacyDelivery","DeliveryDraining","DeliveryHandoff")
+      then . else "unrecognized" end;
+    def generation: if type=="number" then . else null end;
+    {generation:(.metadata.generation | generation), conditions:[
+      .status.conditions[]? | objects |
+      select(.type | IN("Ready","DatabaseReady","MigrationsReady","DeliveryReady","CertificatesReady")) |
+      {type, status:(.status | if IN("True","False","Unknown") then . else "invalid" end),
+        reason:(.reason | allowed_reason), observedGeneration:(.observedGeneration | generation)}]}' <<< "$1" >&2
+}
+
 assert_provenance() {
-  local installation uid reported_image deployment pods rc
-  installation=$(kn get kanameinstallation/kaname -o json) ||
-    { rc=$?; echo 'provenance: installation-read' >&2; return "$rc"; }
+  local installation=${1:-} deployment=${2:-} pods=${3:-} uid reported_image rc
+  if [[ -z $installation ]]; then
+    installation=$(kn get kanameinstallation/kaname -o json) ||
+      { rc=$?; echo 'provenance: installation-read' >&2; return "$rc"; }
+  fi
   # Diagnose the exact read used for acceptance. A later GET can already
   # describe a different reconciliation. Never print the installation.
   uid=$(jq -er '.metadata.uid | strings | select(length > 0)' <<< "$installation") ||
@@ -338,16 +453,24 @@ assert_provenance() {
       then error("provenance: \($condition) at generation \($generation)")
       else . end) |
     if (.status.image | type) == "string" and (.status.image | length) > 0 then .status.image
-    else error("provenance: installation-image") end' <<< "$installation") || return
-  deployment=$(kn get deploy/kaname-api -o json) ||
-    { rc=$?; echo 'provenance: deployment-read' >&2; return "$rc"; }
+    else error("provenance: installation-image") end' <<< "$installation") ||
+    { rc=$?; provenance_condition_snapshot "$installation"; return "$rc"; }
+  if [[ -z $deployment ]]; then
+    deployment=$(kn get deploy/kaname-api -o json) ||
+      { rc=$?; echo 'provenance: deployment-read' >&2; return "$rc"; }
+  fi
   assert_api_deployment "$product_image" "$api_replicas" "$deployment" ||
     { rc=$?; echo 'provenance: deployment' >&2; return "$rc"; }
-  pods=$(api_pods_for_current_revision "$uid" "$deployment") ||
-    { rc=$?; echo 'provenance: pods-read' >&2; return "$rc"; }
+  if [[ -z $pods ]]; then
+    pods=$(api_pods_for_current_revision "$uid" "$deployment") ||
+      { rc=$?; echo 'provenance: pods-read' >&2; return "$rc"; }
+  fi
   assert_api_pods "$product_image" "$api_replicas" "$pods" "$reported_image" ||
     { rc=$?; echo 'provenance: pods' >&2; return "$rc"; }
   assert_no_installation_jobs "$uid" || return
+  if [[ -n ${binding_authority_mode:-} ]]; then
+    assert_binding_authority_profile "$installation" "$deployment" "$pods" "$uid" || return
+  fi
   if [[ $profile = cnpg* ]]; then
     local replicas=1
     if [[ $profile = cnpg-ha ]]; then replicas=3; fi
@@ -434,7 +557,10 @@ deploy() {
     external-csi) pg_lock_start ;;
   esac
   stamp 'Applying KanameInstallation'
-  if [[ -n $external_database ]]; then
+  if [[ -n $binding_authority_mode ]]; then
+    prepare_clean_own_keys || return
+    installation | kn create -f - || return
+  elif [[ -n $external_database ]]; then
     initial_installation=$(installation | kn apply --server-side -f - -o json) || return
     uid=$(jq -er '.metadata.uid | strings | select(test("^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$"))' <<< "$initial_installation") || return
     generation=$(jq -er '.metadata.generation | numbers | select(.>0)' <<< "$initial_installation") || return
@@ -442,7 +568,7 @@ deploy() {
     installation | kn apply --server-side -f -
   fi
   case "$scenario" in
-    own) prepare_own_identities ;;
+    own) if [[ -z $binding_authority_mode ]]; then prepare_own_identities; fi ;;
     cnpg) pg_resume_controller ;;
     external)
       if [[ -n $external_database ]]; then prepare_external_operation "$uid" "$generation" "$external_database"; fi ;;
@@ -463,6 +589,9 @@ deploy() {
   verify_initial_tls
   kn apply -f "$fixtures/public-edge.yaml"
   kn rollout status deploy/kaname-ci-edge --timeout=3m
+  if [[ -n $binding_authority_mode ]]; then
+    verify_binding_authority_edge
+  fi
 }
 
 wait_current_installation() {

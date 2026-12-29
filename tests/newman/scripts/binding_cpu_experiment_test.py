@@ -189,7 +189,7 @@ class WorkflowControlTest(unittest.TestCase):
         workflow = yaml.safe_load((ROOT / ".github/workflows/e2e-newman.yml").read_text())
         steps = workflow["jobs"]["chart-own"]["steps"]
         check, = (step for step in steps if step.get("id") == "binding_acceptance")
-        self.assertEqual(check["if"], "matrix.half == 'keys'")
+        self.assertEqual(check["if"], "env.KANAME_P12_EXPERIMENT == '' && matrix.half == 'keys'")
         for mode, diag, outcome in (("plan", 0, 3), ("plan", 3, 3), ("plan", 0, 0),
                                     ("plan", 1, 1), ("plan", 1, 0), ("none", 0, 0), ("partial", 0, 1)):
             with self.subTest(mode=mode, diag=diag, outcome=outcome), TemporaryDirectory() as name:

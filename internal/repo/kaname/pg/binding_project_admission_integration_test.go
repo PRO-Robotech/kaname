@@ -1,0 +1,573 @@
+// Copyright (c) PRO-Robotech
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
+package pg_test
+
+import (
+	"context"
+	"fmt"
+	"log/slog"
+	"os"
+	"strings"
+	"testing"
+	"time"
+
+	operationpb "github.com/PRO-Robotech/corelib/api/corelib/operation"
+	"github.com/PRO-Robotech/corelib/grpcsrv"
+	"github.com/PRO-Robotech/corelib/operations"
+	"github.com/PRO-Robotech/corelib/principalwire"
+	bindingapp "github.com/PRO-Robotech/kaname/internal/apps/kaname/api/access_binding"
+	"github.com/PRO-Robotech/kaname/internal/apps/kaname/api/access_binding/reconcile"
+	"github.com/PRO-Robotech/kaname/internal/apps/kaname/api/humansession"
+	membershipapp "github.com/PRO-Robotech/kaname/internal/apps/kaname/api/membership"
+	projectapp "github.com/PRO-Robotech/kaname/internal/apps/kaname/api/project"
+	roleapp "github.com/PRO-Robotech/kaname/internal/apps/kaname/api/role"
+	"github.com/PRO-Robotech/kaname/internal/apps/kaname/shared"
+	"github.com/PRO-Robotech/kaname/internal/assurance"
+	"github.com/PRO-Robotech/kaname/internal/authzcascade"
+	"github.com/PRO-Robotech/kaname/internal/authzguard"
+	"github.com/PRO-Robotech/kaname/internal/authzmodel"
+	"github.com/PRO-Robotech/kaname/internal/domain"
+	"github.com/PRO-Robotech/kaname/internal/edgecredential"
+	kanamepg "github.com/PRO-Robotech/kaname/internal/repo/kaname/pg"
+	"github.com/PRO-Robotech/kaname/internal/repo/kaname/pg/personmarks"
+	"github.com/PRO-Robotech/kaname/internal/repo/kaname/pg/relverdict"
+	iamv1 "github.com/PRO-Robotech/kaname/pkg/api/kaname/cloud/iam/v1"
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/stretchr/testify/require"
+	"google.golang.org/grpc"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/metadata"
+	"google.golang.org/grpc/status"
+	"google.golang.org/protobuf/types/known/emptypb"
+)
+
+const bindingProjectRoute213 = 20261229001342
+
+// Runs the typed gRPC handler and operation reply interceptor in-process on
+// the standard PostgreSQL fixture. The HTTP gateway and Kind are outside this test.
+func TestBindingProjectAdmissionProtocol(t *testing.T) {
+	if testing.Short() {
+		t.Skip("requires PostgreSQL 16")
+	}
+	t.Run("clean_seed", func(t *testing.T) {
+		ctx, admin, _ := authorityTestDB(t)
+		query, err := os.ReadFile("../../../../operator/test/kind/pg-binding-p12-clean.sql")
+		require.NoError(t, err)
+		check := func(want bool) {
+			t.Helper()
+			var clean bool
+			bindingProjectAdmissionOK(t, "check initial identity census", admin.QueryRow(ctx, string(query)).Scan(&clean))
+			require.Equal(t, want, clean, "only the system account owner may precede the public seed")
+		}
+		check(true)
+		kac127SeedUserAndAccount(t, ctx, admin, "unexpected-identity")
+		check(false)
+	})
+	runBindingProjectAdmission(t, 1)
+}
+
+// Collect a first sample and three repetitions for each profile on the same
+// fixture. Each repetition creates a new binding and follows it through revoke.
+func TestBindingProjectAdmissionRoute213Timing(t *testing.T) {
+	runBindingProjectAdmission(t, 4)
+}
+
+func runBindingProjectAdmission(t *testing.T, samples int) {
+	t.Helper()
+	if testing.Short() {
+		t.Skip("requires PostgreSQL 16")
+	}
+	for _, profile := range []struct {
+		name, entry string
+		contract    int
+	}{
+		{"Gen1", "authority_protocol_enter_full_v2", 1},
+		{"FULL", "authority_protocol_enter_full_v3", 2},
+	} {
+		t.Run(profile.name, func(t *testing.T) {
+			fixture := newBindingProjectAdmission(t, profile.contract)
+			for _, arm := range []struct {
+				name, selector string
+			}{
+				{"ArmAnchor", "anchor"},
+				{"ArmNames", "names"},
+			} {
+				t.Run(arm.name, func(t *testing.T) {
+					for sample := range samples {
+						t.Run(fmt.Sprintf("sample-%d", sample+1), func(t *testing.T) {
+							fixture.exercise(t, arm.selector, profile.entry, sample == 0)
+						})
+					}
+				})
+			}
+		})
+	}
+}
+
+type bindingProjectAdmission struct {
+	rig              protocolRig
+	owner, reader    context.Context
+	author           string
+	account, project string
+	recipient        domain.UserID
+	roles            map[string]domain.RoleID
+	ops              *kanamepg.OperationRepo
+	handler          *bindingapp.Handler
+	projects         *projectapp.GetProjectUseCase
+	trace            *bindingProjectAdmissionTrace
+}
+
+func newBindingProjectAdmission(t *testing.T, contract int) bindingProjectAdmission {
+	t.Helper()
+	world, seat, _ := personalBootstrapTestRig(t, "active", false, nil)
+	r := world.r
+	invitationDeliveryGrantReadiness(t, r)
+	r = bindingFunctionalRequestRig(t, r, context.WithoutCancel(r.ctx))
+	var server int
+	var migration int64
+	bindingProjectAdmissionOK(t, "read server and migration versions", r.runtime.QueryRow(r.ctx, `
+		SELECT current_setting('server_version_num')::int / 10000,
+		       (SELECT max(version_id) FROM public.goose_db_version WHERE is_applied)`).Scan(&server, &migration))
+	require.Equal(t, 16, server)
+	require.EqualValues(t, bindingProjectRoute213, migration)
+
+	logger := slog.New(slog.DiscardHandler)
+	store := personalBootstrapRegistrationStore(t, r, seat)
+	registrar, _, _ := admissionRegistrar(t, r, regStore{inner: store})
+	setupOps := bindingOperationRepo(t, r)
+	world.r, world.ctx, world.ops = r, r.ctx, setupOps
+	registration := bindingLocalEpochFixture{sevenCRUDPublicWorld: world, store: store}
+	owner := registerProjectInviteUser(t, r, registrar, "project-admission-owner@example.invalid")
+	confirmProjectInviteUser(t, registration, owner)
+	reader := registerProjectInviteUser(t, r, registrar, "project-admission-reader@example.invalid")
+	confirmProjectInviteUser(t, registration, reader)
+	account := owner.View.User.AccountID
+	ownerCtx := bindingProjectAdmissionCaller(t, r, owner.View.User, account)
+
+	var project string
+	bindingProjectAdmissionOK(t, "find canonical owner's registered project", r.runtime.QueryRow(r.ctx, `
+		SELECT p.id FROM ONLY kaname.projects p JOIN ONLY kaname.accounts a ON a.id=p.account_id
+		WHERE a.id=$1 AND a.owner_user_id=$2 AND p.name='default'`, account, owner.View.User.ID).Scan(&project))
+	invite := newProjectInviteUseCase(t, world)
+	membership, err := invite.CreateMembership(ownerCtx, membershipapp.CreateInput{
+		AccountID: account, Email: domain.Email("project-admission-reader@example.invalid"),
+	})
+	bindingProjectAdmissionOK(t, "admit active membership", err)
+	bindingProjectAdmissionWait(t, r.ctx, setupOps, membership.ID)
+	var member bool
+	bindingProjectAdmissionOK(t, "check active membership", r.runtime.QueryRow(r.ctx, `
+		SELECT EXISTS (
+			SELECT FROM ONLY kaname.memberships m JOIN ONLY kaname.users u ON u.id=m.user_id
+			WHERE m.account_id=$1 AND m.user_id=$2 AND m.state='ACTIVE' AND u.invite_status='ACTIVE'
+		)`, account, reader.View.User.ID).Scan(&member))
+	require.True(t, member, "recipient is an active member")
+	require.True(t, owner.View.User.ID != reader.View.User.ID, "recipient differs from owner")
+	readerCtx := bindingProjectAdmissionCaller(t, r, reader.View.User, account)
+
+	source := rolePolicyCatalog(t, r)
+	writers, err := kanamepg.NewGrantPolicyWriters(r.ctx, r.repo, r.bundle)
+	bindingProjectAdmissionOK(t, "wire role writer", err)
+	door := authzcascade.WrapAdmitted(relverdict.NewAsker(r.runtime), personmarks.New(r.runtime))
+	createRole := roleapp.NewCreateRoleUseCase(r.repo, setupOps, source).
+		WithRoleAuthorityWriter(writers).WithRelationStore(door, logger)
+	roles := make(map[string]domain.RoleID, 2)
+	for _, arm := range []string{"anchor", "names"} {
+		rule := domain.Rule{Module: "iam", Resources: []string{"project"}, Verbs: []string{"get"}}
+		if arm == "names" {
+			rule.ResourceNames = []string{project}
+		}
+		role := domain.Role{AccountID: account, Name: domain.RoleName("probe_" + arm + "_admission"), Rules: domain.Rules{rule}}
+		op, err := createRole.Execute(ownerCtx, role)
+		bindingProjectAdmissionOK(t, "admit project-read role", err)
+		bindingProjectAdmissionWait(t, r.ctx, setupOps, op.ID)
+		var roleID domain.RoleID
+		bindingProjectAdmissionOK(t, "check exact live selector", r.runtime.QueryRow(r.ctx, `
+			SELECT r.id FROM ONLY kaname.roles r
+			WHERE r.account_id=$1 AND r.name=$2 AND NOT r.is_system AND
+			  (SELECT count(*) FROM ONLY kaname.role_rule_selectors s WHERE s.role_id=r.id)=1 AND EXISTS (
+			      SELECT FROM ONLY kaname.role_rule_selectors s
+			      JOIN ONLY kaname.role_verb v ON v.role_id=s.role_id AND v.live
+			      WHERE v.object_type='iam.project' AND v.verb='get' AND s.live AND s.role_id=r.id AND s.arm=$3 AND s.object_types=ARRAY['iam.project']::text[]
+			        AND coalesce(s.resource_names,ARRAY[]::text[])=coalesce($4::text[],ARRAY[]::text[])
+			  )`, account, role.Name, arm, rule.ResourceNames).Scan(&roleID))
+		roles[arm] = roleID
+		bindingProjectAdmissionPreflight(t, r, arm, rule, string(owner.View.User.ID),
+			string(reader.View.User.ID), string(account), project, string(roleID))
+	}
+
+	if contract == 2 {
+		bindingProjectAdmissionOK(t, "close Gen1 bundle", lifecycleOwner(r).CloseAuthorityBundle(r.ctx))
+		fullContractActivate(t, r)
+	}
+	id := r.bundle.Identity()
+	var ready bool
+	bindingProjectAdmissionOK(t, "read strict authority contract", r.admin.QueryRow(r.ctx, `
+		SELECT s.phase='active' AND p.enforcement='strict'
+		   AND (c.required_contract,c.staged_contract)=($1::int,$1::int)
+		   AND (s.model_id,s.catalog_id,s.projector_version)=($2,$3,$4)
+		FROM kaname.authority_semantic_identity s
+		CROSS JOIN kaname.authority_writer_protocol p CROSS JOIN kaname.authority_writer_contract c
+		WHERE s.singleton AND p.singleton AND c.singleton`, contract, id.ModelID, id.CatalogID, id.ProjectorVersion).Scan(&ready))
+	require.True(t, ready, "strict protocol and bundle match the selected contract")
+
+	trace := &bindingProjectAdmissionTrace{account: string(account), project: project}
+	cfg := r.runtime.Config()
+	cfg.ConnConfig.Tracer = trace
+	cfg.AfterConnect = func(ctx context.Context, conn *pgx.Conn) error {
+		var login bool
+		if err := conn.QueryRow(ctx, "SELECT current_user::text=$1 AND session_user::text=$1", r.role).Scan(&login); err != nil {
+			return err
+		}
+		if !login {
+			return fmt.Errorf("unexpected writer login")
+		}
+		return nil
+	}
+	pool, err := pgxpool.NewWithConfig(r.ctx, cfg)
+	bindingProjectAdmissionOK(t, "open traced runtime pool", err)
+	t.Cleanup(pool.Close)
+	r.runtime, r.repo = pool, kanamepg.New(pool, nil)
+	if contract == 2 {
+		r.repo, _ = fullContractRepository(t, r)
+	} else {
+		bindingProjectAdmissionOK(t, "validate Gen1 runtime contract", r.repo.ValidateStagedWriterContract(r.ctx))
+	}
+	ops := bindingOperationRepo(t, r)
+	writers, err = kanamepg.NewGrantPolicyWriters(r.ctx, r.repo, r.bundle)
+	bindingProjectAdmissionOK(t, "wire binding authority", err)
+	group, err := kanamepg.NewGroupMembershipParticipant(r.ctx, r.repo, r.bundle)
+	bindingProjectAdmissionOK(t, "wire group participant", err)
+	stages, err := group.NewBindingStageParticipant(r.ctx, logger)
+	bindingProjectAdmissionOK(t, "wire staged binding participant", err)
+	resource, err := kanamepg.NewResourceObjectParticipant(r.ctx, r.repo, r.bundle)
+	bindingProjectAdmissionOK(t, "wire resource participant", err)
+	objects, err := resource.NewObjectReconciler(logger)
+	bindingProjectAdmissionOK(t, "wire object reconciler", err)
+	engine := reconcile.New(kanamepg.NewReconcileAdapter(pool, source), logger, source)
+	bindingProjectAdmissionOK(t, "install staged binding reconciler", engine.WithStagedBindingReconciler(stages))
+	bindingProjectAdmissionOK(t, "install staged object reconciler", engine.WithObjectReconciler(objects))
+
+	create := bindingapp.NewCreateAccessBindingUseCase(r.repo, ops, source).
+		WithBindingDecisions(bindingProjectAdmissionDecisions{writers}).
+		WithRegisteredKeys(kanamepg.NewRegisteredKeys(pool)).WithRelationStore(door, logger).
+		WithReconciler(bindingProjectAdmissionForward{engine})
+	revoke := bindingapp.NewRevokeAccessBindingUseCase(r.repo, ops).
+		WithRelationStore(door, logger).WithBindingWithdrawal(stages)
+	plans, err := authzmodel.New(r.bundle.ModelSource())
+	bindingProjectAdmissionOK(t, "load project read model", err)
+	primary := kanamepg.NewPrimaryAccountDecisions(pool, plans)
+	return bindingProjectAdmission{
+		rig: r, owner: ownerCtx, reader: readerCtx, account: string(account), project: project,
+		author:    string(owner.View.User.ID),
+		recipient: reader.View.User.ID, roles: roles, ops: ops, trace: trace,
+		handler:  bindingapp.NewHandler(create, nil, nil, nil, nil, nil, nil).WithRevoke(revoke),
+		projects: projectapp.NewGetProjectUseCase(primary.PublicViews(r.repo)).WithRelationStore(primary),
+	}
+}
+
+func bindingProjectAdmissionCaller(t *testing.T, r protocolRig, user domain.User, account domain.AccountID) context.Context {
+	t.Helper()
+	w, err := kanamepg.NewHumanSessionRepo(r.admin).Writer(r.ctx)
+	bindingProjectAdmissionOK(t, "open session fixture writer", err)
+	defer func() { _ = w.Rollback(r.ctx) }()
+	session, _, err := humansession.IssueSession(r.ctx, w, humansession.IssueInput{
+		User: user, Presented: []assurance.Presentation{assurance.PasswordPresented()},
+		At: time.Now().UTC(), TTL: time.Hour, OperationAccountID: account,
+	})
+	bindingProjectAdmissionOK(t, "issue human session", err)
+	bindingProjectAdmissionOK(t, "commit human session", w.Commit(r.ctx))
+	md := metadata.Pairs(principalwire.MetaPrincipalType, "user", principalwire.MetaPrincipalID, string(user.ID),
+		edgecredential.MetaSessionID, string(session.ID))
+	incoming := metadata.NewIncomingContext(r.ctx, md)
+	info := &grpc.UnaryServerInfo{FullMethod: iamv1.AccessBindingService_Create_FullMethodName}
+	var caller context.Context
+	handle := grpc.UnaryHandler(func(ctx context.Context, _ any) (any, error) {
+		caller = ctx
+		return nil, nil
+	})
+	chain := append(grpcsrv.PrincipalExtractUnary(grpcsrv.NewTrustDomain(""), grpcsrv.NewTrustedForwarders()), edgecredential.Unary())
+	for i := len(chain) - 1; i >= 0; i-- {
+		interceptor, next := chain[i], handle
+		handle = func(ctx context.Context, req any) (any, error) { return interceptor(ctx, req, info, next) }
+	}
+	_, err = handle(incoming, nil)
+	bindingProjectAdmissionOK(t, "extract public principal at the gRPC boundary", err)
+	require.NotNil(t, caller)
+	login, verified, err := authzguard.ResolveOperationLogin(caller, kanamepg.NewHumanSessionRepo(r.runtime))
+	bindingProjectAdmissionOK(t, "resolve human session", err)
+	require.True(t, verified && login.Session == session.ID, "real session for the synthetic caller")
+	return context.WithoutCancel(caller)
+}
+
+// Exercise the same cohort census used by the Kind runner. The in-process
+// fixture does not run delivery workers. Its pending events must remain visible.
+func (f bindingProjectAdmission) checkCreationCensus(t *testing.T, arm, binding, operation string) {
+	t.Helper()
+	query, err := os.ReadFile("../../../../operator/test/kind/pg-binding-p12-debt.sql")
+	require.NoError(t, err)
+	stmt := strings.Replace(string(query), "/* P12_PAIRS */",
+		"(0, $1::text, $2::text, $3::text, $4::text, $5::text, $6::text, $7::text)", 1)
+	tx, err := f.rig.admin.BeginTx(f.rig.ctx, pgx.TxOptions{AccessMode: pgx.ReadOnly})
+	require.NoError(t, err)
+	defer tx.Rollback(context.Background())
+	var summary struct {
+		Primary bool
+		Extra   int `json:"unaccounted_operations"`
+		Rows    []struct {
+			Bindings     int
+			Operations   int
+			Confirmed    bool   `json:"confirmed_binding"`
+			Outcome      string `json:"operation_outcome"`
+			Contribution bool   `json:"own_contribution"`
+			Reconciles   int    `json:"reconcile_rows"`
+			Audit        int    `json:"audit_rows"`
+			Ack          int    `json:"audit_ack"`
+		}
+	}
+	var bindingID, operationID *string
+	if binding != "" {
+		bindingID, operationID = &binding, &operation
+	}
+	err = tx.QueryRow(f.rig.ctx, stmt, f.account, f.author, f.recipient, f.roles[arm], f.project,
+		bindingID, operationID).Scan(&summary)
+	require.NoError(t, err)
+	require.Len(t, summary.Rows, 1)
+	row := summary.Rows[0]
+	if bindingID == nil {
+		require.True(t, summary.Primary && summary.Extra == 0 && row.Bindings == 0 && row.Operations == 0 &&
+			!row.Confirmed && !row.Contribution && row.Reconciles == 0 && row.Audit == 0,
+			"empty project grant cohort before admission, census %+v", summary)
+		require.NoError(t, tx.Commit(f.rig.ctx))
+		return
+	}
+	// A minimal public LRO is still resolvable by its admission. A different
+	// principal or account cannot supply the candidate for that same slot.
+	target, err := os.ReadFile("../../../../operator/test/kind/pg-binding-p12-target.sql")
+	require.NoError(t, err)
+	lookup := strings.Replace(string(target), "/* P12_LOOKUPS */",
+		"(0, $1::text, $2::text, $3::text), (1, $1::text, $2::text, $4::text), (2, $1::text, NULL::text, $3::text)", 1)
+	var targets [][]any
+	err = tx.QueryRow(f.rig.ctx, lookup, operation, f.account, f.author, f.recipient).Scan(&targets)
+	bindingProjectAdmissionOK(t, "read proposed target of the exact public receipt", err)
+	require.True(t, len(targets) == 3 && len(targets[0]) == 2 && targets[0][1] == binding &&
+		len(targets[1]) == 2 && targets[1][1] == nil && len(targets[2]) == 2 && targets[2][1] == nil,
+		"one proposed target for the admitted account and creator")
+	require.True(t, summary.Primary && summary.Extra == 0 && row.Bindings == 1 && row.Operations == 1 &&
+		row.Confirmed && row.Outcome == "applied" && row.Contribution && row.Reconciles == 1 && row.Audit == 1 &&
+		row.Ack == 0, "expected exact effect with audit still pending, census %+v", summary)
+	require.NoError(t, tx.Commit(f.rig.ctx))
+}
+
+func (f bindingProjectAdmission) exercise(t *testing.T, arm, entry string, first bool) {
+	t.Helper()
+	owner, cancelOwner := context.WithTimeout(f.owner, 30*time.Second)
+	defer cancelOwner()
+	reader, cancelReader := context.WithTimeout(f.reader, 30*time.Second)
+	defer cancelReader()
+	project := domain.ProjectID(f.project)
+	_, err := f.projects.Execute(reader, project)
+	require.Equal(t, codes.NotFound, status.Code(err), "reader denied before grant")
+	_, err = f.projects.Execute(owner, project)
+	bindingProjectAdmissionOK(t, "owner initially reads project", err)
+	if first {
+		f.checkCreationCensus(t, arm, "", "")
+	}
+
+	req := &iamv1.CreateAccessBindingRequest{
+		ScopeType: "iam.account", ScopeId: f.account, RoleId: string(f.roles[arm]),
+		Subjects: []*iamv1.Subject{{Type: iamv1.SubjectType_SUBJECT_TYPE_USER, Id: string(f.recipient)}},
+		Target: &iamv1.AccessTarget{Target: &iamv1.AccessTarget_Resources{Resources: &iamv1.AccessTargetResources{
+			Resources: []*iamv1.ResourceRef{{Type: "iam.project", Id: f.project}},
+		}}},
+	}
+	forward := &bindingProjectAdmissionForwardResult{finished: make(chan struct{})}
+	owner = context.WithValue(owner, bindingProjectAdmissionForwardKey{}, forward)
+	trace := newBindingProjectAdmissionSample()
+	f.trace.active.Store(trace)
+	defer f.trace.active.Store(nil)
+	readerOfOps := f.ops.PublicReads()
+	reply := shared.OperationReplyUnary(readerOfOps)
+	start := time.Now()
+	var proposed iamv1.CreateAccessBindingMetadata
+	value, err := reply(owner, req, &grpc.UnaryServerInfo{FullMethod: iamv1.AccessBindingService_Create_FullMethodName},
+		func(ctx context.Context, _ any) (any, error) {
+			accepted, err := f.handler.Create(ctx, req)
+			if err != nil {
+				return nil, err
+			}
+			return accepted, accepted.GetMetadata().UnmarshalTo(&proposed)
+		})
+	accepted := time.Now()
+	cleanup := proposed.GetAccessBindingId()
+	t.Cleanup(func() {
+		if cleanup != "" {
+			f.cleanupGrant(t, cleanup)
+		}
+	})
+	bindingProjectAdmissionOK(t, "public Create RPC handler", err)
+	require.NotEmpty(t, proposed.GetAccessBindingId())
+	op := value.(*operationpb.Operation)
+	require.False(t, op.GetDone())
+	require.NotEmpty(t, op.GetId())
+	projectRead := make(chan bindingProjectAdmissionVisibility, 1)
+	go func() { projectRead <- f.observeProject(reader, start) }()
+	bindingProjectAdmissionOK(t, "wait for dispatched creation", operations.Wait(owner))
+	done, err := shared.PublicOperationHandler(readerOfOps).Get(owner, &operationpb.GetOperationRequest{OperationId: op.GetId()})
+	bindingProjectAdmissionOK(t, "public Operation.Get", err)
+	terminalSeen := time.Now()
+	require.True(t, done.GetDone() && done.GetError() == nil, "public creation receipt succeeded")
+	// PublicReads has no resource Get port. The owner gets the minimal success
+	// receipt, while the completed executor row keeps its typed result.
+	require.True(t, done.GetResponse().MessageIs(&emptypb.Empty{}), "public receipt carries the minimal success result")
+	stored, err := f.ops.Get(owner, op.GetId())
+	bindingProjectAdmissionOK(t, "read the executor result", err)
+	require.True(t, stored.Done && stored.Error == nil, "stored creation operation succeeded")
+	var created iamv1.AccessBinding
+	bindingProjectAdmissionOK(t, "decode the stored binding result", stored.Response.UnmarshalTo(&created))
+	require.True(t, created.GetId() == proposed.GetAccessBindingId(), "executor result matches the admitted binding")
+
+	passes := forward
+	select {
+	case <-passes.finished:
+		bindingProjectAdmissionOK(t, "first staged binding reconciliation", passes.grantErr)
+		bindingProjectAdmissionOK(t, "binding object reconciliation", passes.objectErr)
+	case <-owner.Done():
+		t.Fatal("detached reconciliation did not finish")
+	}
+	f.trace.active.Store(nil)
+	require.True(t, passes.id == created.GetId(), "reconciliation belongs to the created binding")
+	visibility := <-projectRead
+	bindingProjectAdmissionOK(t, "reader has Project.Get after grant", visibility.err)
+	require.True(t, visibility.project == project, "returned project matches the grant")
+
+	var applied, contribution bool
+	bindingProjectAdmissionOK(t, "read confirmed operation and exact contribution", f.rig.runtime.QueryRow(owner, `
+		SELECT EXISTS (
+			SELECT FROM ONLY kaname.operation_admissions a JOIN ONLY kaname.operations o ON o.id=a.operation_id
+			WHERE a.operation_id=$1 AND a.proposed AND a.target_id=$2 AND a.target_generation IS NOT NULL
+			  AND o.execution_token IS NOT NULL AND o.execution_effect='applied' AND o.done
+		), EXISTS (
+			SELECT FROM ONLY kaname.access_bindings b
+			JOIN ONLY kaname.access_binding_subjects s ON s.binding_id=b.id
+			JOIN ONLY kaname.access_binding_emitted_tuples e ON e.binding_id=b.id
+			JOIN ONLY kaname.access_binding_target_members m ON m.binding_id=b.id
+			WHERE b.id=$2 AND b.status='ACTIVE' AND b.resource_type='account' AND b.resource_id=$6
+			  AND b.subject_type='user' AND s.subject_type='user' AND b.subject_id=$7 AND s.subject_id=$7
+			  AND e.source='member' AND e.member_object_type='iam.project' AND e.member_object_id=$5
+			  AND e.fga_user=$3 AND e.relation='v_get' AND e.object=$4
+			  AND m.object_type='iam.project' AND m.object_id=$5 AND m.verification_status='ACTIVE'
+		)`, op.GetId(), created.GetId(), "user:"+string(f.recipient), "project:"+f.project, f.project,
+		f.account, f.recipient).Scan(&applied, &contribution))
+	require.True(t, applied, "successful receipt has a durable admission, claim and effect")
+	require.True(t, contribution, "first reconciliation durably grants exactly the tested project verb")
+	projectView, err := f.projects.Execute(reader, project)
+	bindingProjectAdmissionOK(t, "read project after the contribution is durable", err)
+	require.True(t, projectView.ID == project, "project access survives the first reconciliation")
+	trace.check(t, entry, created.GetId(), start, accepted, terminalSeen, passes.grantDone, visibility)
+	if first {
+		f.checkCreationCensus(t, arm, created.GetId(), op.GetId())
+	}
+
+	revoke, err := f.handler.Revoke(owner, &iamv1.RevokeAccessBindingRequest{AccessBindingId: created.GetId()})
+	bindingProjectAdmissionOK(t, "public Revoke RPC handler", err)
+	bindingProjectAdmissionWait(t, owner, f.ops, revoke.GetId())
+	cleanup = ""
+	var revoked, historicalContribution bool
+	bindingProjectAdmissionOK(t, "read durable revocation", f.rig.runtime.QueryRow(owner, `
+		SELECT EXISTS (
+			SELECT FROM ONLY kaname.access_bindings b WHERE b.id=$1 AND b.status='REVOKED' AND b.revoked_at IS NOT NULL
+		) AND EXISTS (
+			SELECT FROM ONLY kaname.operations o WHERE o.id=$2 AND o.done AND o.execution_effect='applied'
+		), EXISTS (
+			SELECT FROM ONLY kaname.access_binding_emitted_tuples e
+			WHERE e.binding_id=$1 AND e.fga_user=$3 AND e.relation='v_get' AND e.object=$4
+		)`, created.GetId(), revoke.GetId(), "user:"+string(f.recipient), "project:"+f.project).
+		Scan(&revoked, &historicalContribution))
+	require.True(t, revoked, "revocation effect is durable")
+	require.True(t, historicalContribution, "soft revoke preserves the historical ledger contribution")
+	_, err = f.projects.Execute(reader, project)
+	require.Equal(t, codes.NotFound, status.Code(err), "reader denied after revoke")
+	_, err = f.projects.Execute(owner, project)
+	bindingProjectAdmissionOK(t, "owner retains Project.Get after revoke", err)
+}
+
+// Run the Kind observer against a real projection, even in the in-process test.
+func bindingProjectAdmissionPreflight(t *testing.T, r protocolRig, arm string, rule domain.Rule, owner, reader, account, project, role string) {
+	t.Helper()
+	query, err := os.ReadFile("../../../../operator/test/kind/pg-binding-p12-preflight.sql")
+	require.NoError(t, err)
+	stmt := strings.NewReplacer("/* fixture */", "($1::text, $2::text, $3::text, $4::text, $5::text, $6::text)",
+		"'/* arm */'", "$7::text").Replace(string(query))
+	for _, test := range []struct {
+		fingerprint string
+		matches     int
+	}{{rule.Fingerprint(), 1}, {strings.Repeat("0", 64), 0}} {
+		var summary struct {
+			Primary, Catalog                                                      bool
+			Pairs, Account, People, Membership, Project, Role, Projection, Unused int
+		}
+		err := r.admin.QueryRow(r.ctx, stmt, owner, reader, account, project, role, test.fingerprint, arm).Scan(&summary)
+		require.NoError(t, err)
+		require.True(t, summary.Primary && summary.Catalog && summary.Pairs == 1 && summary.Account == 1 &&
+			summary.People == 1 && summary.Membership == 1 && summary.Project == 1 && summary.Role == 1 &&
+			summary.Projection == test.matches && summary.Unused == 1, "source witness %+v", summary)
+	}
+}
+
+// A failed assertion after Create must not leave the next sample with a prior grant.
+func (f bindingProjectAdmission) cleanupGrant(t *testing.T, id string) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(f.owner, 30*time.Second)
+	defer cancel()
+	bindingProjectAdmissionOK(t, "wait for creation before cleanup", operations.Wait(ctx))
+	var active bool
+	bindingProjectAdmissionOK(t, "check whether cleanup is needed", f.rig.runtime.QueryRow(ctx, `
+		SELECT EXISTS(SELECT FROM ONLY kaname.access_bindings WHERE id=$1 AND status='ACTIVE')`, id).Scan(&active))
+	if active {
+		revoke, err := f.handler.Revoke(ctx, &iamv1.RevokeAccessBindingRequest{AccessBindingId: id})
+		bindingProjectAdmissionOK(t, "revoke remaining synthetic grant", err)
+		bindingProjectAdmissionWait(t, ctx, f.ops, revoke.GetId())
+	}
+}
+
+type bindingProjectAdmissionVisibility struct {
+	lower, upper time.Time
+	project      domain.ProjectID
+	err          error
+}
+
+func (f bindingProjectAdmission) observeProject(ctx context.Context, start time.Time) bindingProjectAdmissionVisibility {
+	interval := time.NewTicker(5 * time.Millisecond)
+	defer interval.Stop()
+	lower := start
+	for {
+		attempt := time.Now()
+		project, err := f.projects.Execute(ctx, domain.ProjectID(f.project))
+		if status.Code(err) != codes.NotFound {
+			return bindingProjectAdmissionVisibility{lower, time.Now(), project.ID, err}
+		}
+		lower = attempt
+		select {
+		case <-ctx.Done():
+			return bindingProjectAdmissionVisibility{err: ctx.Err()}
+		case <-interval.C:
+		}
+	}
+}
+
+func bindingProjectAdmissionWait(t *testing.T, ctx context.Context, ops operations.Repo, id string) {
+	t.Helper()
+	bindingProjectAdmissionOK(t, "wait for dispatched operation", operations.Wait(ctx))
+	op, err := ops.Get(ctx, id)
+	bindingProjectAdmissionOK(t, "read completed operation", err)
+	require.True(t, op.Done && op.Error == nil, "operation completed successfully")
+}
+
+func bindingProjectAdmissionOK(t *testing.T, step string, err error) {
+	t.Helper()
+	if err != nil {
+		t.Fatalf("%s failed (grpc=%s, error type=%T)", step, status.Code(err), err)
+	}
+}

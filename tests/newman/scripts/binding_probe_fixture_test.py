@@ -1,0 +1,473 @@
+# Copyright (c) PRO-Robotech
+# SPDX-License-Identifier: AGPL-3.0-or-later
+
+"""Exercise the public P12 fixture against in-memory Kind endpoint doubles."""
+
+from contextlib import ExitStack
+from copy import deepcopy
+from importlib import import_module
+from itertools import count
+from pathlib import Path
+import sys
+from threading import Barrier, Lock
+import time
+import unittest
+from unittest.mock import patch
+from urllib.parse import parse_qs, urlsplit
+
+ROOT = Path(__file__).resolve().parents[3]
+with patch.object(sys, "path", [str(ROOT / "operator/test/kind"), *sys.path]):
+    fixture = import_module("binding_probe_fixture")
+
+ENV = {
+    "ownRestBaseUrl": "https://localhost:9080", "iamRegistryTokenBaseUrl": "https://localhost:9081",
+    "loginLaneBaseUrl": "https://localhost:9082", "standMailboxUrl": "http://127.0.0.1:9083",
+    "oauthClientId": "synthetic-client", "oauthClientSecret": "synthetic-secret",
+    "oauthRedirectUri": "https://localhost:9084",
+}
+DENIED = (403, {"code": 7})
+EMPTY = {"@type": "type.googleapis.com/google.protobuf.Empty"}
+
+
+class PublicKind:
+    own = ENV["ownRestBaseUrl"]
+    issuance = ENV["iamRegistryTokenBaseUrl"]
+
+    def __init__(self):
+        self.sequence = count(1)
+        self.lock = Lock()
+        self.users = {}
+        self.tokens = {}
+        self.accounts = {}
+        self.memberships = {}
+        self.projects = {}
+        self.roles = {}
+        self.operations = {}
+        self.history = {}
+        self.bindings = {}
+        self.deleted = []
+        self.project_reads = []
+        self.token_lifetime = 900
+        self.fault = None
+
+    def next_id(self, prefix):
+        return f"{prefix}{next(self.sequence):017d}"
+
+    def register(self, _lane, _mailbox, email, _password):
+        user, account = self.next_id("usr"), self.next_id("acc")
+        self.users[user] = email, account
+        self.accounts[account] = {"id": account, "ownerUserId": user, "name": f"personal-cloud-{user}"}
+        return user, user
+
+    def bearer(self, _front, _env, session, user, level):
+        assert session == (f"mfa-{user}" if level == "2" else user)
+        token = self.next_id("synthetic-bearer-")
+        self.tokens[token] = user, int(time.time()) + self.token_lifetime
+        return token
+
+    def claims(self, token):
+        return {"exp": self.tokens[token][1]}
+
+    def completed(self, response):
+        operation = self.next_id("iop")
+        self.operations[operation] = {"id": operation, "done": True, "response": response}
+        if "id" in response:
+            self.history[response["id"]] = [{"id": operation, "done": True, "description": "Create"}]
+        return 200, {"id": operation, "done": False}
+
+    def grant(self, entry, **changes):
+        identifier = self.next_id("acb")
+        self.bindings[identifier] = {
+            **deepcopy(entry["body"]), "id": identifier, "status": "ACTIVE",
+            "grantedByUserId": entry["owner_id"], "subjectType": "user", "subjectId": entry["reader_id"], **changes,
+        }
+        return identifier
+
+    def json(self, method, path, token, *, body=None, timeout):
+        assert timeout > 0
+        with self.lock:
+            return self.dispatch(method, path, token, body)
+
+    def dispatch(self, method, path, token, body):
+        user, expires = self.tokens[token]
+        if expires <= time.time():
+            return 401, {"code": 16}
+        email, personal_account = self.users[user]
+        parsed = urlsplit(path)
+        route = parsed.path
+        query = {key: values[0] for key, values in parse_qs(parsed.query).items()}
+        resource = route.rsplit("/", 1)[-1]
+        if method == "GET" and route.startswith("/operations/"):
+            return 200, self.operations[resource]
+        if method == "GET" and route == "/iam/v1/me":
+            return 200, {"subject": f"user:{user}", "userId": user, "email": email,
+                         "accounts": [{"accountId": personal_account, "roles": ["owner"]}]}
+        if method == "GET" and route == "/iam/v1/permissionCatalog":
+            verbs = ["list"] if self.fault == "catalog" else ["get", "list"]
+            return 200, {"modules": [{"module": "iam", "resources": [
+                {"resource": "project", "verbs": verbs, "hasVerbRelations": True},
+            ]}]}
+        if method == "GET" and route == f"/iam/v1/accounts/{personal_account}":
+            account = self.accounts[personal_account]
+            return 200, {**account, "ownerUserId": "other"} if self.fault == "owner" else account
+        if method == "POST" and route == "/iam/v1/memberships":
+            assert body["accountId"] == personal_account
+            recipient = next(u for u, (address, _) in self.users.items() if address == body["email"])
+            assert recipient != user
+            row = {"id": self.next_id("mbr-"), "userId": recipient, "accountId": personal_account,
+                   "state": "PENDING" if self.fault == "membership" else "ACTIVE"}
+            self.memberships[personal_account, recipient] = row
+            return self.completed(row)
+        if method == "GET" and route == f"/iam/v1/accounts/{personal_account}/memberships":
+            recipient = query["filter"].split('"')[1]
+            return 200, {"memberships": [self.memberships[personal_account, recipient]]}
+        if method == "GET" and route.endswith("/operations"):
+            return 200, {"operations": self.history[route.split("/")[-2]]}
+        if route == "/iam/v1/projects":
+            if method == "POST":
+                assert body["accountId"] == personal_account
+                row = {"id": self.next_id("prj"), **body}
+                self.projects[row["id"]] = row
+                return self.completed(row)
+            assert query["accountId"] == personal_account
+            return 200, {"projects": self._by_name(self.projects, query, personal_account)}
+        if route == "/iam/v1/roles":
+            if method == "POST":
+                assert body["definitionTier"] == {"tierType": "iam.account", "tierId": personal_account}
+                row = {"id": self.next_id("rol"), "accountId": personal_account, **deepcopy(body)}
+                row.update(health="ROLE_HEALTH_HEALTHY", declaredSegments=1,
+                           authoredVerbs=["get"], effectiveVerbs=["get"],
+                           ruleStates=[{"state": "RULE_LIFECYCLE_ACTIVE", "segments": 1}])
+                self.roles[row["id"]] = row
+                return self.completed(row)
+            assert query["accountId"] == personal_account
+            return 200, {"roles": self._by_name(self.roles, query, personal_account)}
+        if method == "GET" and route.startswith("/iam/v1/roles/"):
+            role = deepcopy(self.roles[resource])
+            if self.fault == "rule":
+                role["rules"][0]["matchAccessLabels"] = {"fixture": "different"}
+            elif self.fault == "projection":
+                role["ruleStates"][0]["lostSegments"] = 1
+            elif self.fault == "names":
+                role["rules"][0]["resourceNames"] = [self.next_id("prj")]
+            return 200, role
+        if method == "GET" and route.startswith("/iam/v1/projects/"):
+            row = self.projects[resource]
+            owner = row["accountId"] == personal_account
+            self.project_reads.append((user, resource, owner))
+            if owner or self.fault == "denial" or any(
+                binding["subjectId"] == user
+                and binding["target"]["resources"]["resources"][0]["id"] == resource
+                for binding in self.bindings.values()
+            ):
+                return 200, row
+            assert self.memberships[row["accountId"], user]["state"] == "ACTIVE"
+            return DENIED
+        if route == "/iam/v1/accessBindings":
+            assert method == "GET" and query["accountId"] == personal_account
+            role = query["filter"].split('"')[1]
+            return 200, {"accessBindings": [row for row in self.bindings.values() if row["roleId"] == role]}
+        if route.startswith("/iam/v1/accessBindings/"):
+            row = self.bindings.get(resource)
+            if row is None or row["grantedByUserId"] != user:
+                return DENIED
+            if method == "GET":
+                return 200, row
+            assert method == "DELETE"
+            self.deleted.append(resource)
+            del self.bindings[resource]
+            return self.completed(EMPTY)
+        raise AssertionError("Unexpected synthetic route")
+
+    @staticmethod
+    def _by_name(rows, query, account):
+        name = query["filter"].split('"')[1]
+        return [row for row in rows.values() if row["name"] == name and row["accountId"] == account]
+
+
+class P12FixtureTest(unittest.TestCase):
+    def setUp(self):
+        self.using = self.enterContext(ExitStack())
+        self.api = PublicKind()
+        for where, values in (
+            (fixture, {"PublicFront": lambda *args: self.api, "_environment": lambda _: (ENV, Path(".")),
+                       "P12_READ_INTERVAL": 0, "P12_MUTATION_INTERVAL": 0, "P12_EXCHANGE_INTERVAL": 0}),
+            (fixture.rights, {"LaneHttp": lambda *args: object(), "Mailbox": lambda *args: object(),
+                              "session_bearer": self.api.bearer}),
+            (fixture.rights.ceremony, {"new_human": self.api.register, "level2_session": lambda _, user: f"mfa-{user}",
+                                       "token_claims": self.api.claims}),
+        ):
+            self.using.enter_context(patch.multiple(where, **values))
+
+    def test_each_arm_is_exact_and_reserved_slots_are_distinct(self):
+        for arm, prefix in (("ArmAnchor", "anchor"), ("ArmNames", "names")):
+            with self.subTest(arm=arm):
+                _, entries = fixture.prepare_p12("unused", 31, arm, owners=3, readers=5)
+                self.assertEqual(len({(e["project_id"], e["reader_id"]) for e in entries}), 31)
+                for entry in entries:
+                    account, project = entry["account_id"], entry["project_id"]
+                    role = self.api.roles[entry["role_id"]]
+                    self.assertRegex(role["name"], rf"^probe_{prefix}_[a-z0-9_]+$")
+                    self.assertLessEqual(len(role["name"]), 41)
+                    self.assertEqual(self.api.accounts[account]["ownerUserId"], entry["owner_id"])
+                    self.assertEqual(self.api.memberships[account, entry["reader_id"]]["state"], "ACTIVE")
+                    rule = {"module": "iam", "resources": ["project"], "verbs": ["get"]}
+                    if arm == "ArmNames":
+                        rule["resourceNames"] = [project]
+                    self.assertEqual(role["rules"], [rule])
+                    self.assertEqual(entry["body"], {
+                        "roleId": role["id"], "scopeType": "iam.account", "scopeId": account,
+                        "subjects": [{"type": "SUBJECT_TYPE_USER", "id": entry["reader_id"]}],
+                        "target": {"resources": {"resources": [{"type": "iam.project", "id": project}]}},
+                    })
+                self.assertEqual(len({e["owner_id"] for e in entries}), 3)
+                self.assertEqual(len({e["reader_id"] for e in entries}), 5)
+        self.assertEqual(sum(not owner for _, _, owner in self.api.project_reads), 62)
+        self.assertEqual(self.api.bindings, {})
+
+    def test_long_arm_names_has_9600_measurement_slots_and_distinct_controls(self):
+        _, entries = fixture.prepare_p12("unused", 9602, "ArmNames", owners=8, readers=16)
+        self.assertEqual(len(entries), 9602)
+        pairs = {(entry["project_id"], entry["reader_id"]) for entry in entries}
+        self.assertEqual(len(pairs), len(entries))
+        self.assertEqual(len(self.api.roles), len(self.api.projects))
+        self.assertEqual(len({row["name"] for row in self.api.roles.values()}), len(self.api.roles))
+
+    def test_setup_rejects_catalog_owner_membership_rule_projection_and_denial_mismatches(self):
+        for fault in ("catalog", "owner", "membership", "rule", "projection", "names", "denial"):
+            with self.subTest(fault=fault):
+                self.api.fault = fault
+                with self.assertRaisesRegex(fixture.FixtureError, "P12 fixture failed"):
+                    fixture.prepare_p12("unused", 2, "ArmNames")
+        self.assertEqual(self.api.bindings, {})
+
+    def test_renewal_keeps_identity_and_inadequate_lifetime_keeps_original_entries(self):
+        front, entries = fixture.prepare_p12("unused", 2, "ArmAnchor")
+        old = entries[0]["owner_token"]
+        front._actors[entries[0]["owner_id"]].expires_at = 0
+        fixture.refresh_p12(front, entries, min_token_seconds=300)
+        self.assertNotEqual(entries[0]["owner_token"], old)
+        original = deepcopy(entries)
+        self.api.token_lifetime = 120
+        with self.assertRaisesRegex(fixture.FixtureError, "required P12 lifetime"):
+            fixture.refresh_p12(front, entries, min_token_seconds=901)
+        self.assertEqual(entries, original)
+
+    def test_cleanup_uses_exact_receipts_and_preserves_unsettled_outcome(self):
+        front, entries = fixture.prepare_p12("unused", 4, "ArmNames")
+        correct = self.api.grant(entries[0])
+        unknown = self.api.grant(entries[1])
+        foreign = self.api.grant(entries[2], subjectType="group")
+        valid = self.api.grant(entries[3])
+        with self.assertRaisesRegex(fixture.FixtureError, r"incomplete .*2/3.*unresolved slots 1"):
+            fixture.cleanup_p12(front, entries, [correct, None, foreign, valid], unsettled=(1,), timeout=.25)
+        self.assertCountEqual(self.api.deleted, [correct, valid])
+        self.assertEqual(set(self.api.bindings), {unknown, foreign})
+
+    def test_cleanup_accepts_known_unissued_pairs_and_checks_read_back(self):
+        front, entries = fixture.prepare_p12("unused", 3, "ArmAnchor", readers=2)
+        grants = [self.api.grant(entries[0]), None, self.api.grant(entries[2])]
+        with self.assertRaisesRegex(fixture.FixtureError, "unambiguous measured binding"):
+            fixture.cleanup_p12(front, entries, [grants[0], grants[0], grants[2]])
+        self.assertEqual(self.api.deleted, [])
+        self.assertEqual(fixture.cleanup_p12(front, entries, grants), 2)
+        self.assertEqual(self.api.bindings, {})
+        self.assertEqual(fixture.cleanup_p12(front, entries, [None] * 3), 0)
+        with self.assertRaisesRegex(fixture.FixtureError, "unresolved slots 1"):
+            fixture.cleanup_p12(front, entries, [None] * 3, unsettled=(0,))
+
+    def test_swapped_receipts_cannot_delete_other_measured_pairs(self):
+        front, entries = fixture.prepare_p12("unused", 2, "ArmAnchor", readers=2)
+        grants = [self.api.grant(entry) for entry in entries]
+        with self.assertRaisesRegex(fixture.FixtureError, "confirmed deletions 0/2"):
+            fixture.cleanup_p12(front, entries, reversed(grants), timeout=.1)
+        self.assertEqual(self.api.deleted, [])
+
+    def test_long_cleanup_renews_the_same_participants_between_complete_batches(self):
+        clock = [1_800_000_000]
+        actual_delete = fixture._p12_delete
+        actual_issue = self.api.bearer
+        actual_list = fixture._list_bindings
+        delete_tokens, refresh_after, lists_after = [], [], []
+
+        def delete(paced, entry, binding, deadline):
+            token = entry["owner_token"]
+            actual_delete(paced, entry, binding, deadline)
+            self.assertEqual(entry["owner_token"], token)
+            delete_tokens.append(token)
+            clock[0] += 75
+
+        def issue(*args):
+            refresh_after.append(len(self.api.deleted))
+            return actual_issue(*args)
+
+        def list_bindings(*args):
+            lists_after.append(len(self.api.deleted))
+            return actual_list(*args)
+
+        with (patch.object(fixture.time, "time", lambda: clock[0]),
+              patch.object(fixture.time, "monotonic", lambda: clock[0])):
+            front, entries = fixture.prepare_p12("unused", 13, "ArmAnchor")
+            original = deepcopy(entries)
+            grants = [self.api.grant(entry) for entry in entries]
+            with (patch.object(fixture, "_p12_delete", delete),
+                  patch.object(fixture.rights, "session_bearer", issue),
+                  patch.object(fixture, "_list_bindings", list_bindings)):
+                self.assertEqual(fixture.cleanup_p12(front, entries, grants, workers=1), 13)
+        self.assertEqual(entries, original)
+        self.assertTrue(refresh_after)
+        self.assertTrue(all(after in (4, 8, 12, 13) for after in refresh_after))
+        self.assertEqual(lists_after, [13])
+        self.assertEqual(delete_tokens[:4], [original[0]["owner_token"]] * 4)
+        self.assertNotEqual(delete_tokens[0], delete_tokens[-1])
+        self.assertEqual({self.api.tokens[token][0] for token in delete_tokens}, {original[0]["owner_id"]})
+        self.assertCountEqual(self.api.deleted, grants)
+
+    def test_renewal_waits_for_all_workers_in_the_previous_batch(self):
+        clock = [1_800_000_000]
+        barrier = Barrier(2, timeout=3)
+        lock = Lock()
+        active, renewals = set(), []
+        actual_delete, actual_issue = fixture._p12_delete, self.api.bearer
+
+        def delete(paced, entry, binding, deadline):
+            token = entry["owner_token"]
+            concurrent = binding in grants[:8]
+            with lock:
+                active.add(binding)
+            if concurrent:
+                barrier.wait()
+            actual_delete(paced, entry, binding, deadline)
+            if concurrent:
+                barrier.wait()
+            with lock:
+                self.assertEqual(entry["owner_token"], token)
+                active.remove(binding)
+                if binding in grants[:8] and len(self.api.deleted) == 8:
+                    clock[0] = 1_800_000_301
+
+        def issue(*args):
+            with lock:
+                self.assertFalse(active)
+                renewals.append(len(self.api.deleted))
+            return actual_issue(*args)
+
+        with (patch.object(fixture.time, "time", lambda: clock[0]),
+              patch.object(fixture.time, "monotonic", lambda: clock[0])):
+            front, entries = fixture.prepare_p12("unused", 9, "ArmAnchor")
+            grants = [self.api.grant(entry) for entry in entries]
+            with (patch.object(fixture, "_p12_delete", delete),
+                  patch.object(fixture.rights, "session_bearer", issue)):
+                self.assertEqual(fixture.cleanup_p12(front, entries, grants, workers=2), 9)
+        self.assertEqual(renewals, [8, 8])
+
+    def test_cleanup_stops_when_common_bearer_reserve_cannot_be_renewed(self):
+        clock = [1_800_000_000]
+        actual_delete = fixture._p12_delete
+
+        def delete(*args):
+            actual_delete(*args)
+            clock[0] += 75
+            self.api.token_lifetime = 599
+
+        with (patch.object(fixture.time, "time", lambda: clock[0]),
+              patch.object(fixture.time, "monotonic", lambda: clock[0])):
+            front, entries = fixture.prepare_p12("unused", 5, "ArmAnchor")
+            original = deepcopy(entries)
+            grants = [self.api.grant(entry) for entry in entries]
+            with (patch.object(fixture, "_p12_delete", delete),
+                  patch.object(fixture, "_list_bindings") as list_bindings,
+                  self.assertRaisesRegex(fixture.FixtureError, "confirmed deletions 4/5.*authorization unverified")):
+                fixture.cleanup_p12(front, entries, grants, workers=1)
+            list_bindings.assert_not_called()
+        self.assertEqual(entries, original)
+        self.assertCountEqual(self.api.deleted, grants[:4])
+        self.assertEqual(set(self.api.bindings), {grants[4]})
+
+    def test_cleanup_does_not_count_a_deleted_row_with_a_lost_receipt(self):
+        front, entries = fixture.prepare_p12("unused", 2, "ArmAnchor")
+        grants = [self.api.grant(entry) for entry in entries]
+        dispatch = self.api.dispatch
+        lost = set()
+
+        def lose_receipt(method, path, token, body):
+            status, row = dispatch(method, path, token, body)
+            if method == "DELETE" and path.endswith(grants[0]):
+                lost.add(row["id"])
+            if path.startswith("/operations/") and row.get("id") in lost:
+                return status, {"id": row["id"], "done": True}
+            return status, row
+
+        with (patch.object(self.api, "dispatch", lose_receipt),
+              patch.object(fixture, "_list_bindings") as list_bindings,
+              self.assertRaisesRegex(fixture.FixtureError, "confirmed deletions 1/2")):
+            fixture.cleanup_p12(front, entries, grants)
+        list_bindings.assert_not_called()
+        self.assertCountEqual(self.api.deleted, grants)
+
+    def test_unsettled_slot_cannot_license_deletion_with_an_id(self):
+        front, entries = fixture.prepare_p12("unused", 2, "ArmAnchor")
+        grants = [self.api.grant(entry) for entry in entries]
+        with (patch.object(fixture, "_list_bindings") as list_bindings,
+              self.assertRaisesRegex(fixture.FixtureError, "confirmed deletions 1/2.*unresolved slots 1")):
+            fixture.cleanup_p12(front, entries, grants, unsettled=(0,))
+        list_bindings.assert_not_called()
+        self.assertEqual(self.api.deleted, [grants[1]])
+        self.assertEqual(set(self.api.bindings), {grants[0]})
+
+    def test_rejected_plan_and_expired_preparation_are_incomplete(self):
+        for kwargs in ({"arm": "Anchor"}, {"arm": "ArmAnchor", "workers": 9},
+                       {"arm": "ArmAnchor", "timeout": 5401}, {"arm": "ArmAnchor", "readers": True}):
+            with self.subTest(kwargs=kwargs), self.assertRaises(fixture.FixtureError):
+                fixture.prepare_p12("unused", 3, **kwargs)
+        self.assertEqual(self.api.users, {})
+        self.api.token_lifetime = 120
+        with self.assertRaisesRegex(fixture.FixtureError, "required P12 lifetime"):
+            fixture.prepare_p12("unused", 3, "ArmAnchor", min_token_seconds=300)
+        self.assertEqual(self.api.projects, {})
+
+    def test_legacy_fixture_and_legacy_cleanup_keep_their_call_shapes(self):
+        def token_for(front, lane, mailbox, env, email, level):
+            session, user = self.api.register(lane, mailbox, email, "synthetic")
+            if level == "2":
+                session = f"mfa-{session}"
+            bearer = self.api.bearer(front, env, session, user, level)
+            return bearer, user, fixture.rights.who_am_i(front, bearer, user, email)
+
+        with patch.object(fixture.rights, "token_for", token_for):
+            front, entries = fixture.prepare("unused", 4, owners=2, readers=2)
+        self.assertIs(front, self.api)
+        self.assertEqual(len({entry["role_id"] for entry in entries}), 2)
+        grants = [self.api.grant(entry) for entry in entries]
+        self.assertEqual(fixture.cleanup(front, entries), 4)
+        self.assertCountEqual(self.api.deleted, grants)
+
+    def test_pacing_uses_separate_read_and_mutation_budgets_and_bounds_each_call(self):
+        now = 5.0
+        calls = []
+
+        def sleep(seconds):
+            nonlocal now
+            now += seconds
+
+        class Front:
+            def json(self, method, _path, bearer, *, body, timeout):
+                calls.append((method, bearer, now, timeout))
+
+        with (patch.object(fixture, "P12_READ_INTERVAL", 1 / 80),
+              patch.object(fixture, "P12_MUTATION_INTERVAL", 1 / 16),
+              patch.object(fixture.time, "monotonic", lambda: now),
+              patch.object(fixture.time, "sleep", sleep)):
+            paced = fixture._PacedFront(Front(), 5.1)
+            paced.json("POST", "/write", "user-a")
+            paced.json("GET", "/read", "user-a")
+            paced.json("POST", "/write", "user-b")
+            paced.json("POST", "/write", "user-a")
+            with self.assertRaisesRegex(fixture.FixtureError, "budget expired"):
+                paced.json("POST", "/write", "user-a")
+        self.assertEqual([call[2] for call in calls], [5, 5, 5, 5 + 1 / 16])
+        self.assertAlmostEqual(calls[-1][-1], 0.1 - 1 / 16)
+
+
+if __name__ == "__main__":
+    unittest.main()

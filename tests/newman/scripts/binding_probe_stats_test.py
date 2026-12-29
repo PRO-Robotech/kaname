@@ -45,6 +45,119 @@ def report(*attempts, **options):
 
 
 class BindingProbeStatsTest(unittest.TestCase):
+    def test_owner_read_is_separate_from_operation_and_project(self):
+        row, state = attempt()
+        row.update(binding_gets=2, binding_get_last_denied=T0 + 48 * MS, binding_get=T0 + 61 * MS)
+        out = report((row, state), strict_p12=True, window_ns=stats.NS)
+        self.assertEqual(out["activity"]["binding_gets"], 2)
+        self.assertEqual(out["p12"]["requests"][0]["latency_bounds_ns_from_post"]["binding_get"], [48 * MS, 61 * MS])
+        self.assertEqual(out["latencies"]["receipt"]["upper_ms"]["p50"], 104)
+        self.assertEqual(out["latencies"]["binding_get"]["upper_ms"]["p50"], 61)
+        self.assertEqual(report((row, state))["status"], "invalid")
+        for wrong in ({"binding_gets": False}, {"binding_gets": 1}, {"binding_get": T0},
+                      {"binding_get_last_denied": T0 + 62 * MS}, {"binding_get": "private"}):
+            self.assertEqual(report((row | wrong, state), strict_p12=True, window_ns=stats.NS)["status"], "invalid")
+
+    def test_strict_p12_covers_original_grid_and_long_window(self):
+        for rate in (.25, 1, 2, 4, 8, 16, 32):
+            with self.subTest(rate=rate):
+                original = report(*(attempt(i, rate=rate) for i in range(15)), rate=rate)
+                self.assertTrue(original["pass"])
+                self.assertNotIn("p12", original)
+                seconds = 40 if rate == .25 else 15
+                offered = int(seconds * rate)
+                strict = report(*(attempt(i, rate=rate) for i in range(offered)),
+                                rate=rate, strict_p12=True, window_ns=seconds * stats.NS)
+                self.assertTrue(strict["pass"])
+                self.assertEqual(strict["p12"]["schedule"]["counts"]["on_time"], offered)
+
+        long = report(*(attempt(i, rate=32, route=i % 5) for i in range(9600)),
+                      rate=32, replicas=5, strict_p12=True, window_ns=300 * stats.NS)
+        self.assertTrue(long["pass"])
+        self.assertEqual(long["p12"]["schedule"]["max_lag_ns"], 7_812_500)
+        self.assertEqual(long["p12"]["criteria"]["joint"]["thresholds_ms"]["80/200"]["within"], 9600)
+        self.assertEqual(long["p12"]["requests"][-1]["start"], T0 + 300 * stats.NS - 31_250_000)
+        self.assertEqual(long["stages"]["confirmed"]["observed"], 9600)
+        self.assertEqual(long["debt"]["drain_after_window_ms"]["confirmation"], [72.75, 72.75])
+
+    def test_strict_schedule_preserves_misses_and_proven_overruns_without_certifying_boundary(self):
+        rate = 32
+        early = attempt(0, rate=rate, lag=-1)
+        at_limit = attempt(1, rate=rate, lag=7_812_500)
+        late = attempt(2, rate=rate, lag=7_812_501)
+        late[0]["last_denied"] = late[0]["start"] + 200 * MS + 1
+        late[0]["access"] = late[0]["start"] + 201 * MS
+        after_window = attempt(3, rate=rate, lag=100 * MS)
+        unsent = ({"due": T0 + 125 * MS, "route": 0, "gets": 0, "polls": 0,
+                   "errors": {"post": "generator_capacity"}}, {})
+        out = report(early, at_limit, late, after_window, unsent, offered=6, rate=rate, strict_p12=True)
+        self.assertEqual(out["status"], "indeterminate")
+        self.assertFalse(out["pass"])
+        self.assertTrue(out["stop"])
+        self.assertEqual(out["p12"]["schedule"]["counts"],
+                         dict(on_time=1, early=1, late=1, after_window=1, unsent=1, missing_row=1))
+        self.assertEqual(out["stages"]["scheduled"]["observed"], 6)
+        self.assertEqual(out["stages"]["submitted"]["in_window"], [2, 2])
+        self.assertEqual(out["outcomes"]["sent_after_window"], 1)
+        self.assertEqual(out["p12"]["criteria"]["joint"]["thresholds_ms"]["80/200"],
+                         {"within": 3, "over": 1, "straddles": 0, "missing": 2})
+        self.assertEqual(out["p12"]["requests"][2]["latency_bounds_ns_from_post"]["access"], [201 * MS] * 2)
+        self.assertEqual(out["p12"]["requests"][5]["due"], T0 + 156_250_000)
+        self.assertIsNone(out["debt"]["drain_after_window_ms"]["submission"])
+        self.assertEqual(out["debt"]["timeline"][-1]["pending"]["submission"], [3, 3])
+
+    def test_strict_schedule_accepts_partial_tail_and_checks_partial_rows(self):
+        out = report(attempt(0), attempt(1), strict_p12=True, window_ns=stats.NS + 1)
+        self.assertTrue(out["pass"])
+        self.assertEqual(out["window_ns"], stats.NS + 1)
+        self.assertEqual(report(attempt(0), attempt(1), strict_p12=True, window_ns=stats.NS)["reason"], "window")
+
+        row, state = attempt(1, route=1)
+        out = report((row, state), replicas=3, offered=3, strict_p12=True)
+        self.assertEqual([row["submission"] for row in out["p12"]["requests"]],
+                         ["missing_row", "on_time", "missing_row"])
+        row["due"] -= 1
+        self.assertEqual(report((row, state), replicas=3, offered=3, strict_p12=True)["reason"], "schedule")
+
+    def test_strict_joint_uses_actual_get_and_exact_own_contribution_from_post(self):
+        row, state = attempt(lag=3 * MS)
+        start = row["start"]
+        state.update(binding=(start + 79 * MS, start + 80 * MS),
+                     subject=(start + 79 * MS, start + 80 * MS),
+                     ledger=(start + 99 * MS, start + 200 * MS),
+                     object=(start + 90 * MS, start + 95 * MS))
+        row.update(access=start + 200 * MS, last_denied=start + 80 * MS, receipt=start + 240 * MS)
+
+        out = report((row, state), strict_p12=True)
+        self.assertTrue(out["pass"])
+        self.assertEqual(out["latencies"]["access_and_ledger"]["upper_ms"]["max"], 200)
+        self.assertEqual(out["p12"]["criteria"]["joint"]["thresholds_ms"]["80/200"]["within"], 1)
+        self.assertEqual(out["p12"]["criteria"]["joint"]["thresholds_ms"]["50/100"]["over"], 1)
+        self.assertEqual(out["p12"]["commit_evidence"], "primary_visibility_interval")
+
+        state["ledger"] = (start + 199 * MS, start + 200 * MS + 1)
+        out = report((row, state), strict_p12=True)
+        criteria = out["p12"]["criteria"]
+        self.assertEqual(criteria["commit"]["status"], "passed")
+        self.assertEqual(criteria["project_get"]["status"], "passed")
+        self.assertEqual(criteria["own_v_get"]["status"], "indeterminate")
+        self.assertEqual(criteria["materialization"]["status"], "indeterminate")
+        self.assertEqual(criteria["joint"]["status"], "indeterminate")
+        self.assertTrue(out["stop"])
+
+        row["access"] += 1
+        out = report((row, state), strict_p12=True)
+        for key in ("project_get", "materialization", "joint"):
+            self.assertEqual(out["p12"]["criteria"][key]["status"], "indeterminate")
+        self.assertEqual(out["latencies"]["project_visibility"]["thresholds_ms"]["200"]["straddles"], 1)
+        self.assertEqual(out["latencies"]["access"]["thresholds_ms"]["200"]["over"], 1)
+        row.update(last_denied=start + 201 * MS, access=start + 210 * MS)
+        out = report((row, state), strict_p12=True)
+        for key in ("project_get", "materialization", "joint"):
+            self.assertEqual(out["p12"]["criteria"][key]["status"], "failed")
+        self.assertEqual(report((row, state), strict_p12=True, monitor_ok=False)["status"], "invalid")
+        self.assertEqual(report((row, {"ledger": state["ledger"]}), strict_p12=True)["status"], "invalid")
+
     def test_bounds_throughput_and_post_commit_have_distinct_evidence(self):
         out = report(attempt(), attempt(1, route=1, lag=5 * MS), replicas=3)
 
