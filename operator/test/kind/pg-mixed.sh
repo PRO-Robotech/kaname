@@ -11,6 +11,8 @@ source "$fixtures/pg-signing-retirement.sh"
 source "$fixtures/pg-mixed-account-create.sh"
 # shellcheck source=operator/test/kind/pg-mixed-account-binding.sh
 source "$fixtures/pg-mixed-account-binding.sh"
+# shellcheck source=operator/test/kind/pg-mixed-target-project.sh
+source "$fixtures/pg-mixed-target-project.sh"
 
 readonly pg_mixed_authority_key=$((0x41555448)) pg_mixed_migration_key=$((0x4d494752))
 
@@ -153,6 +155,8 @@ pg_mixed_api() (
   curl -fsS --max-time 10 --cacert "$work/pki/ca.crt" --noproxy "$host" \
     --resolve "$host:$forward_port:127.0.0.1" "https://$host:$forward_port/readyz" |
     jq -e '.status == "ready"' >/dev/null
+  test "$(curl -fsS --max-time 10 --cacert "$work/pki/ca.crt" --noproxy "$host" \
+    --resolve "$host:$forward_port:127.0.0.1" -o /dev/null -w '%{http_code}' "https://$host:$forward_port/healthz")" = 200
   if [[ -z $run ]]; then run=$(openssl rand -hex 6); fi
   [[ $run =~ ^[0-9a-f]{12}$ ]]
   forward "pod/$pod" 9100
@@ -283,11 +287,20 @@ pg_verify_mixed_version() (
   local delivery_generation='' active_delivery='' first_current_revision recovery_before endpoint account_creates
   local previous_register current_register expected_readers selector_emails shared_schema certificate_catalog
   local empty_account_oids='' empty_account_fields='' account_grants account_binding
-  local project_verifier=v4 projection_oids='' projection_fields=''
+  local project_verifier=v4 previous_verifier=v3 mixed_phase=mixed previous_account_path=legacy
+  local projection_oids='' projection_fields='' target_project_oids='' target_project_fields=''
+  local target_fixture='' target_binding='' target_full_selector='' target_full_p8='' target_point_selector='' target_point_p8=''
+  local target_workers target_run='' target_prior
   local account_run previous_account_ack upgrade_account_ack rollback_account_ack restored_account_ack
   local init_holder auth_holder next_holder first_initializer next_key managed=false
   local artifact="${RUNNER_TEMP:?}/kaname-previous-product"
   local -a pair mixed_lock_pids=()
+  trap 'if [[ -n $target_binding ]]; then pg_mixed_target_project_resume "$target_binding" 0 || true; fi
+    if [[ -n $target_run ]]; then pg_mixed_target_project_cleanup "$target_run"; fi
+    if [[ -n ${auth_holder:-} ]]; then pg_mixed_lock_release "$auth_holder" || true; fi
+    if [[ -n ${init_holder:-} ]]; then pg_mixed_lock_release "$init_holder" || true; fi
+    if [[ -n ${next_holder:-} ]]; then pg_mixed_lock_release "$next_holder" || true; fi
+    for pid in "${mixed_lock_pids[@]}"; do kill "$pid" 2>/dev/null || true; done' EXIT
   mapfile -t pair < "$artifact/pair.txt"
   [[ ${#pair[@]} == 3 && ${pair[0]} == "$revision" && ${pair[1]} =~ ^[a-f0-9]{40}$ && ${pair[1]} != "$revision" ]]
   previous_sha=${pair[1]}
@@ -327,18 +340,33 @@ pg_verify_mixed_version() (
   if (( shared_schema >= pg_invitation_empty_account )); then
     empty_account_oids=$(pg_invitation_empty_account_catalog "$shared_schema" pg_admin)
   fi
-  if (( shared_schema == pg_invitation_projection )); then
+  if (( shared_schema >= pg_invitation_projection )); then
     projection_oids=$(pg_invitation_projection_catalog "$shared_schema" pg_admin)
     project_verifier=v5
   fi
-  pg_mixed_single_revision_reader "$uid" "$previous_image" "$previous_sha" "$previous_id" v3 "$run" previous_only
+  if (( shared_schema == pg_invitation_target_project )); then
+    # shellcheck source=operator/test/kind/pg-mixed-target-api.sh
+    source "$fixtures/pg-mixed-target-api.sh"
+    target_project_oids=$(pg_invitation_target_project_catalog "$shared_schema" pg_admin)
+    previous_verifier=v5
+    previous_account_path=fast
+    mixed_phase=mixed_213
+    target_run=$run
+    endpoint=$(pg_mixed_ready_pod "$uid" "$previous_image" | jq -er '.items[0].metadata.name')
+    target_fixture=$(pg_mixed_target_project_fixture "$endpoint" "$target_run")
+    target_binding=$(pg_mixed_target_project_binding "$target_fixture")
+    target_workers=$(pg_mixed_account_binding_workers "$uid" "$previous_image" "$previous_sha" "$previous_id")
+    target_full_selector=$(pg_mixed_target_project_selector "$target_fixture" "$target_workers" scoped_v1 0)
+    pg_mixed_target_project_access "$endpoint" "$target_run" "$target_fixture" allowed
+  fi
+  pg_mixed_single_revision_reader "$uid" "$previous_image" "$previous_sha" "$previous_id" "$previous_verifier" "$run" previous_only
   if [[ -n $empty_account_oids ]]; then
     account_grants=$(pg_wait 75 'the registered owner binding to materialize' pg_mixed_account_binding_grants "$run")
     account_binding=$(jq -er '.binding' <<< "$account_grants")
     # Keep the same fixture across all four homogeneous rollouts. Mixed
     # workers stay free to race for the project's independent ACK checks.
     previous_account_ack=$(pg_mixed_account_binding_read "$uid" "$previous_image" "$previous_sha" \
-      "$previous_id" "$account_binding" 0 previous_only)
+      "$previous_id" "$account_binding" 0 previous_only "$previous_account_path")
   fi
   pg_wait 30 'pending work from the previous release' pg_active_stage "$run" 900
   pending=$(pg_active_pending pg_admin)
@@ -361,10 +389,6 @@ pg_verify_mixed_version() (
   init_holder="kaname-ci-mixed-$run-init"
   auth_holder="kaname-ci-mixed-$run-auth"
   next_holder="kaname-ci-mixed-$run-next"
-  trap 'pg_mixed_lock_release "$auth_holder" || true
-    pg_mixed_lock_release "$init_holder" || true
-    pg_mixed_lock_release "$next_holder" || true
-    for pid in "${mixed_lock_pids[@]}"; do kill "$pid" 2>/dev/null || true; done' EXIT
   pg_mixed_lock_start "$init_holder" "$pg_lock_key"
   pg_mixed_lock_start "$auth_holder" "$pg_mixed_authority_key"
   pg_wait 25 'the two migration-stage controls' pg_mixed_lock_state "$init_holder" "$pg_lock_key" true
@@ -413,13 +437,18 @@ pg_verify_mixed_version() (
   stamp "R07 Kind compatible response review revision=$revision previous=$previous_sha migration=20261228044118 ready=2 runtime_sessions=2"
   account_creates=$(pg_mixed_account_create_pair "$signing_previous" "$signing_current" "$run" "$shared_schema")
   expected_readers=$(jq -cn --arg old "$signing_previous" --arg new "$signing_current" \
-    --arg verifier "$project_verifier" '{($old):"v3",($new):$verifier}')
+    --arg previous "$previous_verifier" --arg verifier "$project_verifier" '{($old):$previous,($new):$verifier}')
   selector_emails=$(jq -cn --arg a "$previous_register" --arg b "$current_register" '
     [($a,$b) as $run | ("queue","expiry") as $purpose | "aa-"+$run+"-"+$purpose+"@kaname.example.test"]')
   pg_mixed_endpoint "$signing_previous"
   pg_mixed_endpoint "$signing_current"
   test "$(pg_mixed_database_identity)" = "$before"
-  pg_project_readers pg_admin '' "$expected_readers" "$selector_emails" mixed
+  pg_project_readers pg_admin '' "$expected_readers" "$selector_emails" "$mixed_phase"
+  if [[ -n $target_fixture ]]; then
+    pg_mixed_target_project_access "$signing_previous" "$target_run" "$target_fixture" allowed
+    pg_mixed_target_project_access "$signing_current" "$target_run" "$target_fixture" allowed
+    test "$(pg_invitation_target_project_catalog "$shared_schema" pg_admin)" = "$target_project_oids"
+  fi
   if [[ -n $projection_oids ]]; then
     test "$(pg_invitation_projection_catalog "$shared_schema" pg_admin)" = "$projection_oids"
   fi
@@ -442,6 +471,10 @@ pg_verify_mixed_version() (
   pg_wait 75 'the previous API pods to shut down after upgrade' pg_mixed_image_retired "$uid" "$previous_image"
   pg_mixed_account_create_preserved "$account_creates"
   pg_mixed_single_revision_reader "$uid" "$product_image" "$revision" "$current_id" "$project_verifier" "$previous_register" upgrade
+  if [[ -n $target_fixture ]]; then
+    target_workers=$(pg_mixed_account_binding_workers "$uid" "$product_image" "$revision" "$current_id")
+    target_point_selector=$(pg_mixed_target_project_selector "$target_fixture" "$target_workers" target_v1       "$(jq -er '.generation' <<< "$target_full_selector")")
+  fi
   if [[ -n $empty_account_oids ]]; then
     upgrade_account_ack=$(pg_mixed_account_binding_read "$uid" "$product_image" "$revision" \
       "$current_id" "$account_binding" "$(jq -er '.generation' <<< "$previous_account_ack")" upgrade)
@@ -469,9 +502,17 @@ pg_verify_mixed_version() (
   endpoint=$(pg_mixed_ready_pod "$uid" "$product_image" | jq -er '.items[0].metadata.name')
   pg_recovery_stage "$run" "pod/$endpoint" pg_admin
   recovery_before=$(pg_recovery_snapshot pg_admin)
+  if [[ -n $target_fixture ]]; then
+    target_prior=$(pg_wait 30 'the target fixture ready to stage before the image rollback' \
+      pg_mixed_target_project_stage "$target_binding")
+  fi
   kn patch kanameinstallation/kaname --type=merge --patch "$(jq -cn --arg image "$previous_image" '{spec:{image:$image}}')"
   pg_mixed_rollout "$uid" "$previous_image" "$previous_sha" "$previous_id"
   pg_wait 75 'the current API pods to shut down after rollback' pg_mixed_image_retired "$uid" "$product_image"
+  if [[ -n $target_fixture ]]; then
+    pg_wait 75 'a new P8 includes the retained target fixture' \
+      pg_mixed_target_project_resume "$target_binding" "$target_prior"
+  fi
   pg_mixed_account_create_preserved "$account_creates"
   pg_mixed_api "$(pg_mixed_ready_pod "$uid" "$previous_image")"
   pg_mixed_recovery "$pending"
@@ -480,10 +521,16 @@ pg_verify_mixed_version() (
   pg_recovery_resume "$run" "pod/$endpoint" pg_admin
   pg_recovery_cleanup pg_admin
   stamp 'The previous release consumed the current release recovery requests after rollback'
-  pg_mixed_single_revision_reader "$uid" "$previous_image" "$previous_sha" "$previous_id" v3 "$current_register" rollback
+  if [[ -n $target_fixture ]]; then
+    target_workers=$(pg_mixed_account_binding_workers "$uid" "$previous_image" "$previous_sha" "$previous_id")
+    target_full_p8=$(pg_wait 75 'the target fixture in the previous release startup P8' \
+      pg_mixed_target_project_p8 "$target_fixture" "$target_workers" scoped_v1 "$target_prior")
+    pg_mixed_target_project_access "$endpoint" "$target_run" "$target_fixture" allowed
+  fi
+  pg_mixed_single_revision_reader "$uid" "$previous_image" "$previous_sha" "$previous_id" "$previous_verifier" "$current_register" rollback
   if [[ -n $empty_account_oids ]]; then
     rollback_account_ack=$(pg_mixed_account_binding_read "$uid" "$previous_image" "$previous_sha" \
-      "$previous_id" "$account_binding" "$(jq -er '.generation' <<< "$upgrade_account_ack")" rollback)
+      "$previous_id" "$account_binding" "$(jq -er '.generation' <<< "$upgrade_account_ack")" rollback "$previous_account_path")
     pg_mixed_account_binding_preserved "$account_run" "$account_grants" \
       "$previous_account_ack" "$upgrade_account_ack" "$rollback_account_ack"
   fi
@@ -496,9 +543,17 @@ pg_verify_mixed_version() (
   fi
   stamp 'The previous product served requests and recovered the current release work after an actual image rollback'
 
+  if [[ -n $target_fixture ]]; then
+    target_prior=$(pg_wait 30 'the target fixture ready to stage before image restoration' \
+      pg_mixed_target_project_stage "$target_binding")
+  fi
   kn patch kanameinstallation/kaname --type=json --patch '[{"op":"remove","path":"/spec/image"}]'
   pg_mixed_rollout "$uid" "$product_image" "$revision" "$current_id"
   pg_wait 75 'the previous API pods to shut down after restoration' pg_mixed_image_retired "$uid" "$previous_image"
+  if [[ -n $target_fixture ]]; then
+    pg_wait 75 'a new P8 includes the retained target fixture' \
+      pg_mixed_target_project_resume "$target_binding" "$target_prior"
+  fi
   pg_mixed_account_create_preserved "$account_creates"
   pg_mixed_single_revision_reader "$uid" "$product_image" "$revision" "$current_id" "$project_verifier" "$previous_register" restored
   if [[ -n $empty_account_oids ]]; then
@@ -522,12 +577,28 @@ pg_verify_mixed_version() (
   test "$(pg_invitation_certificate_catalog "$shared_schema" pg_admin)" = "$certificate_catalog"
   if [[ -n $empty_account_oids ]]; then
     test "$(pg_invitation_empty_account_catalog "$shared_schema" pg_admin)" = "$empty_account_oids"
-    empty_account_fields=" binding_empty_account_acl=true empty_account_previous_only_v3_ack=true empty_account_upgrade_${project_verifier}_ack=true"
-    empty_account_fields+=" empty_account_rollback_v3_ack=true empty_account_restored_${project_verifier}_ack=true empty_account_receipts_preserved=true"
+    empty_account_fields=" binding_empty_account_acl=true empty_account_previous_only_${previous_verifier}_ack=true empty_account_upgrade_${project_verifier}_ack=true"
+    empty_account_fields+=" empty_account_rollback_${previous_verifier}_ack=true empty_account_restored_${project_verifier}_ack=true empty_account_receipts_preserved=true"
   fi
   if [[ -n $projection_oids ]]; then
     test "$(pg_invitation_projection_catalog "$shared_schema" pg_admin)" = "$projection_oids"
     projection_fields=' binding_projection_acl=true'
   fi
-  stamp "C08 Kind cnpg mixed Account.Create revision=$revision previous=$previous_sha migration=20261228044317 schema_version=$shared_schema ready=2 committed=2 upgrade=2 rollback=2 restored=2 previous_only_v3_ack=true v3_ack=true ${project_verifier}_ack=true upgrade_${project_verifier}_ack=true rollback_v3_ack=true restored_${project_verifier}_ack=true$empty_account_fields$projection_fields"
+  if [[ -n $target_fixture ]]; then
+    target_workers=$(pg_mixed_account_binding_workers "$uid" "$product_image" "$revision" "$current_id")
+    target_point_p8=$(pg_wait 75 'the target fixture in the current release startup P8' \
+      pg_mixed_target_project_p8 "$target_fixture" "$target_workers" target_v1 "$target_prior")
+    pg_mixed_target_project_preserved "$target_fixture" "$target_full_selector" "$target_point_selector" "$target_full_p8" "$target_point_p8"
+    endpoint=$(pg_mixed_ready_pod "$uid" "$product_image" | jq -er '.items[0].metadata.name')
+    pg_mixed_target_project_revoke "$endpoint" "$target_run" "$target_fixture"
+    while IFS= read -r endpoint; do
+      pg_mixed_target_project_access "$endpoint" "$target_run" "$target_fixture" denied
+    done < <(jq -er 'keys[]' <<< "$target_workers")
+    test "$(pg_invitation_target_project_catalog "$shared_schema" pg_admin)" = "$target_project_oids"
+    target_project_fields=' binding_target_project_acl=true'
+    stamp "S20b Kind cnpg mixed target project revision=$revision previous=$previous_sha schema_version=$shared_schema mixed_access=2 selector_full=true selector_target=true p8_full=true p8_target=true image_rollback=true target_project_acl=true"
+  fi
+  local mixed_ack="${previous_verifier}_ack=true"
+  if [[ $previous_verifier != "$project_verifier" ]]; then mixed_ack+=" ${project_verifier}_ack=true"; fi
+  stamp "C08 Kind cnpg mixed Account.Create revision=$revision previous=$previous_sha migration=20261228044317 schema_version=$shared_schema ready=2 committed=2 upgrade=2 rollback=2 restored=2 previous_only_${previous_verifier}_ack=true $mixed_ack upgrade_${project_verifier}_ack=true rollback_${previous_verifier}_ack=true restored_${project_verifier}_ack=true$empty_account_fields$projection_fields$target_project_fields"
 )

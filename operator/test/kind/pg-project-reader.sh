@@ -24,8 +24,8 @@ pg_project_clock_ns() {
 # The raw worker is used solely to check the reader version against the ready
 # image map. Downstream code receives only ordinal, generation and enums.
 pg_project_observations() {
-  local tickets=$1 expected=$2 ack=$3
-  jq -rse --argjson tickets "$tickets" --argjson expected "$expected" '
+  local tickets=$1 expected=$2 ack=$3 phase=${4:-}
+  jq -rse --argjson tickets "$tickets" --argjson expected "$expected" --arg phase "$phase" '
     select(length==1) | .[0] | select(type=="array") |
     select(map([.ordinal,.generation]) == ($tickets | [.[] | [.ordinal,.generation]] | sort)) |
     select(all(.[]; keys==["generation","ordinal","source","status","verifier","worker"] and
@@ -35,33 +35,37 @@ pg_project_observations() {
       (if (.status | IN("pending","duplicate_receipt")) then
         .source=="unresolved" and .worker==null and .verifier==null
       else true end))) |
-    .[] | (.worker as $worker | .verifier as $verifier |
-      if .status!="converged" then .status
+    .[] | .worker as $worker | .verifier as $verifier |
+      (if .status!="converged" then .status
       elif .source=="unresolved" then "invalid_origin"
       elif $worker==null or $expected[$worker]==null then "unexpected_worker"
       elif $expected[$worker]!=$verifier then "unexpected_verifier"
       else "converged" end) as $status |
-    [.ordinal,.generation,.source,(.verifier // "unresolved"),$status] | @tsv' <<< "$ack"
+    [.ordinal,.generation,.source,(.verifier // "unresolved"),$status,
+      (if $status=="converged" and $phase=="mixed_213"
+       then (($expected|keys|index($worker))+1|tostring) else "none" end)] | @tsv' <<< "$ack"
 }
 
 pg_project_readers() {
   local backend=$1 database=$2 expected=$3 emails=$4 ack_phase=$5
-  local tickets ack outcomes parsed ordinal generation source verifier status
+  local tickets ack outcomes parsed ordinal generation source verifier status worker_slot
   local size readers round started deadline submitted observed confirmed failure pending invalid
   local receipt_failure late_outcomes elapsed
   local -a timely_receipts=()
   local -A seen=()
   case "$ack_phase" in
-    previous_only|mixed|upgrade|rollback|restored|restore_c07|restore_i06) ;;
+    previous_only|mixed|mixed_213|upgrade|rollback|restored|restore_c07|restore_i06) ;;
     *) return 1 ;;
   esac
   size=$(jq -er 'select(type=="array" and (length==1 or length==4) and (unique|length)==length
     and all(.[]; test("\\Aaa-[0-9a-f]{12}-(queue|expiry)@kaname[.]example[.]test\\z"))) | length' <<< "$emails" 2>/dev/null) || return
-  readers=$(jq -ce --argjson size "$size" '
+  readers=$(jq -ce --argjson size "$size" --arg phase "$ack_phase" '
     select(type=="object" and (length==1 or length==2) and all(keys[];test("\\A[a-z0-9-]+\\z"))) |
-    [.[]] | unique | select(
+    if $phase=="mixed_213" then
+      select($size==4 and length==2 and all(.[]; .=="v5")) | length
+    else [.[]] | unique | select(
       ($size==1 and (.==["v3"] or .==["v4"] or .==["v5"])) or
-      ($size==4 and (.==["v2","v3"] or .==["v3","v4"] or .==["v3","v5"]))) | length' <<< "$expected" 2>/dev/null) || return
+      ($size==4 and (.==["v2","v3"] or .==["v3","v4"] or .==["v3","v5"]))) | length end' <<< "$expected" 2>/dev/null) || return
   # One selector ACK suffices for a homogeneous rollout, and the mixed
   # batch needs both revisions. Every submitted generation must pass before
   # contributing to coverage, including generations absorbed by a full pass.
@@ -89,7 +93,7 @@ pg_project_readers() {
       return 1
     fi
     outcomes=$(jq -r '[.[]] | sort_by(.ordinal) | .[] |
-      [.ordinal,.generation,"unresolved","unresolved","pending"] | @tsv' <<< "$tickets") || return
+      [.ordinal,.generation,"unresolved","unresolved","pending","none"] | @tsv' <<< "$tickets") || return
     confirmed=$submitted
     timely_receipts=()
     late_outcomes=''
@@ -103,7 +107,7 @@ pg_project_readers() {
         fi
         observed=$(pg_project_clock_ns) || return
         if [[ -z $receipt_failure ]] &&
-           ! parsed=$(pg_project_observations "$tickets" "$expected" "$ack" 2>/dev/null); then
+           ! parsed=$(pg_project_observations "$tickets" "$expected" "$ack" "$ack_phase" 2>/dev/null); then
           receipt_failure=invalid_response
         fi
         confirmed=$(pg_project_clock_ns) || return
@@ -119,7 +123,7 @@ pg_project_readers() {
         outcomes=$parsed
         pending=false
         invalid=false
-        while IFS=$'\t' read -r ordinal generation source verifier status; do
+        while IFS=$'\t' read -r ordinal generation source verifier status worker_slot; do
           case "$status" in
             converged)
               # Keep the first timely proof for this exact submitted pair.
@@ -149,7 +153,7 @@ pg_project_readers() {
       done
     fi
     # A late vector can explain individual failures but cannot replace timely proof.
-    while IFS=$'\t' read -r ordinal generation source verifier status; do
+    while IFS=$'\t' read -r ordinal generation source verifier status worker_slot; do
       elapsed=$((confirmed-submitted))
       if [[ -n $failure && -n ${timely_receipts[ordinal]:-} &&
             ( $failure == late_receipt || $status == converged || $status == pending ) ]]; then
@@ -170,8 +174,14 @@ pg_project_readers() {
     fi
     printf 'Project ACK group=%d submitted_elapsed_ns=%d confirmed_elapsed_ns=%d scenario=%s\n' \
       "$round" "$((submitted-started))" "$((confirmed-started))" "$ack_phase" >&2
-    while IFS=$'\t' read -r ordinal generation source verifier status; do
-      if [[ $source == selector ]]; then seen[$verifier]=1; fi
+    while IFS=$'\t' read -r ordinal generation source verifier status worker_slot; do
+      if [[ $source == selector ]]; then
+        if [[ $ack_phase == mixed_213 ]]; then
+          seen[$worker_slot]=1
+        else
+          seen[$verifier]=1
+        fi
+      fi
     done <<< "$outcomes"
     if (( ${#seen[@]} == readers )); then
       return 0

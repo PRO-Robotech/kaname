@@ -179,7 +179,8 @@ reject_upgrade() {
   fi
 }
 
-release=$(cat "$temp/current")
+head -n 212 "$temp/current" > "$temp/projection"
+release=$(cat "$temp/projection")
 write_s26_report 65c18ba 158 54 20261223170000 20261228044338 932 > "$temp/report-158"
 write_s26_report a8482f5 166 46 20261228044050 20261228044338 932 > "$temp/report-166"
 cat "$temp/report-158" "$temp/report-166" > "$temp/paired.log"
@@ -193,15 +194,15 @@ for invalid in operation provider carrier retention role-output binding-full bin
 done
 # Keep the total size fixed while changing each baseline boundary in isolation.
 for boundary in 158 159 166 167 199 208 209 210 211 212; do
-  manifest=$(sed "${boundary}s/_[a-z_]*\.sql/_wrong.sql/" "$temp/current")
+  manifest=$(sed "${boundary}s/_[a-z_]*\.sql/_wrong.sql/" "$temp/projection")
   reject_upgrade "$manifest" "manifest-boundary-$boundary"
 done
 # Preserve the version sequence and all boundary entries while changing an
 # interior entry before baseline 158 or between the two baselines.
 for interior in 80 162; do
-  manifest=$(sed "${interior}s/blob [0-9a-f]*/blob 0000000000000000000000000000000000000000/" "$temp/current")
+  manifest=$(sed "${interior}s/blob [0-9a-f]*/blob 0000000000000000000000000000000000000000/" "$temp/projection")
   reject_upgrade "$manifest" "manifest-content-$interior"
-  manifest=$(sed "${interior}s/_.*\.sql$/_wrong.sql/" "$temp/current")
+  manifest=$(sed "${interior}s/_.*\.sql$/_wrong.sql/" "$temp/projection")
   reject_upgrade "$manifest" "manifest-filename-$interior"
 done
 
@@ -232,5 +233,42 @@ for change in \
   sed "$change" "$temp/paired.log" > "$temp/log"
   reject_upgrade "$release" "$change"
 done
+
+if [[ $(wc -l < "$temp/current") == 213 ]]; then
+  mode=target-project
+  compare_migrations "$temp/projection" "$temp/current"
+  reject_pair "$temp/current" "$temp/current" already-upgraded
+  reject_pair "$temp/empty-account" "$temp/current" missing-predecessor
+  reject_pair "$temp/mixed-provider-drift" "$temp/current" drifted-prefix
+  current=$(cat "$temp/current")
+  cat "$temp/paired.log" > "$temp/full.log"
+  cat >> "$temp/full.log" <<'S26'
+    active_active_upgrade_integration_test.go:133: PostgreSQL 16.14: S26 clean 213, 213 migrations through 20261229001342, 934 final schema entries
+    active_active_upgrade_integration_test.go:197: PostgreSQL 16.14: S26 staged 213 from 65c18ba (158 installed), 55 migrations from 20261223170000 through 20261229001342, 934 final schema entries
+    active_active_upgrade_integration_test.go:197: PostgreSQL 16.14: S26 staged 213 from a8482f5 (166 installed), 47 migrations from 20261228044050 through 20261229001342, 934 final schema entries
+    active_active_upgrade_integration_test.go:197: PostgreSQL 16.14: S26 direct 213 from 65c18ba (158 installed), 55 migrations from 20261223170000 through 20261229001342, 934 final schema entries
+    active_active_upgrade_integration_test.go:197: PostgreSQL 16.14: S26 direct 213 from a8482f5 (166 installed), 47 migrations from 20261228044050 through 20261229001342, 934 final schema entries
+S26
+  cp "$temp/full.log" "$temp/log"
+  verify_active_active_upgrade "$temp/log" "$current"
+  reject_upgrade "$release" unexpected-target-reports
+  for change in '213s/binding_target_project/other/' '213s/100644/120000/' \
+    '213s/blob [0-9a-f]*/blob 0000000000000000000000000000000000000000/' \
+    '212s/blob [0-9a-f]*/blob 0000000000000000000000000000000000000000/'; do
+    sed "$change" "$temp/current" > "$temp/bad-target"
+    reject_pair "$temp/projection" "$temp/bad-target" "$change"
+    reject_upgrade "$(cat "$temp/bad-target")" "$change"
+  done
+  for change in 1d 2d 3d 4d 5d 6d 7d 3p 4p 7p '3s/213 migrations/212 migrations/' \
+    '4s/staged/direct/' '5s/47 migrations/46 migrations/' '6s/direct/staged/' \
+    '7s/16.14/16.15/' '3,7s/934 final/935 final/' '7s/934 final/933 final/'; do
+    sed "$change" "$temp/full.log" > "$temp/log"
+    reject_upgrade "$current" "$change"
+  done
+  cp "$temp/paired.log" "$temp/log"
+  reject_upgrade "$current" missing-target-reports
+else
+  [[ $(wc -l < "$temp/current") == 212 ]]
+fi
 
 printf 'Invitation image lineage and paired PostgreSQL upgrade evidence passed\n'

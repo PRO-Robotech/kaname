@@ -581,8 +581,11 @@ pg_restore_verify_application() (
     if (( shared_schema >= pg_invitation_empty_account )); then
       pg_invitation_empty_account_catalog "$shared_schema" pg_invitation_restore_admin >/dev/null
     fi
-    if (( shared_schema == pg_invitation_projection )); then
+    if (( shared_schema >= pg_invitation_projection )); then
       pg_invitation_projection_catalog "$shared_schema" pg_invitation_restore_admin >/dev/null
+    fi
+    if (( shared_schema == pg_invitation_target_project )); then
+      pg_invitation_target_project_catalog "$shared_schema" pg_invitation_restore_admin >/dev/null
     fi
     if (( shared_schema >= pg_invitation_registration_siem )); then
       pg_invitation_operation_suffix_catalog_matches "$shared_schema" pg_invitation_restore_admin fresh
@@ -665,6 +668,7 @@ pg_verify_restore() {
   local shared_schema certificate_catalog restored_certificate_catalog source_role_outputs suffix_reference=''
   local source_empty_account_oids='' empty_account_fields=''
   local project_verifier=v4 source_projection_oids='' projection_fields=''
+  local source_target_project_oids='' target_project_fields=''
   original=$(kn get kanameinstallation/kaname --ignore-not-found -o name)
   [[ -z $original ]]
   IFS= read -r run < "$work/pg-external-run"
@@ -678,9 +682,12 @@ pg_verify_restore() {
   if (( shared_schema >= pg_invitation_empty_account )); then
     source_empty_account_oids=$(pg_invitation_empty_account_catalog "$shared_schema" pg_admin)
   fi
-  if (( shared_schema == pg_invitation_projection )); then
+  if (( shared_schema >= pg_invitation_projection )); then
     source_projection_oids=$(pg_invitation_projection_catalog "$shared_schema" pg_admin)
     project_verifier=v5
+  fi
+  if (( shared_schema == pg_invitation_target_project )); then
+    source_target_project_oids=$(pg_invitation_target_project_catalog "$shared_schema" pg_admin)
   fi
   pg_invitation_role_output_catalog_matches "$shared_schema" <<< "$source_role_outputs"
   if (( shared_schema >= pg_invitation_registration_siem )); then
@@ -701,6 +708,9 @@ pg_verify_restore() {
   if [[ -n $source_projection_oids ]]; then
     test "$(pg_invitation_projection_catalog "$shared_schema" pg_restore_sql kaname)" = "$source_projection_oids"
   fi
+  if [[ -n $source_target_project_oids ]]; then
+    test "$(pg_invitation_target_project_catalog "$shared_schema" pg_restore_sql kaname)" = "$source_target_project_oids"
+  fi
   stamp 'Physical restore preserved PostgreSQL owners, grants, data, migration history and object identities'
   pg_restore_verify_application kaname Physical "kaname-recovery-$suffix"
 
@@ -719,6 +729,9 @@ pg_verify_restore() {
   fi
   if [[ -n $source_projection_oids ]]; then
     pg_invitation_projection_catalog "$shared_schema" pg_restore_sql "$database" >/dev/null
+  fi
+  if [[ -n $source_target_project_oids ]]; then
+    pg_invitation_target_project_catalog "$shared_schema" pg_restore_sql "$database" >/dev/null
   fi
   stamp 'Logical pg_dump/pg_restore preserved PostgreSQL owners, grants, data and migration history with new object identities'
   pg_restore_verify_application "$database" Logical "kaname-logical-recovery-$suffix"
@@ -752,6 +765,9 @@ pg_verify_restore() {
   if [[ -n $source_projection_oids ]]; then
     projection_fields=' binding_projection_acl=true'
   fi
+  if [[ -n $source_target_project_oids ]]; then
+    target_project_fields=' binding_target_project_acl=true'
+  fi
   stamp 'All three restored installations started with the original wrapping keys and the retained source was unchanged'
-  stamp "C07 Kind external account create restore revision=$revision method=fresh-cluster-logical migration=20261228044317 schema_version=$shared_schema new_role_oids=true imported=1 native=1 source_unchanged=true ${project_verifier}_ack=true$empty_account_fields$projection_fields"
+  stamp "C07 Kind external account create restore revision=$revision method=fresh-cluster-logical migration=20261228044317 schema_version=$shared_schema new_role_oids=true imported=1 native=1 source_unchanged=true ${project_verifier}_ack=true$empty_account_fields$projection_fields$target_project_fields"
 }

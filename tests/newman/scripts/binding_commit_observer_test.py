@@ -154,6 +154,14 @@ binding_clients_start() {
 binding_clients_wait() { trace clients-wait; }
 binding_clients_merge() { trace clients-merge; }
 binding_clients_stop() { trace clients-stop; }
+binding_direct_start() {
+  trace direct-prepare || return 1
+  # Reproduce a helper exiting before the inherited trap has been reset.
+  (trap 'binding_distribution_cleanup "$?"' EXIT; :)
+  (:) &
+  binding_direct=$!
+}
+binding_direct_release() { trace direct-granted; }
 binding_start_rights() {
   trace "rights ${2:-prepare}" || return 1
   if [[ -z ${2:-} ]]; then
@@ -192,16 +200,21 @@ binding_distribution synthetic-environment
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertTrue(started)
         expected = [
-            "active start-census", "scale 3", "clients-prepare", "rights prepare", "quota before-replacement",
+            "active start-census", "scale 3", "clients-prepare", "direct-prepare", "rights prepare", "quota before-replacement",
             "active start-commit-observer", "clients-start", "active observe 123",
             "active registration-commits", "clients-merge", "active stop-commit-observer",
             "rights delete", "active verify", "clients-stop", "active stop-census",
         ]
+        self.assertNotIn("active restore", events)
+        for stop in ("clients-stop", "active stop-census"):
+            self.assertEqual(events.count(stop), 1, events)
+        self.assertLess(events.index("clients-start"), events.index("direct-granted"))
+        self.assertLess(events.index("direct-granted"), events.index("active interrupt"))
         start = events.index("active start-census")
         self.assertEqual([event for event in events[start:] if event in expected], expected)
 
     def test_preparation_or_observer_failure_stops_before_window(self):
-        for failure in ("active start-census", "rights prepare", "quota before-replacement",
+        for failure in ("active start-census", "direct-prepare", "rights prepare", "quota before-replacement",
                         "active start-commit-observer"):
             with self.subTest(failure=failure):
                 result, events, started = self.run_distribution(fail_at=failure)

@@ -225,8 +225,12 @@ expect_failure pg_mixed_review_pair 11111111-1111-1111-1111-111111111111 2222222
   schema_result='100:100:'
   account_result=$durable
   next_native=true
+  target_catalog=true
+  pg_invitation_target_project_catalog() { [[ $* == '20261229001342 pg_admin' && $target_catalog == true ]]; }
   pg_admin() {
     case "$1" in
+      *'version_id=20261228044317'*'count(*)=213 AND max(version_id)=20261229001342'*'version_id=20261228044320'*'version_id=20261228044323'*'bool_or(version_id=20261228044338)'*'publication_v2'*'publication_v3'*'publication_v4'*'publication_v5'*)
+        printf '%s\n' "$schema_result" ;;
       *'version_id=20261228044317'*'count(*)=212 AND max(version_id)=20261228044338'*'version_id=20261228044320'*'version_id=20261228044323'*'publication_v2'*'publication_v3'*'publication_v4'*'publication_v5'*)
         printf '%s\n' "$schema_result" ;;
       *'publication_v5'*) return 1 ;;
@@ -266,10 +270,11 @@ expect_failure pg_mixed_review_pair 11111111-1111-1111-1111-111111111111 2222222
   expect_failure pg_mixed_account_create_pair previous previous "$run" "$schema"
   expect_failure pg_mixed_account_create_pair current previous "$run" "$schema"
   expect_failure pg_mixed_account_create_boundary 20261228044320
-  for supported in 20261228044326 20261228044329 20261228044332 20261228044335 20261228044338; do
+  for supported in 20261228044326 20261228044329 20261228044332 20261228044335 20261228044338 20261229001342; do
     test "$(pg_mixed_account_create_boundary "$supported")" = "$schema_result"
   done
   expect_failure pg_mixed_account_create_boundary 20261228044336
+  target_catalog=false expect_failure pg_mixed_account_create_boundary 20261229001342
   schema_result=''
   expect_failure pg_mixed_account_create_pair previous current "$run" "$schema"
   schema_result='100:100:'
@@ -311,19 +316,23 @@ printf '%s\n' "$GITHUB_SHA" "$TEST_PREVIOUS_SHA" "$TEST_IMAGE_ID" > "$artifact/p
   export RUNNER_TEMP="$temp/reader"
   export test_reader_schema=212
   export test_reader_fixtures=$fixtures
+  export test_reader_manifest="$artifact/migrations.txt"
   mkdir -p "$RUNNER_TEMP"
   git() {
     case "$*" in
+      'rev-parse HEAD') printf '%s\n' "$GITHUB_SHA" ;;
       '-C .kind-previous-product rev-parse HEAD') printf '%s\n' "$KANAME_PREVIOUS_PRODUCT_SHA" ;;
       '-C .kind-previous-product status --porcelain') return 0 ;;
       "-C .kind-previous-product ls-tree $KANAME_PREVIOUS_PRODUCT_SHA:internal/migrations"|\
       "-C . ls-tree $GITHUB_SHA:internal/migrations")
-        if [[ $test_reader_schema == 212 ]]; then
-          command git ls-tree "$GITHUB_SHA:internal/migrations"
-        else
-          command git ls-tree "$GITHUB_SHA:internal/migrations" |
-            sed '/20261228044338_binding_project_projection[.]sql$/d'
-        fi ;;
+        case "$test_reader_schema" in
+          211) head -n 211 "$test_reader_manifest" ;;
+          212) head -n 212 "$test_reader_manifest" ;;
+          213)
+            head -n 212 "$test_reader_manifest"
+            printf '100644 blob e8e3503c5fe428708f589242ece58962325306fb\t20261229001342_binding_target_project.sql\n' ;;
+          *) return 1 ;;
+        esac ;;
       "-C .kind-previous-product ls-tree -r $KANAME_PREVIOUS_PRODUCT_SHA -- cmd/kaname internal")
         printf '100644 blob %s\tcmd/kaname/previous.go\n' "$KANAME_PREVIOUS_PRODUCT_SHA" ;;
       *) command git "$@" ;;
@@ -345,6 +354,9 @@ printf '%s\n' "$GITHUB_SHA" "$TEST_PREVIOUS_SHA" "$TEST_IMAGE_ID" > "$artifact/p
       pattern+='|BindingProjectV3KindAck'
     else
       [[ -z $KANAME_C08_PROJECT_FIXTURES ]] || return 72
+      if [[ $test_reader_schema == 213 ]]; then
+        pattern+='|BindingProjectionCaptureAndReplay|BindingTargetProjectFullClaim'
+      fi
     fi
     [[ $# == 3 && $1 == -run && $2 == "^Test($pattern)$" && $3 == ./internal/repo/kaname/pg ]] || return 72
     printf '%s' "$test_reader_stream"
@@ -396,6 +408,16 @@ printf '%s\n' "$GITHUB_SHA" "$TEST_PREVIOUS_SHA" "$TEST_IMAGE_ID" > "$artifact/p
   test_reader_schema=211
   check_reader 0 pass "$(sed '/TestBindingProjectV3KindAck/d' <<< "$reader_result")"
   check_reader 1 extra "$reader_result"
+  test_reader_schema=213
+  previous_v5=$(printf '%s\n' \
+    TestBindingProjectionCaptureAndReplay{,/previous,/narrow_project,/attested_project,/account,/inconsistent_attestation} \
+    TestBindingTargetProjectFullClaim{,/first,/steady} |
+    jq -Rc '{Package:"github.com/PRO-Robotech/kaname/internal/repo/kaname/pg",Action:"pass",Test:.}')
+  previous_v5="$(sed '/TestBindingProjectV3KindAck/d' <<< "$reader_result")"$'\n'"$previous_v5"
+  check_reader 0 pass "$previous_v5"
+  check_reader 1 missing/TestBindingTargetProjectFullClaim/steady "$(sed '/FullClaim\/steady/d' <<< "$previous_v5")"
+  check_reader 1 skip/TestBindingProjectionCaptureAndReplay/attested_project \
+    "$(sed '/Replay\/attested_project/s/"pass"/"skip"/' <<< "$previous_v5")"
 )
 
 docker() {
@@ -546,6 +568,15 @@ scenario=mixed group=1 ordinal=4 generation=4 source=selector verifier=v3 result
       expect_failure pg_project_readers pg_admin '' "$mixed_v35" "$addresses" mixed
     done
 
+    mixed_v55='{"previous":"v5","current":"v5"}'
+    v5_previous=${v3_previous/v3/v5}
+    report="[$v5_current,$v5_previous,$v5_current,$v5_previous]"
+    pg_project_readers pg_admin '' "$mixed_v55" "$addresses" mixed_213
+    expect_failure pg_project_readers pg_admin '' "$mixed_v55" "$addresses" mixed
+    expect_failure pg_project_readers pg_admin '' "$mixed_v35" "$addresses" mixed_213
+    report="[$v5_current,$v5_current,$v5_current,$v5_current]"
+    expect_failure pg_project_readers pg_admin '' "$mixed_v55" "$addresses" mixed_213
+
     requests=$single_request
     report="[$v5_current]"
     for restore_phase in restore_c07 restore_i06; do
@@ -680,7 +711,7 @@ Project ACK group=1 submitted_elapsed_ns=73000000000 observed_elapsed_ns=7500000
   report="[$v4_current]"
   expect_failure pg_mixed_single_revision_reader fixture kaname:current revision image-id v4 0123456789ab upgrade
 )
-printf 'Project queue ACK controls passed for v2/v3, v3/v4, v3/v5, rollout and restore\n'
+printf 'Project queue ACK controls passed for v2/v3, v3/v4, v3/v5, v5/v5, rollout and restore\n'
 
 (
   run=0123456789ab
@@ -765,3 +796,26 @@ printf 'Project queue ACK controls passed for v2/v3, v3/v4, v3/v5, rollout and r
   expect_failure pg_mixed_account_binding_read fixture kaname:current revision image-id "$binding" 11 upgrade
 )
 printf 'Account binding ACK identity, timing and preservation controls passed\n'
+
+(
+  project='{"account":"acc00000000000000001","binding":"acb00000000000000001",
+    "member":"usr00000000000000001","project":"prj00000000000000001","role":"rol00000000000000001"}'
+  test "$(pg_mixed_target_project_binding "$project")" = acb00000000000000001
+  expect_failure pg_mixed_target_project_binding "$(jq -c '.member="acc00000000000000001"' <<< "$project")"
+  expect_failure pg_mixed_target_project_binding "$(jq -c '.binding="wrong"' <<< "$project")"
+  workers='{"worker-full":"first-uid","worker-point":"second-uid"}'
+  full='[{"worker":"worker-full","source":"selector","census":"scoped_v1","coordinates":31,
+    "pass":null,"planned_generation":null,"generation":"9","first_generation":"8","xid":"100",
+    "claimed_at":"time-before","completed_at":"time-after","commit_ns":21,"receipt_ns":1}]'
+  point=$(jq -c '.[0] |= (.worker="worker-point" | .census="target_v1" | .coordinates=2 |
+    .source="p8" | .pass="01234567-89ab-cdef-0123-456789abcdef" | .planned_generation="9")' <<< "$full")
+  pg_mixed_target_project_receipt "$workers" selector scoped_v1 "$full" >/dev/null
+  pg_mixed_target_project_receipt "$workers" p8 target_v1 "$point" >/dev/null
+  expect_failure pg_mixed_target_project_receipt "$workers" selector scoped_v1 "$point"
+  expect_failure pg_mixed_target_project_receipt "$workers" p8 scoped_v1 "$point"
+  for mutate in '.[0].coordinates=31' '.[0].coordinates=2.1' '.[0].worker="foreign-worker"' '.[0].commit_ns=null' \
+      '.[0].receipt_ns=-1' '.[0].planned_generation=null' '. + .' 'del(.[0].xid)'; do
+    expect_failure pg_mixed_target_project_receipt "$workers" p8 target_v1 "$(jq -c "$mutate" <<< "$point")"
+  done
+)
+printf 'Target project receipt controls passed for the full and point reader paths\n'

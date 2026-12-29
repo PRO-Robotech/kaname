@@ -93,7 +93,10 @@ binding_scale() {
 binding_distribution_cleanup() {
   local status=$1 pid
   trap - EXIT INT TERM
-  for pid in "$binding_observer" "$binding_rights"; do
+  # TERM can reach a newly forked helper before Bash resets its traps.
+  # Only the shell owning the window may stop its peers or restore replicas.
+  [[ $BASHPID == "$binding_distribution_owner" ]] || exit "$status"
+  for pid in "$binding_observer" "$binding_rights" "$binding_direct"; do
     if [[ -n $pid ]]; then kill "$pid" 2>/dev/null || true; fi
   done
   binding_close_forwards
@@ -105,7 +108,7 @@ binding_distribution_cleanup() {
   if ((binding_needs_restore)); then
     binding_active restore > /dev/null || status=1
   fi
-  for pid in "$binding_observer" "$binding_rights"; do
+  for pid in "$binding_observer" "$binding_rights" "$binding_direct"; do
     if [[ -n $pid ]]; then wait "$pid" 2>/dev/null || true; fi
   done
   if [[ -n $binding_private ]]; then
@@ -145,6 +148,29 @@ binding_start_rights() {
     ((SECONDS < deadline)) && kill -0 "$binding_rights" 2>/dev/null || return 1
     sleep 0.5
   done
+}
+
+binding_direct_wait() {
+  local file=$1 deadline=$((SECONDS + $2))
+  while [[ ! -s $file ]]; do
+    ((SECONDS < deadline)) && kill -0 "$binding_direct" 2>/dev/null || return 1
+    sleep 0.2
+  done
+  [[ $(< "$file") == true ]]
+}
+
+binding_direct_start() {
+  # Prepare the role before the registration observer is attached. Bearers
+  # remain in this process through the independent worker replacement.
+  python3 -B "$fixtures/binding-direct.py" "$1" &
+  binding_direct=$!
+  binding_direct_wait "$work/binding-direct-ready.json" 220
+}
+
+binding_direct_release() {
+  printf 'true\n' > "$work/binding-direct-go.tmp" &&
+    mv -- "$work/binding-direct-go.tmp" "$work/binding-direct-go.json" &&
+    binding_direct_wait "$work/binding-direct-granted.json" 280
 }
 
 binding_setup() {
@@ -296,7 +322,7 @@ binding_distribution() (
   unset KANAME_BINDING_MEASUREMENT
   local binding_private=''
   local environment=$1 pki="$work/binding-pki"
-  local binding_replicas=1 binding_needs_restore=0 binding_census=0 binding_port binding_observer='' binding_rights=''
+  local binding_replicas=1 binding_needs_restore=0 binding_census=0 binding_port binding_observer='' binding_rights='' binding_direct=''
   local binding_quota_pid='' binding_quota_control='' replacement count phase client_status=0
   local -a binding_pods=() binding_stages=() replacement_pods=()
   local -A binding_forwards=()
@@ -304,9 +330,11 @@ binding_distribution() (
   for count in 1 3 5; do
     [[ -s $work/binding-trials-$count.json && -s $work/binding-rate-$count.json ]] || exit 1
   done
-  rm -f -- "$work/binding-start" "$work/binding-rights-ready" "$work/binding-results.json" \
+  rm -f -- "$work/binding-direct-ready.json" "$work/binding-direct-go.json" "$work/binding-direct-granted.json" \
+    "$work/binding-recovery.json" "$work/binding-start" "$work/binding-rights-ready" "$work/binding-results.json" \
     "$work/binding-load.json" "$work/binding-queue.json" "$work/binding-diagnostics.json" \
     "$work/binding-probe-replacement.json" "$work/binding-delete.json" || exit 1
+  local -r binding_distribution_owner=$BASHPID
   trap 'binding_distribution_cleanup "$?"' EXIT
   trap 'exit 130' INT
   trap 'exit 143' TERM
@@ -327,6 +355,7 @@ binding_distribution() (
   binding_scale 3 || exit 1
   binding_quota_signal before-replacement || exit 1
   binding_clients_prepare || exit 1
+  binding_direct_start "$environment" || exit 1
   binding_start_rights "$environment" || exit 1
   binding_quota_wait before-replacement || exit 1
   # Role.Create checks the audit outbox INSERT triggers during rights setup.
@@ -339,11 +368,14 @@ binding_distribution() (
   wait "$binding_rights" || exit 1
   binding_rights=
   binding_close_forwards
+  binding_direct_release || exit 1
   replacement=$(binding_active interrupt) || exit 1
   mapfile -t replacement_pods <<< "$replacement"
   [[ ${#replacement_pods[@]} = 3 ]] || exit 1
   binding_probe_pods --replacement "${replacement_pods[@]}" > "$work/binding-probe-replacement.json" || exit 1
   binding_quota_signal after-replacement || exit 1
+  wait "$binding_direct" || exit 1
+  binding_direct=
   # A gap is a failed run. Still collect the last queue sample before the
   # cleanup trap stops observers, so that the failed window is diagnosable.
   binding_clients_wait || client_status=$?

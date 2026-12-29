@@ -157,6 +157,21 @@ jobs:
           kind load docker-image --name "$KANAME_KIND_CLUSTER" "$KANAME_ROLE_OUTPUT_PRODUCT_IMAGE"
           set -o pipefail
           operator/test/kind/product.sh role-output-upgrade | python3 -u operator/test/kind/check-phases.py role-output-upgrade
+      - name: Download the last product on schema 212 for CNPG
+        if: matrix.profile == 'cnpg'
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
+        with:
+          name: kaname-target-project-predecessor-${{ github.sha }}
+          path: ${{ runner.temp }}/kaname-target-project-predecessor/
+      - name: Verify readiness and rollback across the target project migration
+        if: matrix.profile == 'cnpg'
+        timeout-minutes: 15
+        env:
+          KANAME_TARGET_PROJECT_PREDECESSOR_SHA: dd99a629f8881626591606336994cb9747c866d6
+        run: |
+          bash operator/test/kind/previous-image.sh load target-project
+          set -o pipefail
+          operator/test/kind/product.sh target-project-upgrade | python3 -u operator/test/kind/check-phases.py target-project-upgrade
       - name: Deployment snapshots
         if: ${{ failure() }}
         run: operator/test/kind/product.sh diagnostics

@@ -45,8 +45,11 @@ pg_role_output_observe_up() {
   if (( schema >= pg_invitation_empty_account )); then
     pg_invitation_empty_account_catalog "$schema" pg_invitation_admin >/dev/null || return
   fi
-  if (( schema == pg_invitation_projection )); then
+  if (( schema >= pg_invitation_projection )); then
     pg_invitation_projection_catalog "$schema" pg_invitation_admin >/dev/null || return
+  fi
+  if (( schema == pg_invitation_target_project )); then
+    pg_invitation_target_project_catalog "$schema" pg_invitation_admin >/dev/null || return
   fi
   if (( schema >= pg_invitation_operation )); then
     if [[ -z $suffix_reference ]]; then
@@ -271,8 +274,12 @@ pg_verify_role_output_upgrade() (
   if (( schema >= pg_invitation_empty_account )); then
     first_empty_account_oids=$(pg_invitation_empty_account_catalog "$schema" pg_invitation_admin)
   fi
-  if (( schema == pg_invitation_projection )); then
+  if (( schema >= pg_invitation_projection )); then
     first_projection_oids=$(pg_invitation_projection_catalog "$schema" pg_invitation_admin)
+  fi
+  local first_target_project_oids='' target_project_fields=''
+  if (( schema == pg_invitation_target_project )); then
+    first_target_project_oids=$(pg_invitation_target_project_catalog "$schema" pg_invitation_admin)
   fi
   new_id=$(kn get "kanameinstallation/$pg_invitation_name" -o 'jsonpath={.status.image}')
   [[ -n $old_id && -n $new_id && $old_id != "$new_id" ]]
@@ -372,7 +379,13 @@ pg_verify_role_output_upgrade() (
     pg_invitation_projection_recreated "$first_projection_oids" "$restored_projection_oids"
     projection_fields=' binding_projection_removed=true binding_projection_restored=true'
   fi
+  if [[ -n $first_target_project_oids ]]; then
+    local restored_target_project_oids
+    restored_target_project_oids=$(pg_invitation_target_project_catalog "$schema" pg_invitation_admin)
+    pg_invitation_empty_account_recreated "$first_target_project_oids" "$restored_target_project_oids"
+    target_project_fields=' binding_target_project_removed=true binding_target_project_restored=true'
+  fi
   assert_no_installation_jobs "$invitation_uid"
   kn delete "kanameinstallation/$pg_invitation_name" --timeout=2m >/dev/null
-  stamp "I04 Kind cnpg role output rollout revision=$revision previous=$old_sha schema_version=$schema transition=202,203,202,203 pre_commit_ready=200 canceled_ready=200 committed_ready=503 committed_live=200 committed_endpoint=false restored_ready=200 same_process=true mixed_ready=2 busy=55P03 role_create=true role_update=true peer_read=true catalog_ledger_debt_preserved=true$operation_down_fields$empty_account_fields$projection_fields"
+  stamp "I04 Kind cnpg role output rollout revision=$revision previous=$old_sha schema_version=$schema transition=202,203,202,203 pre_commit_ready=200 canceled_ready=200 committed_ready=503 committed_live=200 committed_endpoint=false restored_ready=200 same_process=true mixed_ready=2 busy=55P03 role_create=true role_update=true peer_read=true catalog_ledger_debt_preserved=true$operation_down_fields$empty_account_fields$projection_fields$target_project_fields"
 )

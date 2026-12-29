@@ -23,6 +23,10 @@ pg_operation_prior_catalog() {
 }
 
 pg_operation_nowait_refusal() {
+  pg_operation_nowait_relation "$@" >/dev/null
+}
+
+pg_operation_nowait_relation() {
   local log=$1 direction=$2 migration=${3:-${pg_invitation_operation}_operation_execution} diagnostic statement relation
   local prefix="Error: ERROR $migration.sql: failed to run SQL migration: failed to execute SQL query "
   local suffix='^"([^"]+)": ERROR: could not obtain lock on relation "([a-z_]+)" \(SQLSTATE 55P03\)$'
@@ -32,7 +36,8 @@ pg_operation_nowait_refusal() {
   statement=${BASH_REMATCH[1]%'\n'}
   relation=${BASH_REMATCH[2]}
   # The catalog-only rollbacks cannot emit locks for admissions or live instances.
-  if [[ $migration == "${pg_invitation_empty_account:-}_binding_empty_account" ||
+  if [[ $migration == "${pg_invitation_target_project:-}_binding_target_project" ||
+        $migration == "${pg_invitation_empty_account:-}_binding_empty_account" ||
         $migration == "${pg_invitation_projection:-}_binding_project_projection" ]]; then
     [[ $direction == down ]] || return 1
     case "$relation" in
@@ -46,19 +51,41 @@ pg_operation_nowait_refusal() {
     'up:LOCK TABLE ONLY kaname.operations, ONLY kaname.delivery_protocol IN ACCESS EXCLUSIVE MODE NOWAIT;'|\
     'down:LOCK TABLE ONLY kaname.operations, ONLY kaname.delivery_protocol IN ACCESS EXCLUSIVE MODE NOWAIT;'|\
     'down:LOCK TABLE kaname.operations, kaname.delivery_protocol IN ACCESS EXCLUSIVE MODE NOWAIT;')
-      [[ $relation == operations || $relation == delivery_protocol ]] ;;
+      [[ $relation == operations || $relation == delivery_protocol ]] || return 1 ;;
     'down:LOCK TABLE kaname.operations, kaname.delivery_protocol, kaname.audit_outbox, kaname.audit_outbox_sink_deliveries, kaname.workload_siem_budget IN ACCESS EXCLUSIVE MODE NOWAIT;')
       [[ $migration == "${pg_invitation_registration_siem}_registration_siem" &&
-        $relation =~ ^(operations|delivery_protocol|audit_outbox|audit_outbox_sink_deliveries|workload_siem_budget)$ ]] ;;
-    'down:LOCK TABLE goose_db_version IN EXCLUSIVE MODE NOWAIT;') [[ $relation == goose_db_version ]] ;;
+        $relation =~ ^(operations|delivery_protocol|audit_outbox|audit_outbox_sink_deliveries|workload_siem_budget)$ ]] || return 1 ;;
+    'down:LOCK TABLE goose_db_version IN EXCLUSIVE MODE NOWAIT;') [[ $relation == goose_db_version ]] || return 1 ;;
     'down:LOCK TABLE ONLY kaname_reconcile.operation_transfer_receipt IN ACCESS EXCLUSIVE MODE NOWAIT;')
-      [[ $relation == operation_transfer_receipt ]] ;;
+      [[ $relation == operation_transfer_receipt ]] || return 1 ;;
     'down:LOCK TABLE ONLY kaname.operation_admissions, ONLY kaname.resource_mirror IN ACCESS EXCLUSIVE MODE NOWAIT;')
-      [[ $relation == operation_admissions || $relation == resource_mirror ]] ;;
+      [[ $relation == operation_admissions || $relation == resource_mirror ]] || return 1 ;;
     'down:LOCK TABLE ONLY kaname.operation_live_instances IN EXCLUSIVE MODE NOWAIT;')
-      [[ $relation == operation_live_instances ]] ;;
+      [[ $relation == operation_live_instances ]] || return 1 ;;
     *) return 1 ;;
   esac
+  printf '%s\n' "$relation"
+}
+
+pg_operation_down_lock_context() {
+  local log=$1 relation diagnostic
+  if relation=$(pg_operation_nowait_relation "$log" down); then
+    printf 'preflight_relation=%s' "$relation"
+    return
+  fi
+
+  # A relation named in a different statement is diagnostic only. Emit
+  # names from the migration and its bootstrap check without logging SQL.
+  local suffix=': ERROR: could not obtain lock on relation "([a-z_]+)" \(SQLSTATE 55P03\)$'
+  diagnostic=$(grep '^Error: ' "$log") || return
+  [[ $diagnostic != *$'\n'* && $diagnostic =~ $suffix ]] || return 1
+  relation=${BASH_REMATCH[1]}
+  case "$relation" in
+    operations|delivery_protocol|goose_db_version|operation_transfer_receipt|operation_admissions|\
+    resource_mirror|operation_live_instances|creation) ;;
+    *) relation=other ;;
+  esac
+  printf 'unclassified_relation=%s' "$relation"
 }
 
 pg_operation_predecessor_preserved() {

@@ -247,7 +247,7 @@ def test_active_active_keeps_one_build_and_six_kind_scenarios(own_job):
         assert f"python3 -B {script}" in check["run"].splitlines()
     assert check["run"].splitlines()[-2:] == [
         '"$RUNNER_TEMP/own-workflow-tests/bin/python" -B -m pytest -q -p no:cacheprovider \\',
-        "  tests/newman/scripts/own_collections_test.py tests/newman/scripts/binding_session_test.py tests/newman/scripts/binding_probe*test.py",
+        "  tests/newman/scripts/own_collections_test.py tests/newman/scripts/binding_session_test.py tests/newman/scripts/binding_probe*test.py tests/newman/scripts/pg_mixed_target_api_test.py tests/newman/scripts/binding_direct_test.py tests/newman/scripts/binding_cohort_test.py tests/newman/scripts/binding_commit_observer_test.py",
     ]
     kind = jobs("kaname-operator-e2e.yml")
     assert set(kind) == {"build", "kubernetes"}
@@ -255,7 +255,7 @@ def test_active_active_keeps_one_build_and_six_kind_scenarios(own_job):
     assert kind["kubernetes"]["strategy"]["matrix"] == {
         "profile": ["cnpg", "cnpg-ha", "external", "external-csi"]
     }
-    for command in ("test", "mixed-version", "legacy-upgrade", "invitation-upgrade", "role-output-upgrade"):
+    for command in ("test", "mixed-version", "legacy-upgrade", "invitation-upgrade", "role-output-upgrade", "target-project-upgrade"):
         call = f"operator/test/kind/product.sh {command} | python3 -u operator/test/kind/check-phases.py {command}"
         [step] = [s for s in kind["kubernetes"]["steps"] if call in s.get("run", "")]
         assert step["run"].strip().splitlines()[-2:] == ["set -o pipefail", call]
@@ -640,6 +640,21 @@ def test_active_active_keeps_one_build_and_six_kind_scenarios(own_job):
         "binding-project-projection-round-trips/grouped-212-to-208",
         "binding-project-projection-round-trips/grouped-212-to-188",
         "binding-project-projection-round-trips/independent-binding-readers",
+        "sealed-source-blocks-every-down/binding-target-project",
+        "execution-debt-blocks-every-down/binding-target-project",
+        "down-first/plain-213-to-212",
+        "down-first/plain-213-to-212/admission-first",
+        "down-first/grouped-213-to-208",
+        "down-first/grouped-213-to-208/admission-first",
+        "binding-target-project-round-trips",
+        "binding-target-project-round-trips/authority",
+        "binding-target-project-round-trips/authority/one-step",
+        "binding-target-project-round-trips/authority/grouped",
+        "binding-target-project-round-trips/plain-213-to-212",
+        "binding-target-project-round-trips/target-213-to-212",
+        "binding-target-project-round-trips/grouped-213-to-198",
+        "binding-target-project-round-trips/grouped-213-to-188",
+        "binding-target-project-round-trips/independent-binding-readers",
         "execution-debt-blocks-every-down/prior",
         "execution-debt-blocks-every-down/owned",
         "execution-debt-blocks-every-down/committed",
@@ -1140,7 +1155,55 @@ BINDING_PROJECTION_CASES = {
 }
 
 
+TARGET_PROJECT_CASES = {
+    "TestBindingTargetProjectEligibility": (
+        "scope anchor account status revocation delegation relation issuer wide no_target many_targets "
+        "other_type empty wildcard bad_name no_subject subjects class empty_subject all_users subject_id "
+        "role_id owner state empty_rules two_rules module resources verbs children creator labels "
+        "access_labels names mismatch"),
+    "TestBindingTargetProjectSelector": (
+        "role_id live arm object_types verbs_by_type resource_names container_type created_by_subject "
+        "match_labels match_access_labels"),
+    "TestBindingTargetProjectInventory": "",
+    "TestBindingTargetProjectCatalogStopsFullFallback": "before-capture before-writer extra-verb",
+    "TestBindingTargetProjectBudgetFailureClasses": "",
+    "TestBindingTargetProjectEmptyCensus": "",
+    "TestBindingTargetProjectPayloadBudget": "exact one_byte_over",
+    "TestBindingTargetProjectSharedBudget": " ".join(
+        name for mode in "point previous_catalog retained_coordinate missing_dependency".split()
+        for name in (mode, *(f"{mode}/{case}" for case in
+                            "one_read_short one_row_short go_source_limit prepare_one_read_remaining exact".split()))),
+    "TestBindingTargetProjectCatalog": (
+        "current previous older partial precursor missing unrecorded no_projection duplicate wrong_ledger "
+        "projection_missing projection_unrecorded one_row_short one_read_short historical confirm"),
+    "TestBindingTargetProjectFailure": (
+        "entry helper present partial missing_projection different_function routine code context cancel "
+        "rollback_failed"),
+    "TestBindingTargetProjectSQLCapture": (
+        "anchor anchor/first anchor/steady names names/first names/steady anchor/first/rejected "
+        "anchor/first/missing_object anchor/first/ledger_without_member"),
+    "TestBindingTargetProjectSQLMigration": "down up",
+    "TestBindingTargetProjectClaim": "anchor anchor/first anchor/steady names names/first names/steady",
+    "TestBindingTargetProjectFallback": (
+        "previous previous/rejected previous/missing_object previous/ledger_without_member "
+        "previous/mismatch previous/labels previous/other_verb previous/capability "
+        "current current/rejected current/missing_object current/ledger_without_member "
+        "current/mismatch current/labels current/other_verb current/capability"),
+    "TestBindingTargetProjectFullClaim": "first steady",
+    "TestBindingTargetProjectRollback": "before-capture before-writer",
+    "TestBindingTargetProjectChanges": (
+        "project-appears new-historical-coordinate owner-moves project-deleted project-recreated "
+        "target-changes role-changes subject-changes membership-changes membership-activates "
+        "independent-project 212-independent-project 212-target-changes"),
+    "TestBindingTargetProjectChangesClaimFence": (
+        "expired-lease taken-over-uuid wrong-generation new-work-while-held cancel-before-commit"),
+    "TestBindingTargetProjectChangesInactive": "suspended revoked binding-ttl",
+    "TestBindingTargetProjectChangesCommitReply": "",
+}
+
+
 BINDING_VERIFICATION_CASES = {
+    **TARGET_PROJECT_CASES,
     **BINDING_PROJECTION_CASES,
     "TestBindingProjectInviteConfirmationV3": "fresh_registration_and_confirmation invite_activation",
     "TestBindingIndependentEmailVerificationDuringSweep": "previous local global project",
@@ -1270,9 +1333,45 @@ def test_operation_upgrade_uses_the_actual_207_release():
         'echo "KANAME_OPERATION_PRODUCT_SHA=$KANAME_OPERATION_PRODUCT_SHA" >> "$GITHUB_ENV"',
     ]
     assert all(s["if"] == "matrix.profile == 'cnpg'" and not s.get("continue-on-error") for s in (download, load))
-    for phase in ("invitation-upgrade", "role-output-upgrade"):
+    for phase in ("invitation-upgrade", "role-output-upgrade", "target-project-upgrade"):
         [transition] = [s for s in cnpg if f"operator/test/kind/product.sh {phase}" in s.get("run", "")]
         assert cnpg.index(download) < cnpg.index(load) < cnpg.index(transition)
+
+
+def test_real_project_readers_and_prior_schema_are_distinct():
+    root = ROOT / ".github/workflows"
+    build = yaml.safe_load((root / "kaname-operator-images.yml").read_text())
+    checks = yaml.safe_load((root / "kaname-operator-e2e.yml").read_text())["jobs"]["kubernetes"]["steps"]
+    steps = build["jobs"]["build"]["steps"]
+    earlier = "dd99a629f8881626591606336994cb9747c866d6"
+    compatible = "87404e4295f98dea86ed25e43242dd2b1ee3abaf"
+    assert build["env"]["KANAME_PREVIOUS_PRODUCT_SHA"] == compatible
+    assert build["env"]["KANAME_TARGET_PROJECT_PREDECESSOR_SHA"] == earlier
+    for mode, path, var in (
+            ("", "previous-product", "KANAME_PREVIOUS_PRODUCT_SHA"),
+            (" target-project", "target-project-predecessor", "KANAME_TARGET_PROJECT_PREDECESSOR_SHA")):
+        marker = "kaname-" + path + "-${{ github.sha }}"
+        directory = "${{ runner.temp }}/kaname-" + path + "/"
+        [checkout] = [s for s in steps if s.get("with", {}).get("path") == ".kind-" + path]
+        [image] = [s for s in steps if s.get("run") == "bash operator/test/kind/previous-image.sh build" + mode]
+        [upload] = [s for s in steps if s.get("with", {}).get("name") == marker]
+        [download] = [s for s in checks if s.get("with", {}).get("name") == marker]
+        [verify] = [s for s in checks if "bash operator/test/kind/previous-image.sh load" + mode in s.get("run", "").splitlines()]
+        assert checkout["with"]["ref"] == "${{ env." + var + " }}"
+        assert checkout["with"]["persist-credentials"] is False
+        assert steps.index(checkout) < steps.index(image) < steps.index(upload)
+        assert checks.index(download) < checks.index(verify)
+        assert upload["with"]["if-no-files-found"] == "error"
+        assert upload["with"]["path"] == download["with"]["path"] == directory
+        assert all(not s.get("continue-on-error") and "if" not in s for s in (checkout, image, upload))
+        assert all(not s.get("continue-on-error") and s["if"] == "matrix.profile == 'cnpg'" for s in (download, verify))
+        action = "target-project-upgrade" if mode else "mixed-version"
+        if mode:
+            assert verify["env"][var] == earlier
+        assert verify["run"].splitlines() == [
+            "bash operator/test/kind/previous-image.sh load" + mode, "set -o pipefail",
+            f"operator/test/kind/product.sh {action} | python3 -u operator/test/kind/check-phases.py {action}",
+        ]
 
 
 def test_role_outputs_use_real_images_in_existing_jobs(own_job):
@@ -1615,6 +1714,7 @@ def test_binding_verification_wiring_rejects_disabled_checks(own_job, mutation):
     ("missing", "TestBindingProjectInviteConfirmationV3/invite_activation"),
     ("nested-skip", "TestBindingProjectAccountCreateKeepsIndependentSweep/FULL/extra"),
     ("go-failed", "TestBindingVerificationSharedBudget"),
+    ("go-failed", "TestBindingTargetProjectSharedBudget"),
     ("go-failed", "TestBindingVerificationWitnessUpdateShape"),
     ("wrong-log", "TestBindingVerificationSharedBudget/local"),
     ("wrong-log", "TestBindingVerificationWitnessUpdateShape/no_rows"),
@@ -1649,6 +1749,10 @@ def test_binding_verification_wiring_rejects_disabled_checks(own_job, mutation):
     ("missing", "TestBindingFullPublicationRefusesIntersectingDependencies/shared_group"),
     *(("missing", name) for parent, children in BINDING_PROJECTION_CASES.items()
       for name in (parent, *(f"{parent}/{child}" for child in children.split()))),
+    *(("missing", name) for parent, children in TARGET_PROJECT_CASES.items()
+      for name in (parent, *(f"{parent}/{child}" for child in children.split()))),
+    ("nested-skip", "TestBindingTargetProjectChanges/owner-moves"),
+    ("wrong-log", "TestBindingTargetProjectClaim/names/steady"),
     ("nested-skip", "TestBindingProjectRejectedProjection/v5_continues/steady"),
     ("nested-skip", "TestBindingProjectionBudget/projection-one-read-short"),
     ("wrong-log", "TestBindingProjectRejectedProjection/v4_conflicts/first"),
@@ -1656,17 +1760,20 @@ def test_binding_verification_wiring_rejects_disabled_checks(own_job, mutation):
 ])
 def test_binding_verification_step_requires_real_pass_lines(own_job, tmp_path, verdict, test_name):
     step = required_binding_verification_step(own_job)
-    result, groups = exercise_pg_pair(step, tmp_path, BINDING_VERIFICATION_CASES, verdict, test_name, "12m")
+    result, groups = exercise_pg_groups(step, tmp_path, BINDING_VERIFICATION_CASES, verdict, test_name, "12m", 3)
     if verdict in ("wrong-binary", "wrong-target", "missing-target"):
         assert "C06" in result.stderr
-    left, right = sorted(groups, key=lambda cases: "TestBindingVerificationSharedBudget" in cases)
+    target, = [group for group in groups if "TestBindingTargetProjectClaim" in group]
+    assert set(target) == TARGET_PROJECT_CASES.keys()
+    left, right = sorted((group for group in groups if group is not target),
+                         key=lambda cases: "TestBindingVerificationSharedBudget" in cases)
     assert "TestBindingVerificationWitnessUpdateShape" in left
     assert "TestBindingProjectAccountCreateKeepsIndependentSweep" in left
     assert set(left) & BINDING_PROJECTION_CASES.keys() == {
         "TestBindingProjectRejectedProjection", "TestBindingProjectionCapability",
     }
     if verdict == "go-failed":
-        statuses = "7 and 0" if test_name in left else "0 and 7"
+        statuses = "7, 0 and 0" if test_name in left else "0, 7 and 0" if test_name in right else "0, 0 and 7"
         assert f"exit codes {statuses}" in result.stdout
     if verdict in ("missing", "wrong-log"):
         assert f"Нет PASS для {test_name}" in result.stderr
@@ -1714,6 +1821,10 @@ def test_binding_verification_step_requires_real_pass_lines(own_job, tmp_path, v
     ("missing", "TestBindingEmptyAccountFullTakeover"),
     ("missing", "TestBindingEmptyAccountFinalizeIsAtomicInSavepoint"),
     ("missing", "TestBindingEmptyAccountP8RepairsMissingTuple"),
+    ("missing", "TestBindingEmptyAccountP8RepairsMissingTuple/missing-tuple"),
+    ("missing", "TestBindingEmptyAccountP8RepairsMissingTuple/logical-restore-acl"),
+    ("missing", "TestBindingEmptyAccountP8RepairsMissingTuple/logical-restore-acl/source"),
+    ("missing", "TestBindingEmptyAccountP8RepairsMissingTuple/logical-restore-acl/restored"),
     ("missing", "TestReconcileAttemptsMigrationRoundTrip"),
     ("missing", "TestBindingWorkersActiveActive"),
 ])
@@ -1733,6 +1844,8 @@ def test_active_active_pg_waits_for_both_databases(own_job, tmp_path, verdict, t
         ),
         "TestBindingStageSessionCleanup": "reuse reset-error reset-timeout cancel-during-reset commit-error early-return queued-empty queued-missing",
         "TestBindingEmptyAccountMigrationReceiptAndRealWrite": "up-between-rr-reads down-between-rr-reads real-write empty down re-up damaged",
+        "TestBindingEmptyAccountP8RepairsMissingTuple": (
+            "missing-tuple logical-restore-acl logical-restore-acl/source logical-restore-acl/restored"),
         "TestBindingRegistrationCommitObserver": "rollback delivery other-transaction session-subtransaction audit-subtransaction duplicate async selector-role root-waits",
         "TestBindingStageOneSlotAndSaturatedPoolCompleteOrCancelWithoutLeaks":
             "one-slot two-saturated-slots cancel-saturated-slots",
@@ -1748,7 +1861,7 @@ def test_active_active_pg_waits_for_both_databases(own_job, tmp_path, verdict, t
         "TestExpiryAttemptsShareAndFenceWithdrawal": "staged legacy",
         "TestOAuthQuotaActiveActive": "replicas=1 replicas=3 replicas=5",
     })
-    result, groups = exercise_pg_pair(dict(step, run=script), tmp_path, cases, verdict, test_name, "14m")
+    result, groups = exercise_pg_groups(dict(step, run=script), tmp_path, cases, verdict, test_name, "14m", 2)
     schema, runtime = sorted(groups, key=lambda cases: "TestBindingStageSessionCleanup" in cases)
     assert "TestBindingEmptyAccountMigrationReceiptAndRealWrite" in schema
     assert "TestBindingEmptyAccountReceiptWaitAndTakeover" in runtime
@@ -1762,7 +1875,7 @@ def test_active_active_pg_waits_for_both_databases(own_job, tmp_path, verdict, t
         assert f"exit codes {statuses}" in result.stdout
 
 
-def exercise_pg_pair(step, tmp_path, cases, verdict, test_name, timeout):
+def exercise_pg_groups(step, tmp_path, cases, verdict, test_name, timeout, processes):
     go = tmp_path / "go"
     go.write_text(f"#!{sys.executable} -B\n" + """\
 import json
@@ -1777,11 +1890,11 @@ fixture = json.loads((temp / "fixture.json").read_text())
 pattern = re.compile(sys.argv[-1])
 (temp / f"go-args-{os.getpid()}").write_text(json.dumps(sys.argv[1:]))
 
-# Both go invocations must start before either can report a result.
+# Every group must start before any group can report a result.
 deadline = time.monotonic() + 5
-while len(list(temp.glob("go-args-*"))) < 2:
+while len(list(temp.glob("go-args-*"))) < fixture["processes"]:
     if time.monotonic() >= deadline:
-        sys.exit("Expected two concurrent go test processes")
+        sys.exit("Expected concurrent go test processes")
     time.sleep(0.01)
 
 verdict, target = fixture["verdict"], fixture["target"]
@@ -1823,7 +1936,9 @@ if target is not None and pattern.fullmatch(target.split("/")[0]):
         name for parent, children in cases.items()
         for name in (parent, *(f"{parent}/{child}" for child in children.split()))
     ]
-    (tmp_path / "fixture.json").write_text(json.dumps({"names": names, "verdict": verdict, "target": test_name}))
+    (tmp_path / "fixture.json").write_text(json.dumps({
+        "names": names, "verdict": verdict, "target": test_name, "processes": processes,
+    }))
 
     result = subprocess.run(
         ["bash"], input=step["run"], text=True, capture_output=True, cwd=ROOT, timeout=20,
@@ -1833,17 +1948,17 @@ if target is not None and pattern.fullmatch(target.split("/")[0]):
     expected = {"complete": 0, "go-failed": 7}.get(verdict, 1)
     assert result.returncode == expected, (result.stdout, result.stderr)
     invocations = list(tmp_path.glob("go-args-*"))
-    assert len(invocations) == 2
+    assert len(invocations) == processes
     case_lists = []
     for invocation in invocations:
         *options, pattern = json.loads(invocation.read_text())
         assert options == ["test", "-count=1", f"-timeout={timeout}", "-v", "./internal/repo/kaname/pg", "-run"]
         assert pattern.startswith("^(") and pattern.endswith(")$")
         case_lists.append(pattern[2:-2].split("|"))
-    left, right = case_lists
-    assert left and right and all(left) and all(right)
-    assert len(left + right) == len(set(left + right)) == len(cases)
-    assert set(left + right) == cases.keys()
+    assert all(group and all(group) for group in case_lists)
+    selected = [name for group in case_lists for name in group]
+    assert len(selected) == len(set(selected)) == len(cases)
+    assert set(selected) == cases.keys()
     return result, case_lists
 
 

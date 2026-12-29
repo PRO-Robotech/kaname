@@ -633,6 +633,8 @@ source "$fixtures/pg-operation-restore.sh"
 source "$fixtures/pg-operation-ha.sh"
 source "$fixtures/pg-ha.sh"
 source "$fixtures/pg-mixed.sh"
+# shellcheck source=operator/test/kind/pg-target-project-upgrade.sh
+source "$fixtures/pg-target-project-upgrade.sh"
 source "$fixtures/pg-legacy.sh"
 source "$fixtures/pg-invitation.sh"
 source "$fixtures/pg-operation-upgrade.sh"
@@ -680,11 +682,12 @@ case "${1:-}" in
     ;;
   lifecycle) verify_lifecycle ;;
   mixed-version) pg_verify_mixed_version ;;
+  target-project-upgrade) pg_verify_target_project_upgrade ;;
   legacy-upgrade) pg_verify_legacy_upgrade ;;
   invitation-upgrade) pg_verify_invitation_upgrade ;;
   role-output-upgrade) pg_verify_role_output_upgrade ;;
   tls) verify_tls_lifecycle ;;
   diagnostics) diagnostics ;;
   manifest) installation ;;
-  *) echo "Usage: $0 install|deploy|assert|bundle|test|binding-distribution|binding-throughput|lifecycle|mixed-version|legacy-upgrade|invitation-upgrade|role-output-upgrade|tls|diagnostics|manifest" >&2; exit 2 ;;
+  *) echo "Usage: $0 install|deploy|assert|bundle|test|binding-distribution|binding-throughput|lifecycle|mixed-version|target-project-upgrade|legacy-upgrade|invitation-upgrade|role-output-upgrade|tls|diagnostics|manifest" >&2; exit 2 ;;
 esac

@@ -67,6 +67,14 @@ compare_migrations() {
     printf 'Expected the exact 198-file prefix, the immutable invitation delivery, registration order and registration carrier migrations, and the ordered suffix without gaps.\n' >&2
     return 1
   fi
+  if [[ $mode == target-project ]]; then
+    if [[ $(wc -l < "$old") == 212 && $(wc -l < "$current") == 213 ]] &&
+      verify_invitation_suffix "$current" && head -n 212 "$current" | cmp -s "$old" -; then
+      return 0
+    fi
+    printf 'Target project upgrade requires the exact 212-file prefix and its 213th successor.\n' >&2
+    return 1
+  fi
   if [[ $mode == legacy ]]; then
     compare_legacy_migrations "$old" "$current" && return 0
     printf 'Legacy upgrade requires the exact 188-file prefix followed by delivery_protocol.\n' >&2
@@ -122,7 +130,7 @@ invitation_migration_head() {
 # A successful Go invocation with an empty or skipped selection is insufficient.
 previous_reader_result() {
   # Bind both lists together. On jq 1.7, an ungrouped `as` binds only the right operand of `+`.
-  jq -sr --argjson project_v3 "$1" '
+  jq -sr --argjson project_v3 "$1" --argjson project_v5 "${2:-false}" '
     ([ "TestBindingDeltaCapabilityBudget", "TestBindingDeltaCapabilityBudget/project",
       "TestBindingDeltaCapabilityBudget/project/exact", "TestBindingDeltaCapabilityBudget/project/one_row_short",
       "TestBindingDeltaCapabilityBudget/account", "TestBindingDeltaCapabilityBudget/account/exact",
@@ -130,7 +138,13 @@ previous_reader_result() {
       "TestBindingInviteConfirmationMigrationErrors/missing-internal-function",
       "TestBindingInviteConfirmationMigrationErrors/execute-revoked" ] +
     (if $project_v3 then ["TestBindingProjectV3KindAck",
-      "TestBindingProjectV3KindAck/selector", "TestBindingProjectV3KindAck/p8"] else [] end)) as $required
+      "TestBindingProjectV3KindAck/selector", "TestBindingProjectV3KindAck/p8"] else [] end) +
+    (if $project_v5 then ["TestBindingProjectionCaptureAndReplay",
+      "TestBindingProjectionCaptureAndReplay/previous", "TestBindingProjectionCaptureAndReplay/narrow_project",
+      "TestBindingProjectionCaptureAndReplay/attested_project", "TestBindingProjectionCaptureAndReplay/account",
+      "TestBindingProjectionCaptureAndReplay/inconsistent_attestation",
+      "TestBindingTargetProjectFullClaim", "TestBindingTargetProjectFullClaim/first",
+      "TestBindingTargetProjectFullClaim/steady"] else [] end)) as $required
     | [.[] | select(.Action=="pass" and .Test!=null) | .Test] as $seen
     | [.[] | select(.Action=="fail" or .Action=="skip") | .Test] as $rejected
     | if length==0 then "empty"
@@ -146,10 +160,15 @@ previous_reader_result() {
 }
 
 verify_previous_reader() (
-  local previous=$1 manifest=$2 result status=0 project_v3=false fixture_dir='' overlay='' checkout target
+  local previous=$1 manifest=$2 result status=0 project_v3=false project_v5=false fixture_dir='' overlay='' checkout target
   local pattern='BindingDeltaCapabilityBudget|BindingInviteConfirmationMigrationErrors'
   local -a options=()
-  if [[ $(wc -l < "$manifest") == 212 ]] && verify_invitation_suffix "$manifest"; then
+  local count
+  count=$(wc -l < "$manifest") || return
+  if (( count == 212 || count == 213 )); then
+    verify_invitation_suffix "$manifest" || return
+  fi
+  if (( count == 212 )); then
     project_v3=true
     pattern+='|BindingProjectV3KindAck'
     fixture_dir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd) || return
@@ -164,12 +183,15 @@ verify_previous_reader() (
     jq -n --arg target "$target" --arg source "$fixture_dir/testdata/pg-project-v3-kind-ack_test.go" \
       '{Replace:{($target):$source}}' > "$overlay" || return
     options=(-overlay "$overlay")
+  elif (( count == 213 )); then
+    project_v5=true
+    pattern+='|BindingProjectionCaptureAndReplay|BindingTargetProjectFullClaim'
   fi
   # Preserve the producer failure even if its last complete line was a pass.
   # Print only the fixed test names and outcome, never raw database messages.
   result=$(KANAME_REQUIRE_INTEGRATION=1 KANAME_C08_PROJECT_FIXTURES="$fixture_dir" GOWORK=off \
       go -C "$previous" test -mod=readonly -count=1 -timeout=6m -json "${options[@]}" \
-      -run "^Test($pattern)$" ./internal/repo/kaname/pg | previous_reader_result "$project_v3") || status=$?
+      -run "^Test($pattern)$" ./internal/repo/kaname/pg | previous_reader_result "$project_v3" "$project_v5") || status=$?
   printf 'C08 previous reader exit=%d result=%s\n' "$status" "${result:-invalid}" >&2
   [[ $status == 0 && $result == pass ]] || return 1
   test -z "$(git -C "$previous" status --porcelain)" || return 1
@@ -206,6 +228,8 @@ load_previous() {
     test "${pair[1]}" = "${KANAME_ROLE_OUTPUT_PRODUCT_SHA:?}"
   elif [[ $mode == operation ]]; then
     test "${pair[1]}" = "${KANAME_OPERATION_PRODUCT_SHA:?}"
+  elif [[ $mode == target-project ]]; then
+    test "${pair[1]}" = "${KANAME_TARGET_PROJECT_PREDECESSOR_SHA:?}"
   fi
   test -s "$artifact/migrations.txt"
   migration_manifest . "$GITHUB_SHA" | cmp -s "$artifact/migrations.txt" -
@@ -229,6 +253,7 @@ if [[ ${BASH_SOURCE[0]} == "$0" ]]; then
         invitation) readonly name=kaname-invitation-product ;;
         role-output) readonly name=kaname-role-output-product ;;
         operation) readonly name=kaname-operation-product ;;
+        target-project) readonly name=kaname-target-project-predecessor ;;
         *) exit 2 ;;
       esac
       readonly artifact="${RUNNER_TEMP:?}/$name"
@@ -239,6 +264,7 @@ if [[ ${BASH_SOURCE[0]} == "$0" ]]; then
         build:invitation) build_previous ".kind-invitation-product" "${KANAME_INVITATION_PRODUCT_SHA:?}" ;;
         build:role-output) build_previous ".kind-role-output-product" "${KANAME_ROLE_OUTPUT_PRODUCT_SHA:?}" ;;
         build:operation) build_previous ".kind-operation-product" "${KANAME_OPERATION_PRODUCT_SHA:?}" ;;
+        build:target-project) build_previous ".kind-target-project-predecessor" "${KANAME_TARGET_PROJECT_PREDECESSOR_SHA:?}" ;;
         load:*) load_previous ;;
       esac
       ;;

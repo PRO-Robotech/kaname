@@ -94,13 +94,14 @@ pg_mixed_account_binding_workers() {
 }
 
 pg_mixed_account_binding_read() {
-  local uid=$1 image=$2 sha=$3 image_id=$4 binding=$5 prior=$6 phase=$7
+  local uid=$1 image=$2 sha=$3 image_id=$4 binding=$5 prior=$6 phase=$7 previous_path=${8:-legacy}
   local path workers requested receipt started submitted deadline confirmed
   case "$phase" in
-    previous_only|rollback) path=legacy ;;
+    previous_only|rollback) path=$previous_path ;;
     upgrade|restored) path=fast ;;
     *) return 1 ;;
   esac
+  [[ $path == legacy || $path == fast ]] || return 1
   workers=$(pg_mixed_account_binding_workers "$uid" "$image" "$sha" "$image_id") || return
   started=$(pg_project_clock_ns) || return
   deadline=$((started+75000000000))

@@ -2308,6 +2308,21 @@ jobs:
                                binding-project-projection-round-trips/grouped-212-to-208
                                binding-project-projection-round-trips/grouped-212-to-188
                                binding-project-projection-round-trips/independent-binding-readers
+                               sealed-source-blocks-every-down/binding-target-project
+                               execution-debt-blocks-every-down/binding-target-project
+                               down-first/plain-213-to-212
+                               down-first/plain-213-to-212/admission-first
+                               down-first/grouped-213-to-208
+                               down-first/grouped-213-to-208/admission-first
+                               binding-target-project-round-trips
+                               binding-target-project-round-trips/authority
+                               binding-target-project-round-trips/authority/one-step
+                               binding-target-project-round-trips/authority/grouped
+                               binding-target-project-round-trips/plain-213-to-212
+                               binding-target-project-round-trips/target-213-to-212
+                               binding-target-project-round-trips/grouped-213-to-198
+                               binding-target-project-round-trips/grouped-213-to-188
+                               binding-target-project-round-trips/independent-binding-readers
                                execution-debt-blocks-every-down/prior
                                execution-debt-blocks-every-down/owned
                                execution-debt-blocks-every-down/committed)
@@ -2670,6 +2685,9 @@ jobs:
           for mode in rollback delivery other-transaction session-subtransaction audit-subtransaction duplicate async selector-role root-waits; do
             grep -Fq -- "--- PASS: TestBindingRegistrationCommitObserver/$mode (" "$log"
           done
+          for mode in missing-tuple logical-restore-acl logical-restore-acl/source logical-restore-acl/restored; do
+            grep -Fq -- "--- PASS: TestBindingEmptyAccountP8RepairsMissingTuple/$mode (" "$log"
+          done
           for mode in up-between-rr-reads down-between-rr-reads real-write empty down re-up damaged; do
             grep -Fq -- "--- PASS: TestBindingEmptyAccountMigrationReceiptAndRealWrite/$mode (" "$schema_log"
           done
@@ -2712,8 +2730,7 @@ jobs:
         run: |
           set -euo pipefail
           # Каждый процесс поднимает свою PostgreSQL в TestMain.
-          # Исходные группы по замерам занимают около 380 с каждая.
-          # Слева две широкие фикстуры v4/v5, справа по одной на бюджет, аренду и откат.
+          # У отдельной группы 213 собственная схема для Down и проверки границ бюджета.
           left_cases=(
             TestBindingProjectRejectedProjection
             TestBindingProjectionCapability
@@ -2759,6 +2776,28 @@ jobs:
             TestBindingFullPublicationMixedInterval
             TestBindingPublicationFullMigrationRoundTrip
           )
+          target_cases=(
+            TestBindingTargetProjectBudgetFailureClasses
+            TestBindingTargetProjectCatalog
+            TestBindingTargetProjectCatalogStopsFullFallback
+            TestBindingTargetProjectChanges
+            TestBindingTargetProjectChangesClaimFence
+            TestBindingTargetProjectChangesCommitReply
+            TestBindingTargetProjectChangesInactive
+            TestBindingTargetProjectClaim
+            TestBindingTargetProjectEligibility
+            TestBindingTargetProjectEmptyCensus
+            TestBindingTargetProjectFailure
+            TestBindingTargetProjectFallback
+            TestBindingTargetProjectFullClaim
+            TestBindingTargetProjectInventory
+            TestBindingTargetProjectPayloadBudget
+            TestBindingTargetProjectRollback
+            TestBindingTargetProjectSQLCapture
+            TestBindingTargetProjectSQLMigration
+            TestBindingTargetProjectSelector
+            TestBindingTargetProjectSharedBudget
+          )
           run_cases() {
             local log=$1 pattern
             shift
@@ -2768,23 +2807,29 @@ jobs:
 
           left_log="$RUNNER_TEMP/kaname-binding-verification-left.log"
           right_log="$RUNNER_TEMP/kaname-binding-verification-right.log"
+          target_log="$RUNNER_TEMP/kaname-binding-verification-target.log"
           run_cases "$left_log" "${left_cases[@]}" &
           left_pid=$!
           run_cases "$right_log" "${right_cases[@]}" &
           right_pid=$!
+          run_cases "$target_log" "${target_cases[@]}" &
+          target_pid=$!
+          target=0
           left=0
           right=0
           wait "$left_pid" || left=$?
           wait "$right_pid" || right=$?
-          printf 'PostgreSQL checks completed with exit codes %s and %s\n' "$left" "$right"
-          for log in "$left_log" "$right_log"; do
+          wait "$target_pid" || target=$?
+          printf 'PostgreSQL checks completed with exit codes %s, %s and %s\n' "$left" "$right" "$target"
+          for log in "$left_log" "$right_log" "$target_log"; do
             printf '\n%s\n' "${log##*/}"
             cat "$log"
           done
           test "$left" -eq 0 || exit "$left"
           test "$right" -eq 0 || exit "$right"
+          test "$target" -eq 0 || exit "$target"
 
-          for log in "$left_log" "$right_log"; do
+          for log in "$left_log" "$right_log" "$target_log"; do
             if grep -Eq '^[[:space:]]*--- SKIP:' "$log"; then
               echo "Проверки подтверждения адреса, публикации проекта и создания аккаунта содержат пропуск в ${log##*/}" >&2
               exit 1
@@ -2797,6 +2842,10 @@ jobs:
           done
           for name in "${right_cases[@]}"; do
             case_logs[$name]=$right_log
+          done
+
+          for name in "${target_cases[@]}"; do
+            case_logs[$name]=$target_log
           done
 
           require_pass() {
@@ -2817,7 +2866,7 @@ jobs:
             done
           }
 
-          require_pass "${left_cases[@]}" "${right_cases[@]}"
+          require_pass "${left_cases[@]}" "${right_cases[@]}" "${target_cases[@]}"
           require_subtests TestBindingProjectionCapability previous complete partial_projection missing_invite changed_invite \
             missing_creation
           require_subtests TestBindingProjectionCaptureAndReplay previous narrow_project attested_project account \
@@ -2826,6 +2875,40 @@ jobs:
             projection-one-read-short
           require_subtests TestBindingProjectionLease expired_at_commit takeover_before_rebase intersecting_project
           require_subtests TestBindingProjectionRollback before-capture before-writer
+          require_subtests TestBindingTargetProjectEligibility scope anchor account status revocation delegation \
+            relation issuer wide no_target many_targets other_type empty wildcard bad_name no_subject subjects \
+            class empty_subject all_users subject_id role_id owner state empty_rules two_rules module resources \
+            verbs children creator labels access_labels names mismatch
+          require_subtests TestBindingTargetProjectSelector role_id live arm object_types verbs_by_type \
+            resource_names container_type created_by_subject match_labels match_access_labels
+          require_subtests TestBindingTargetProjectCatalog current previous older partial precursor missing \
+            unrecorded no_projection duplicate wrong_ledger projection_missing projection_unrecorded \
+            one_row_short one_read_short historical confirm
+          require_subtests TestBindingTargetProjectFailure entry helper present partial missing_projection \
+            different_function routine code context cancel rollback_failed
+          require_subtests TestBindingTargetProjectSQLCapture anchor anchor/first anchor/steady names names/first \
+            names/steady anchor/first/rejected anchor/first/missing_object anchor/first/ledger_without_member
+          require_subtests TestBindingTargetProjectSQLMigration down up
+          require_subtests TestBindingTargetProjectClaim anchor anchor/first anchor/steady names names/first \
+            names/steady
+          require_subtests TestBindingTargetProjectFallback previous previous/rejected previous/missing_object \
+            previous/ledger_without_member previous/mismatch previous/labels previous/other_verb \
+            previous/capability current current/rejected current/missing_object current/ledger_without_member \
+            current/mismatch current/labels current/other_verb current/capability
+          require_subtests TestBindingTargetProjectFullClaim first steady
+          require_subtests TestBindingTargetProjectPayloadBudget exact one_byte_over
+          require_subtests TestBindingTargetProjectCatalogStopsFullFallback before-capture before-writer extra-verb
+          for mode in point previous_catalog retained_coordinate missing_dependency; do
+            require_pass "TestBindingTargetProjectSharedBudget/$mode"
+            require_subtests "TestBindingTargetProjectSharedBudget/$mode" one_read_short one_row_short go_source_limit prepare_one_read_remaining exact
+          done
+          require_subtests TestBindingTargetProjectRollback before-capture before-writer
+          require_subtests TestBindingTargetProjectChanges project-appears new-historical-coordinate owner-moves \
+            project-deleted project-recreated target-changes role-changes subject-changes membership-changes \
+            membership-activates independent-project 212-independent-project 212-target-changes
+          require_subtests TestBindingTargetProjectChangesClaimFence expired-lease taken-over-uuid \
+            wrong-generation new-work-while-held cancel-before-commit
+          require_subtests TestBindingTargetProjectChangesInactive suspended revoked binding-ttl
           require_subtests TestBindingProjectRejectedProjection v4_conflicts v4_conflicts/first v4_conflicts/steady \
             v5_continues v5_continues/first v5_continues/steady v5_continues/existing_foreign_verification \
             v5_continues/binding_subject_verification

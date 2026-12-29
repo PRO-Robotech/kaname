@@ -7,24 +7,32 @@
 source "$fixtures/pg-recovery-account-create.sh"
 
 pg_mixed_account_create_boundary() {
-  local schema=$1 count projection_acl=''
+  local schema=$1 count projection_acl='' target_project_acl=''
   case "$schema" in
     20261228044323) count=207 ;;
     20261228044326) count=208 ;;
     20261228044329) count=209 ;;
     20261228044332) count=210 ;;
     20261228044335) count=211 ;;
-    20261228044338)
+    20261228044338|20261229001342)
       count=212
+      if [[ $schema == 20261229001342 ]]; then
+        count=213
+        target_project_acl="AND bool_or(version_id=20261228044338)"
+      fi
       projection_acl="AND has_function_privilege('kaname_runtime',to_regprocedure(
         'kaname.authority_binding_stage_rebase_publication_v5(text,text[],jsonb,bigint,uuid,integer,integer)'), 'EXECUTE')"
       ;;
     *) return 1 ;;
   esac
+  if [[ $schema == 20261229001342 ]]; then
+    pg_invitation_target_project_catalog "$schema" pg_admin >/dev/null || return
+  fi
   pg_admin "SELECT pg_current_snapshot()::text
     WHERE (SELECT is_applied FROM public.goose_db_version WHERE version_id=20261228044317 ORDER BY id DESC LIMIT 1)
       AND (SELECT count(*)=$count AND max(version_id)=$schema
            AND bool_or(version_id=20261228044320) AND bool_or(version_id=20261228044323)
+           $target_project_acl
            FROM public.goose_db_version WHERE is_applied AND version_id>0)
       AND has_function_privilege('kaname_runtime',to_regprocedure(
         'kaname.authority_binding_stage_rebase_publication_v2(text,text[],jsonb,bigint,uuid,integer,integer)'), 'EXECUTE')
