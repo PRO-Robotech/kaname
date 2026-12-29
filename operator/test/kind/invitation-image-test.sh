@@ -235,7 +235,7 @@ for change in \
 done
 
 if [[ $(wc -l < "$temp/current") == 213 ]]; then
-  mode=target-project
+  mode="target-project"
   compare_migrations "$temp/projection" "$temp/current"
   reject_pair "$temp/current" "$temp/current" already-upgraded
   reject_pair "$temp/empty-account" "$temp/current" missing-predecessor
