@@ -90,7 +90,7 @@ def _measurement_routes(measurements, plan, version, before, after):
     replacement_routes = [new, *first[1:]]
     expected = [first] + [replacement_routes] * (len(phases) - 1)
     for step, routes in zip(measurements, expected):
-        if version == 2 or "route_pods" in step:
+        if version >= 2 or "route_pods" in step:
             _require(step.get("route_pods") == routes, "measurement route order")
     return [routes.copy() for routes in expected]
 
@@ -100,11 +100,11 @@ def verify_topology(report, *, plan, images) -> list[list[str]]:
 
     Scale reports return an empty list. Version 1 overwrote the explicit route
     list with statistics, so its routes are recovered from the verified resource
-    order and the unique replacement. Version 2 must publish the explicit list.
+    order and the unique replacement. Versions 2 and 3 must publish the explicit list.
     The caller provides the validated plan and independently verified image IDs.
     """
     version = report.get("schema_version") if type(report) is dict else None
-    _require(type(version) is int and version in (1, 2), "schema version")
+    _require(type(version) is int and version in (1, 2, 3), "schema version")
     _require(type(plan.replicas) is int and plan.replicas in (1, 3, 5)
              and (plan.series != "scale" or plan.replicas == 5), "planned replica count")
     _images(report, images)

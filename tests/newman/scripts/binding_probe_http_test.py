@@ -208,6 +208,8 @@ class OpenWire(Wire):
         self.writes = {}
         self.requests_prepared = {}
         self.binding_lookups = []
+        self.warmup_calls = []
+        self.before_warmup_response = lambda: None
 
     def binding_for(self, operation, index, deadline):
         self.binding_lookups.append((operation, index, deadline))
@@ -230,14 +232,21 @@ class OpenWire(Wire):
             def send(self, index):
                 wire.writes[index] = time.monotonic_ns()
 
+            def getresponse(self):
+                if not wire.measuring:
+                    wire.before_warmup_response()
+                return super().getresponse()
+
         connection = TimedConnection(self, host, port, context)
         self.connections.append(connection)
         return connection
 
     def exchange(self, conn, method, path, body, headers):
-        if not self.measuring:
+        if not self.measuring and method == "GET":
             entry = next(entry for entry in self.entries if path.endswith(entry["project_id"]))
             owner = headers["Authorization"] == "Bearer " + entry["owner_token"]
+            with self.lock:
+                self.warmup_calls.append((owner, conn.port, conn.requests, time.monotonic_ns()))
             return (200, project(entry)) if owner else (403, {"code": 7})
         return super().exchange(conn, method, path, body, headers)
 
@@ -354,11 +363,83 @@ class HttpTest(unittest.TestCase):
         with patch.object(probe, "HTTPSConnection", side_effect=wire.connection):
             _, rows = probe.run_http(self.env, [SimpleNamespace(own="https://localhost:19001")],
                                      wire.entries, 1, timeout=.3, strict_p12=True, cold=True, begin_window=begin,
-                                     operation_ids=ids, binding_for=wire.binding_for)
+                                     operation_ids=ids, binding_for=wire.binding_for,
+                                     warmup_deadline=time.monotonic() + 1)
+        self.assertFalse(wire.warmup_calls)
         self.assertEqual(ids, [resource("iop", 0)])
         self.assertNotIn(ids[0], json.dumps(rows))
         self.assertIn("receipt", rows[0])
         self.assertEqual(rows[0]["errors"], {})
+
+    def test_strict_warmup_quota_spans_pools_and_replica_forwards(self):
+        wire = OpenWire(make_entries(6, shared_role=True))
+        fronts = [SimpleNamespace(own=f"https://localhost:{port}") for port in (19001, 19010)]
+        begin = Mock(side_effect=lambda *_: setattr(wire, "measuring", True))
+        with (patch.object(probe, "HTTPSConnection", side_effect=wire.connection),
+              patch.object(probe, "OPEN_LANES_PER_PHASE", 2),
+              patch.object(probe, "OPEN_START_LEAD_NS", 10_000_000)):
+            _, rows = probe.run_http(self.env, fronts, wire.entries, 50, timeout=.2,
+                                     strict_p12=True, begin_window=begin, binding_for=wire.binding_for,
+                                     warmup_deadline=time.monotonic() + 3)
+        owner_reads = [(port, at) for owner, port, _, at in wire.warmup_calls if owner]
+        self.assertEqual(len(owner_reads), 14)
+        self.assertEqual(len(wire.warmup_calls), 20)
+        self.assertEqual(len({port for port, _ in owner_reads}), 2)
+        owner_times = [at for _, at in owner_reads]
+        interval_ns = fixture.P12_READ_INTERVAL * probe.NS_PER_SECOND
+        self.assertTrue(all(later - earlier >= interval_ns for earlier, later in zip(owner_times, owner_times[1:])))
+        self.assertTrue(all(row["errors"] == {} for row in rows))
+        begin.assert_called_once()
+
+    def test_strict_warmup_deadline_stops_queued_reads_after_slow_gets(self):
+        wire = OpenWire(make_entries(3, shared_role=True))
+        front = SimpleNamespace(own="https://localhost:19001")
+        deadline = time.monotonic() + .2
+        begin, before_send = Mock(), Mock()
+        wire.before_warmup_response = lambda: time.sleep(max(0, deadline - time.monotonic()) + .01)
+        with (patch.object(probe, "HTTPSConnection", side_effect=wire.connection),
+              patch.object(probe, "OPEN_LANES_PER_PHASE", 1),
+              self.assertRaisesRegex(probe.FixtureError, r"open measurement \(timeout\)")):
+            probe.run_http(self.env, front, wire.entries, 50, timeout=.2, strict_p12=True,
+                           before_send=before_send, begin_window=begin, binding_for=wire.binding_for,
+                           warmup_deadline=deadline)
+        self.assertTrue(wire.warmup_calls)
+        self.assertTrue(all(request == 1 for _, _, request, _ in wire.warmup_calls))
+        self.assertTrue(all(connection.closed for connection in wire.connections))
+        self.assertFalse(wire.writes)
+        before_send.assert_not_called()
+        begin.assert_not_called()
+
+    def test_strict_warmup_deadline_is_checked_after_before_send(self):
+        wire = OpenWire(make_entries(1))
+        front = SimpleNamespace(own="https://localhost:19001")
+        deadline = time.monotonic() + .2
+        begin = Mock()
+        before_send = Mock(side_effect=lambda: time.sleep(max(0, deadline - time.monotonic()) + .01))
+        with (patch.object(probe, "HTTPSConnection", side_effect=wire.connection),
+              self.assertRaisesRegex(probe.FixtureError, r"open measurement \(timeout\)")):
+            probe.run_http(self.env, front, wire.entries, 50, timeout=.2, strict_p12=True, cold=True,
+                           before_send=before_send, begin_window=begin, binding_for=wire.binding_for,
+                           warmup_deadline=deadline)
+        self.assertTrue(all(connection.closed for connection in wire.connections))
+        self.assertFalse(wire.writes)
+        before_send.assert_called_once()
+        begin.assert_not_called()
+
+    def test_strict_warmup_budget_includes_the_lead_before_first_post(self):
+        wire = OpenWire(make_entries(1))
+        front = SimpleNamespace(own="https://localhost:19001")
+        begin, before_send = Mock(), Mock()
+        with (patch.object(probe, "HTTPSConnection", side_effect=wire.connection),
+              patch.object(probe, "OPEN_START_LEAD_NS", 3_000_000_000),
+              self.assertRaisesRegex(probe.FixtureError, r"open measurement \(timeout\)")):
+            probe.run_http(self.env, front, wire.entries, 1, strict_p12=True,
+                           before_send=before_send, begin_window=begin, binding_for=wire.binding_for,
+                           warmup_deadline=time.monotonic() + 2)
+        before_send.assert_called_once()
+        begin.assert_not_called()
+        self.assertFalse(wire.writes)
+        self.assertTrue(all(connection.closed for connection in wire.connections))
 
     def test_strict_saturation_preserves_unsent_row_without_post_response_backpressure(self):
         wire = OpenWire(make_entries(3))

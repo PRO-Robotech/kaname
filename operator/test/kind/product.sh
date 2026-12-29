@@ -547,7 +547,13 @@ installation_failure() {
 deploy() {
   local external_database='' initial_installation uid generation
   assert_kind_context
-  kind load docker-image --name "$cluster" "$product_image" "$operator_image" || return 75
+  if [[ -n $binding_authority_mode ]]; then
+    # Each P12 image must have its own OCI import index in the runtime.
+    kind load docker-image --name "$cluster" "$product_image" || return 75
+    kind load docker-image --name "$cluster" "$operator_image" || return 75
+  else
+    kind load docker-image --name "$cluster" "$product_image" "$operator_image" || return 75
+  fi
   k apply -f "$repo/operator/config/namespace.yaml"
   install_support
   if [[ $profile = external* ]]; then

@@ -2173,6 +2173,7 @@ jobs:
         env:
           KANAME_REQUIRE_INTEGRATION: '1'
         run: |
+          set -euo pipefail
           verify_delivery() {
             local package=$1 log="$RUNNER_TEMP/kaname-delivery-$2.log" pattern name
             shift 2
@@ -2183,270 +2184,285 @@ jobs:
             done
             if grep -Fq -- '--- SKIP:' "$log"; then exit 1; fi
           }
-          verify_delivery ./cmd/migrator rollback \
-            TestDeliveryRollbackCLIProtectsTheWholeRequestedRange \
-            TestRollbackAboveTheBaselineStillWorks \
-            TestRollbackBelowTheBaselineIsRefusedWhileACredentialIsInFlight \
-            TestIORIHistoryBootstrapResumesAsDatabaseOwner \
-            TestStageModuleSeedWithoutBusinessWritesThroughMigrator
-          seed_replay=(replay_while_a_reader_holds_a_protected_table
-                       reject_a_duplicate_authority_guard
-                       defer_to_the_changed_staging_function
-                       defer_to_a_new_check_on_inserts
-                       defer_to_a_changed_validated_check
-                       stage_current_key_beside_a_different_document_digest
-                       stage_current_key_beside_a_different_raw_digest
-                       reject_a_different_effect_digest
-                       reject_a_different_actions
-                       reject_a_different_role_witness)
-          for phase in "${seed_replay[@]}"; do
-            grep -Fq -- "--- PASS: TestStageModuleSeedWithoutBusinessWritesThroughMigrator/$phase (" "$RUNNER_TEMP/kaname-delivery-rollback.log"
-          done
-          for phase in skips-unrelated-step refuses-entire-request/one-step refuses-entire-request/grouped; do
-            grep -Fq -- "--- PASS: TestDeliveryRollbackCLIProtectsTheWholeRequestedRange/unblock-authority-barrier-$phase (" "$RUNNER_TEMP/kaname-delivery-rollback.log"
-          done
-          for phase in one-step grouped; do
-            grep -Fq -- "--- PASS: TestDeliveryRollbackCLIProtectsTheWholeRequestedRange/verification-authority-barrier-refuses-entire-request/$phase (" "$RUNNER_TEMP/kaname-delivery-rollback.log"
-          done
-          for phase in late-refusal-keeps-verification-and-lease stale-plan-detects-history-before-missing-table; do
-            grep -Fq -- "--- PASS: TestDeliveryRollbackCLIProtectsTheWholeRequestedRange/$phase (" "$RUNNER_TEMP/kaname-delivery-rollback.log"
-          done
-          invitation_rollback=(invitation-authority-barrier-refuses-entire-request/one-step
-                               invitation-authority-barrier-refuses-entire-request/grouped
-                               invitation-plain-down-restores-predecessor
-                               carrier-authority-barrier-refuses-entire-request/one-step
-                               carrier-authority-barrier-refuses-entire-request/grouped
-                               carrier-plain-down-restores-predecessor
-                               role-output/authority/one-step
-                               role-output/authority/grouped
-                               role-output/live-delivery
-                               role-output/unapplied-predecessor
-                               role-output/plain-down-up
-                               late-refusal-keeps-verification-and-lease/role-output-late-refusal
-                               retention-blocks-downgrade-before-any-DDL
-                               invitation-plain-down-refuses-missing-predecessor
-                               invitation-plain-down-refuses-unapplied-predecessor
-                               invitation-targeted-down-refuses-missing-predecessor
-                               invitation-targeted-down-refuses-unapplied-predecessor
-                               invitation-grouped-down-refuses-missing-predecessor
-                               invitation-grouped-down-refuses-unapplied-predecessor
-                               invitation-between-versions-target-keeps-predecessor
-                               invitation-debt-audit-attempt
-                               invitation-debt-mail-stamp
-                               invitation-debt-mail-attempt
-                               invitation-debt-recovery-request
-                               invitation-debt-signing-retirement
-                               late-refusal-keeps-verification-and-lease/verification-journal
-                               late-refusal-keeps-verification-and-lease/audit-attempts
-                               another-migration-owner-connection-keeps-fence
-                               unrelated-autovacuum-allows-fence-removal
-                               registration-siem-queued-v2
-                               registration-siem-queued-v2/grouped-210-to-208-refuses-before-ddl
-                               registration-siem-queued-v2/provider-only-210-to-209-keeps-siem
-                               registration-siem-queued-v2/siem-only-209-to-208-refuses-before-ddl
-                               registration-siem-queued-v2/siem-only-209-to-208-after-release
-                               binding-suffix
-                               binding-suffix/publication-authority
-                               binding-suffix/publication-authority/one-step
-                               binding-suffix/publication-authority/grouped
-                               binding-suffix/owner-and-fresh-transaction-required
-                               binding-suffix/account-authority
-                               binding-suffix/account-authority/one-step
-                               binding-suffix/account-authority/grouped
-                               binding-suffix/account-runtime-readers
-                               binding-suffix/account-runtime-readers/epoch-then-bindings
-                               binding-suffix/account-runtime-readers/bindings-then-emitted
-                               binding-suffix/invite-confirmation-authority
-                               binding-suffix/invite-confirmation-authority/one-step
-                               binding-suffix/invite-confirmation-authority/grouped
-                               binding-suffix/invite-confirmation-runtime-readers
-                               binding-suffix/invite-confirmation-runtime-readers/epoch-then-bindings
-                               binding-suffix/invite-confirmation-runtime-readers/bindings-then-emitted
-                               binding-suffix/guard-pair-required
-                               binding-suffix/grouped-journal-readers
-                               binding-suffix/grouped-journal-readers/binding_invite_confirmation_delta
-                               binding-suffix/grouped-journal-readers/binding_account_create_delta
-                               binding-suffix/grouped-journal-readers/binding_verification_delta
-                               binding-suffix/invite-confirmation-unapplied-predecessor
-                               binding-suffix/invite-confirmation-group-rollback-is-atomic
-                               binding-suffix/account-certificate
-                               binding-suffix/account-certificate/authority
-                               binding-suffix/account-certificate/authority/one-step
-                               binding-suffix/account-certificate/authority/grouped
-                               binding-suffix/account-certificate/unapplied-predecessor
-                               binding-suffix/account-certificate/changed-predecessor
-                               binding-suffix/account-certificate/changed-dependency
-                               binding-suffix/account-certificate/group-rollback-is-atomic
-                               binding-suffix/account-certificate/plain-down-up
-                               binding-suffix/account-certificate/targeted-down-up
-                               binding-suffix/account-certificate/between-versions-target-keeps-predecessor
-                               binding-suffix/unapplied-predecessor
-                               binding-suffix/late-refusal-keeps-both-migrations
-                               sealed-source-blocks-every-down
-                               historical-rollback-ranges
-                               historical-rollback-ranges/r06-195-to-194
-                               historical-rollback-ranges/r06-195-to-188
-                               historical-rollback-ranges/k06-196-to-195
-                               historical-rollback-ranges/k06-196-to-188
-                               down-first
-                               down-first/grouped
-                               down-first/grouped/admission-first
-                               down-first/plain
-                               down-first/plain/admission-first
-                               sealed-source-blocks-every-down/binding-empty-account
-                               execution-debt-blocks-every-down/binding-empty-account
-                               down-first/grouped-211-to-208
-                               down-first/grouped-211-to-208/admission-first
-                               binding-empty-account-round-trips
-                               binding-empty-account-round-trips/plain-211-to-210
-                               binding-empty-account-round-trips/target-211-to-210
-                               binding-empty-account-round-trips/grouped-211-to-208
-                               binding-empty-account-round-trips/grouped-211-to-188
-                               sealed-source-blocks-every-down/binding-project-projection
-                               execution-debt-blocks-every-down/binding-project-projection
-                               down-first/plain-212-to-211
-                               down-first/plain-212-to-211/admission-first
-                               down-first/grouped-212-to-208
-                               down-first/grouped-212-to-208/admission-first
-                               binding-project-projection-round-trips
-                               binding-project-projection-round-trips/authority
-                               binding-project-projection-round-trips/authority/one-step
-                               binding-project-projection-round-trips/authority/grouped
-                               binding-project-projection-round-trips/plain-212-to-211
-                               binding-project-projection-round-trips/target-212-to-211
-                               binding-project-projection-round-trips/grouped-212-to-210
-                               binding-project-projection-round-trips/grouped-212-to-208
-                               binding-project-projection-round-trips/grouped-212-to-188
-                               binding-project-projection-round-trips/independent-binding-readers
-                               sealed-source-blocks-every-down/binding-target-project
-                               execution-debt-blocks-every-down/binding-target-project
-                               down-first/plain-213-to-212
-                               down-first/plain-213-to-212/admission-first
-                               down-first/grouped-213-to-208
-                               down-first/grouped-213-to-208/admission-first
-                               binding-target-project-round-trips
-                               binding-target-project-round-trips/authority
-                               binding-target-project-round-trips/authority/one-step
-                               binding-target-project-round-trips/authority/grouped
-                               binding-target-project-round-trips/plain-213-to-212
-                               binding-target-project-round-trips/target-213-to-212
-                               binding-target-project-round-trips/grouped-213-to-198
-                               binding-target-project-round-trips/grouped-213-to-188
-                               binding-target-project-round-trips/independent-binding-readers
-                               execution-debt-blocks-every-down/prior
-                               execution-debt-blocks-every-down/owned
-                               execution-debt-blocks-every-down/committed)
-          for phase in "${invitation_rollback[@]}"; do
-            test "$(grep -Fc -- "--- PASS: TestDeliveryRollbackCLIProtectsTheWholeRequestedRange/$phase (" "$RUNNER_TEMP/kaname-delivery-rollback.log")" = 1
-          done
-          verify_delivery ./internal/repo/kaname/pg ownership \
-            TestDeliveryProtocolFreshRuntimeAccess \
-            TestDeliveryProtocolUpgradeOwnerTransitionAndRoundTrip \
-            TestLeasedAuditReleasesPoolAndDistributesEvents \
-            TestLeasedAuditClaimContinuesAfterStaleSnapshot \
-            TestLeasedInviteMailClaimContinuesAfterStaleSnapshot \
-            TestDeliveryTransferGateDrainsExistingClaims \
-            TestLeasedAuditAckSourceContention \
-            TestLeasedAuditRejectsStaleResultsAndReplaysByEventID \
-            TestLeasedAuditRetryIsolationAndAtomicRollback \
-            TestLeasedAuditRollbackProtectsOutstandingAttempts \
-            TestIndependentRetentionSweepSkipsLockedAndRecoversAfterRollback \
-            TestAccessKeyChallengeSweep_RegistryGraceKeepsTheStatesDistinguishable \
-            TestAccessKeyStepUpRepo_SweepRemovesOnlyUnservable \
-            TestUnservableVerificationCodesSweepKeepsWhatThePaceStillCounts \
-            TestExpiredBearerLettersAreSweptEvenUndelivered \
-            TestRecoveryLetterSweepPreservesLiveObligations \
-            TestBearerRetentionFollowsUnroundedCodeDeadline \
-            TestHumanSessionRepo_F3_49_SweepRemovesUnservableRowsOnly \
-            TestProviderCompensation_DeliveredRowsAreSweptAndTheRestAreNot \
-            TestProviderCompensation_SweepReportsAFullBatch \
-            TestProviderCompensation_SweepRejectsANonPositiveBatch \
-            TestSecondFactor_SweepTakesOnlyExpiredPending \
-            TestF2_39_F2_40_ClientCredentialsContourIssuesForBothClientKinds \
-            TestSigningKey_DatabaseClockPreservesLiveTokenAcrossReplicas \
-            TestSigningKey_DueHandoverRechecksDeadlineAfterRowWait \
-            TestSigningKey_SweepDividesBatchesAndRecoversAfterBackendLoss \
-            TestSigningKey_RotationEndedByItsPassLimitRetiresTheKeyItGenerated \
-            TestSigningKey_ConcurrentDueRotationsYieldOneSignerAndNoStrandedKey \
-            TestSigningKey_ReplaceActiveHandsOverOnlyFromTheExpectedSigner \
-            TestSigningKey_RetireOfAnUnknownKeyIsNotFound \
-            TestSigningKey_RetireWithoutASuccessorIsNotExpressibleForTheSigner \
-            TestSigningKey_F1_06_ExactlyOneSignerUnderConcurrency \
-            TestSigningKey_F1_07_SwapIsAtomic \
-            TestSigningKey_F1_29_KeySetFollowsStateAndActivationIsNotExpressible \
-            TestSigningKey_F1_31_CompromisedLeavesTheKeySetImmediately \
-            TestSigningKey_StateStampsAreEnforcedByTheSchema \
-            TestSigningKeyStore_F1_08_ReadBackPrivateHalfIsFitToSign \
-            TestSigningKey_SweepersRacingAHandOverToTheSameKeyRetireOnlyWhatStaysPublished \
-            TestSigningKeyContour_StandRaisedOverAnExistingDatabase \
-            TestTokenContour_MintedTokenVerifiesAgainstOurPublishedSet
-          for phase in accepted refused lease-expired generation-changed held-source held-lease rollback-failed; do
-            test "$(grep -Fc -- "--- PASS: TestLeasedAuditAckSourceContention/$phase (" "$RUNNER_TEMP/kaname-delivery-ownership.log")" = 1
-          done
-          for transfer in передача_фиксируется передача_обрывается; do
-            grep -Fq -- "--- PASS: TestSigningKey_SweepersRacingAHandOverToTheSameKeyRetireOnlyWhatStaysPublished/$transfer (" "$RUNNER_TEMP/kaname-delivery-ownership.log"
-          done
-          for subject in login_failures user_login_methods access_key_challenges access_key_login_challenges \
-              access_key_step_up_challenges email_verification_codes email_change_codes source_request_windows \
-              invite_mail_outbox provider_compensation_outbox; do
-            grep -Fq -- "--- PASS: TestIndependentRetentionSweepSkipsLockedAndRecoversAfterRollback/$subject (" "$RUNNER_TEMP/kaname-delivery-ownership.log"
-          done
-          verify_delivery ./internal/apps/kaname/retention thresholds \
-            TestRegistryThresholdsAreTheReadersPredicate TestRegistryThresholdsFollowPolicyRatherThanACopy
-          for phase in stale-success stale-failure expired generation token cancelled lost-reply; do
-            grep -Fq -- "--- PASS: TestLeasedAuditRejectsStaleResultsAndReplaysByEventID/$phase (" "$RUNNER_TEMP/kaname-delivery-ownership.log"
-          done
-          for phase in historic-mail-220000 historic-audit-230000 current-fence; do
-            grep -Fq -- "--- PASS: TestLeasedAuditRollbackProtectsOutstandingAttempts/$phase (" "$RUNNER_TEMP/kaname-delivery-ownership.log"
-          done
-          if ! command -v psql >/dev/null; then
-            sudo apt-get update -qq
-            sudo apt-get install -y --no-install-recommends postgresql-client
-          fi
-          verify_delivery ./internal/repo/kaname/pg/invite_mail_outbox fifo \
-            TestInviteMailEmitOrdersAllKindsBeforeAllocatingID \
-            TestInviteMailEmitCancellationAndRollbackReleaseRecipient \
-            TestBearerRetentionPreservesDeliveryAndArchive \
-            TestOrphanInviteMailArchiveRequiresOwnerReview \
-            TestTerminalInviteMailArchiveAllowsGuardedRollback
-          verify_delivery ./internal/clients mail \
-            TestMailDeadlineRequiresTimestampWhenPresent \
-            TestLeasedRecoveryMailKeepsDeadlineAndMessageIDAcrossWorkers \
-            TestLeasedRecoveryMailSkipsExpiredRetryAndLetsSuccessorAdvance \
-            TestLeasedLegacyRecoveryMailUsesOnlyAConfirmedDeadline \
-            Test_InviteMailQueue_SurvivesTheDeathOfTheProcessThatEmitted \
-            Test_InviteMailQueue_MisconfiguredLaneIsPoisonedNotRetriedForever \
-            TestLeasedInviteMailHandoffAndClaimRecovery \
-            TestLeasedInviteMailSenderDoesNotHoldConnection \
-            TestLeasedInviteMailDeduplicatesAtSupportingRelayAfterLostReplies \
-            TestLeasedInviteMailPoisonBackoffLetsOtherRecipientsProgress \
-            TestLeasedInviteMailCancellationKeepsTheUnacknowledgedMessage \
-            TestLeasedInviteMailMigrationRollbackProtectsPendingStamp
-          verify_delivery ./cmd/kaname wiring \
-            TestAuditShipperRefusesToStartOnASilencedStream \
-            Test_InviteMailDrainerConfig_PollsWithoutNotifications \
-            TestRID11AuditTransport TestRID11AuditIdentitySet TestRID11AuditSanitizedBytes \
-            TestSigningKeyCommand_CompromiseTakesTheKeyOutOfTheServedSet \
-            TestSigningKeyCommand_ForeignWrappingKeyIsNotRunAndTouchesNothing \
-            TestSigningKeyCommand_OwnLimitEndsAHungStoreWithNoVerdict \
-            TestSigningKeyCommand_RefusalAfterPartialLeavesTheSignerAlone \
-            TestSigningKeyCommand_RefusalsLeaveTheServedSetAlone \
-            TestSigningKeyCommand_RepeatAfterPartialNamesTheReplacement \
-            TestSigningKeyCommand_RepeatUnderAConcurrentSignerNamesItAndDoesNotClaimAStoppedService \
-            TestSigningKeyCommand_RetireEndedByItsLimitRetiresTheKeyItGenerated \
-            TestSigningKeyCommand_RetireKeepsTheKeyInTheServedSet \
-            TestSigningKeyMaintenancePass_ObservesAndRemovesWhileRotationWaits \
-            TestSigningKeyMaintenancePass_RotatesBeforeTheDeclaredTerm \
-            TestSigningKeyMaintenancePass_TheNextPassRetiresAKeyStrandedBeforeItsHandOver \
-            TestStartSigningKeyMaintenance_DeadlineLeavesUnfinishedHandoverForSweep \
-            TestStartSigningKeyMaintenance_FirstPassRunsAtStart
-          verify_delivery ./internal/check ordering \
-            TestEveryDrainedQueueDeclaresItsOrdering \
-            TestEveryQueueOfTheSchemaIsAccountedFor \
-            TestInviteMailDrainRecognizesItsRecipientPartition \
-            TestCommutativeDrainExemptionsHaveSubject \
-            TestExemptDrainSiteNamesTheRosterOfThisTree \
-            TestDrainRecognizer_UsedSQLConstantAndPartitionHead
+
+          # pgtest запускает отдельный контейнер PostgreSQL для каждого
+          # тестового бинаря. Docker выделяет порт, журналы пакетов различны.
+          (
+            verify_delivery ./cmd/migrator rollback \
+              TestDeliveryRollbackCLIProtectsTheWholeRequestedRange \
+              TestRollbackAboveTheBaselineStillWorks \
+              TestRollbackBelowTheBaselineIsRefusedWhileACredentialIsInFlight \
+              TestIORIHistoryBootstrapResumesAsDatabaseOwner \
+              TestStageModuleSeedWithoutBusinessWritesThroughMigrator
+            seed_replay=(replay_while_a_reader_holds_a_protected_table
+                         reject_a_duplicate_authority_guard
+                         defer_to_the_changed_staging_function
+                         defer_to_a_new_check_on_inserts
+                         defer_to_a_changed_validated_check
+                         stage_current_key_beside_a_different_document_digest
+                         stage_current_key_beside_a_different_raw_digest
+                         reject_a_different_effect_digest
+                         reject_a_different_actions
+                         reject_a_different_role_witness)
+            for phase in "${seed_replay[@]}"; do
+              grep -Fq -- "--- PASS: TestStageModuleSeedWithoutBusinessWritesThroughMigrator/$phase (" "$RUNNER_TEMP/kaname-delivery-rollback.log"
+            done
+            for phase in skips-unrelated-step refuses-entire-request/one-step refuses-entire-request/grouped; do
+              grep -Fq -- "--- PASS: TestDeliveryRollbackCLIProtectsTheWholeRequestedRange/unblock-authority-barrier-$phase (" "$RUNNER_TEMP/kaname-delivery-rollback.log"
+            done
+            for phase in one-step grouped; do
+              grep -Fq -- "--- PASS: TestDeliveryRollbackCLIProtectsTheWholeRequestedRange/verification-authority-barrier-refuses-entire-request/$phase (" "$RUNNER_TEMP/kaname-delivery-rollback.log"
+            done
+            for phase in late-refusal-keeps-verification-and-lease stale-plan-detects-history-before-missing-table; do
+              grep -Fq -- "--- PASS: TestDeliveryRollbackCLIProtectsTheWholeRequestedRange/$phase (" "$RUNNER_TEMP/kaname-delivery-rollback.log"
+            done
+            invitation_rollback=(invitation-authority-barrier-refuses-entire-request/one-step
+                                 invitation-authority-barrier-refuses-entire-request/grouped
+                                 invitation-plain-down-restores-predecessor
+                                 carrier-authority-barrier-refuses-entire-request/one-step
+                                 carrier-authority-barrier-refuses-entire-request/grouped
+                                 carrier-plain-down-restores-predecessor
+                                 role-output/authority/one-step
+                                 role-output/authority/grouped
+                                 role-output/live-delivery
+                                 role-output/unapplied-predecessor
+                                 role-output/plain-down-up
+                                 late-refusal-keeps-verification-and-lease/role-output-late-refusal
+                                 retention-blocks-downgrade-before-any-DDL
+                                 invitation-plain-down-refuses-missing-predecessor
+                                 invitation-plain-down-refuses-unapplied-predecessor
+                                 invitation-targeted-down-refuses-missing-predecessor
+                                 invitation-targeted-down-refuses-unapplied-predecessor
+                                 invitation-grouped-down-refuses-missing-predecessor
+                                 invitation-grouped-down-refuses-unapplied-predecessor
+                                 invitation-between-versions-target-keeps-predecessor
+                                 invitation-debt-audit-attempt
+                                 invitation-debt-mail-stamp
+                                 invitation-debt-mail-attempt
+                                 invitation-debt-recovery-request
+                                 invitation-debt-signing-retirement
+                                 late-refusal-keeps-verification-and-lease/verification-journal
+                                 late-refusal-keeps-verification-and-lease/audit-attempts
+                                 another-migration-owner-connection-keeps-fence
+                                 unrelated-autovacuum-allows-fence-removal
+                                 registration-siem-queued-v2
+                                 registration-siem-queued-v2/grouped-210-to-208-refuses-before-ddl
+                                 registration-siem-queued-v2/provider-only-210-to-209-keeps-siem
+                                 registration-siem-queued-v2/siem-only-209-to-208-refuses-before-ddl
+                                 registration-siem-queued-v2/siem-only-209-to-208-after-release
+                                 binding-suffix
+                                 binding-suffix/publication-authority
+                                 binding-suffix/publication-authority/one-step
+                                 binding-suffix/publication-authority/grouped
+                                 binding-suffix/owner-and-fresh-transaction-required
+                                 binding-suffix/account-authority
+                                 binding-suffix/account-authority/one-step
+                                 binding-suffix/account-authority/grouped
+                                 binding-suffix/account-runtime-readers
+                                 binding-suffix/account-runtime-readers/epoch-then-bindings
+                                 binding-suffix/account-runtime-readers/bindings-then-emitted
+                                 binding-suffix/invite-confirmation-authority
+                                 binding-suffix/invite-confirmation-authority/one-step
+                                 binding-suffix/invite-confirmation-authority/grouped
+                                 binding-suffix/invite-confirmation-runtime-readers
+                                 binding-suffix/invite-confirmation-runtime-readers/epoch-then-bindings
+                                 binding-suffix/invite-confirmation-runtime-readers/bindings-then-emitted
+                                 binding-suffix/guard-pair-required
+                                 binding-suffix/grouped-journal-readers
+                                 binding-suffix/grouped-journal-readers/binding_invite_confirmation_delta
+                                 binding-suffix/grouped-journal-readers/binding_account_create_delta
+                                 binding-suffix/grouped-journal-readers/binding_verification_delta
+                                 binding-suffix/invite-confirmation-unapplied-predecessor
+                                 binding-suffix/invite-confirmation-group-rollback-is-atomic
+                                 binding-suffix/account-certificate
+                                 binding-suffix/account-certificate/authority
+                                 binding-suffix/account-certificate/authority/one-step
+                                 binding-suffix/account-certificate/authority/grouped
+                                 binding-suffix/account-certificate/unapplied-predecessor
+                                 binding-suffix/account-certificate/changed-predecessor
+                                 binding-suffix/account-certificate/changed-dependency
+                                 binding-suffix/account-certificate/group-rollback-is-atomic
+                                 binding-suffix/account-certificate/plain-down-up
+                                 binding-suffix/account-certificate/targeted-down-up
+                                 binding-suffix/account-certificate/between-versions-target-keeps-predecessor
+                                 binding-suffix/unapplied-predecessor
+                                 binding-suffix/late-refusal-keeps-both-migrations
+                                 sealed-source-blocks-every-down
+                                 historical-rollback-ranges
+                                 historical-rollback-ranges/r06-195-to-194
+                                 historical-rollback-ranges/r06-195-to-188
+                                 historical-rollback-ranges/k06-196-to-195
+                                 historical-rollback-ranges/k06-196-to-188
+                                 down-first
+                                 down-first/grouped
+                                 down-first/grouped/admission-first
+                                 down-first/plain
+                                 down-first/plain/admission-first
+                                 sealed-source-blocks-every-down/binding-empty-account
+                                 execution-debt-blocks-every-down/binding-empty-account
+                                 down-first/grouped-211-to-208
+                                 down-first/grouped-211-to-208/admission-first
+                                 binding-empty-account-round-trips
+                                 binding-empty-account-round-trips/plain-211-to-210
+                                 binding-empty-account-round-trips/target-211-to-210
+                                 binding-empty-account-round-trips/grouped-211-to-208
+                                 binding-empty-account-round-trips/grouped-211-to-188
+                                 sealed-source-blocks-every-down/binding-project-projection
+                                 execution-debt-blocks-every-down/binding-project-projection
+                                 down-first/plain-212-to-211
+                                 down-first/plain-212-to-211/admission-first
+                                 down-first/grouped-212-to-208
+                                 down-first/grouped-212-to-208/admission-first
+                                 binding-project-projection-round-trips
+                                 binding-project-projection-round-trips/authority
+                                 binding-project-projection-round-trips/authority/one-step
+                                 binding-project-projection-round-trips/authority/grouped
+                                 binding-project-projection-round-trips/plain-212-to-211
+                                 binding-project-projection-round-trips/target-212-to-211
+                                 binding-project-projection-round-trips/grouped-212-to-210
+                                 binding-project-projection-round-trips/grouped-212-to-208
+                                 binding-project-projection-round-trips/grouped-212-to-188
+                                 binding-project-projection-round-trips/independent-binding-readers
+                                 sealed-source-blocks-every-down/binding-target-project
+                                 execution-debt-blocks-every-down/binding-target-project
+                                 down-first/plain-213-to-212
+                                 down-first/plain-213-to-212/admission-first
+                                 down-first/grouped-213-to-208
+                                 down-first/grouped-213-to-208/admission-first
+                                 binding-target-project-round-trips
+                                 binding-target-project-round-trips/authority
+                                 binding-target-project-round-trips/authority/one-step
+                                 binding-target-project-round-trips/authority/grouped
+                                 binding-target-project-round-trips/plain-213-to-212
+                                 binding-target-project-round-trips/target-213-to-212
+                                 binding-target-project-round-trips/grouped-213-to-198
+                                 binding-target-project-round-trips/grouped-213-to-188
+                                 binding-target-project-round-trips/independent-binding-readers
+                                 execution-debt-blocks-every-down/prior
+                                 execution-debt-blocks-every-down/owned
+                                 execution-debt-blocks-every-down/committed)
+            for phase in "${invitation_rollback[@]}"; do
+              test "$(grep -Fc -- "--- PASS: TestDeliveryRollbackCLIProtectsTheWholeRequestedRange/$phase (" "$RUNNER_TEMP/kaname-delivery-rollback.log")" = 1
+            done
+          ) &
+          rollback_pid=$!
+          (
+            verify_delivery ./internal/repo/kaname/pg ownership \
+              TestDeliveryProtocolFreshRuntimeAccess \
+              TestDeliveryProtocolUpgradeOwnerTransitionAndRoundTrip \
+              TestLeasedAuditReleasesPoolAndDistributesEvents \
+              TestLeasedAuditClaimContinuesAfterStaleSnapshot \
+              TestLeasedInviteMailClaimContinuesAfterStaleSnapshot \
+              TestDeliveryTransferGateDrainsExistingClaims \
+              TestLeasedAuditAckSourceContention \
+              TestLeasedAuditRejectsStaleResultsAndReplaysByEventID \
+              TestLeasedAuditRetryIsolationAndAtomicRollback \
+              TestLeasedAuditRollbackProtectsOutstandingAttempts \
+              TestIndependentRetentionSweepSkipsLockedAndRecoversAfterRollback \
+              TestAccessKeyChallengeSweep_RegistryGraceKeepsTheStatesDistinguishable \
+              TestAccessKeyStepUpRepo_SweepRemovesOnlyUnservable \
+              TestUnservableVerificationCodesSweepKeepsWhatThePaceStillCounts \
+              TestExpiredBearerLettersAreSweptEvenUndelivered \
+              TestRecoveryLetterSweepPreservesLiveObligations \
+              TestBearerRetentionFollowsUnroundedCodeDeadline \
+              TestHumanSessionRepo_F3_49_SweepRemovesUnservableRowsOnly \
+              TestProviderCompensation_DeliveredRowsAreSweptAndTheRestAreNot \
+              TestProviderCompensation_SweepReportsAFullBatch \
+              TestProviderCompensation_SweepRejectsANonPositiveBatch \
+              TestSecondFactor_SweepTakesOnlyExpiredPending \
+              TestF2_39_F2_40_ClientCredentialsContourIssuesForBothClientKinds \
+              TestSigningKey_DatabaseClockPreservesLiveTokenAcrossReplicas \
+              TestSigningKey_DueHandoverRechecksDeadlineAfterRowWait \
+              TestSigningKey_SweepDividesBatchesAndRecoversAfterBackendLoss \
+              TestSigningKey_RotationEndedByItsPassLimitRetiresTheKeyItGenerated \
+              TestSigningKey_ConcurrentDueRotationsYieldOneSignerAndNoStrandedKey \
+              TestSigningKey_ReplaceActiveHandsOverOnlyFromTheExpectedSigner \
+              TestSigningKey_RetireOfAnUnknownKeyIsNotFound \
+              TestSigningKey_RetireWithoutASuccessorIsNotExpressibleForTheSigner \
+              TestSigningKey_F1_06_ExactlyOneSignerUnderConcurrency \
+              TestSigningKey_F1_07_SwapIsAtomic \
+              TestSigningKey_F1_29_KeySetFollowsStateAndActivationIsNotExpressible \
+              TestSigningKey_F1_31_CompromisedLeavesTheKeySetImmediately \
+              TestSigningKey_StateStampsAreEnforcedByTheSchema \
+              TestSigningKeyStore_F1_08_ReadBackPrivateHalfIsFitToSign \
+              TestSigningKey_SweepersRacingAHandOverToTheSameKeyRetireOnlyWhatStaysPublished \
+              TestSigningKeyContour_StandRaisedOverAnExistingDatabase \
+              TestTokenContour_MintedTokenVerifiesAgainstOurPublishedSet
+            for phase in accepted refused lease-expired generation-changed held-source held-lease rollback-failed; do
+              test "$(grep -Fc -- "--- PASS: TestLeasedAuditAckSourceContention/$phase (" "$RUNNER_TEMP/kaname-delivery-ownership.log")" = 1
+            done
+            for transfer in передача_фиксируется передача_обрывается; do
+              grep -Fq -- "--- PASS: TestSigningKey_SweepersRacingAHandOverToTheSameKeyRetireOnlyWhatStaysPublished/$transfer (" "$RUNNER_TEMP/kaname-delivery-ownership.log"
+            done
+            for subject in login_failures user_login_methods access_key_challenges access_key_login_challenges \
+                access_key_step_up_challenges email_verification_codes email_change_codes source_request_windows \
+                invite_mail_outbox provider_compensation_outbox; do
+              grep -Fq -- "--- PASS: TestIndependentRetentionSweepSkipsLockedAndRecoversAfterRollback/$subject (" "$RUNNER_TEMP/kaname-delivery-ownership.log"
+            done
+            verify_delivery ./internal/apps/kaname/retention thresholds \
+              TestRegistryThresholdsAreTheReadersPredicate TestRegistryThresholdsFollowPolicyRatherThanACopy
+            for phase in stale-success stale-failure expired generation token cancelled lost-reply; do
+              grep -Fq -- "--- PASS: TestLeasedAuditRejectsStaleResultsAndReplaysByEventID/$phase (" "$RUNNER_TEMP/kaname-delivery-ownership.log"
+            done
+            for phase in historic-mail-220000 historic-audit-230000 current-fence; do
+              grep -Fq -- "--- PASS: TestLeasedAuditRollbackProtectsOutstandingAttempts/$phase (" "$RUNNER_TEMP/kaname-delivery-ownership.log"
+            done
+            if ! command -v psql >/dev/null; then
+              sudo apt-get update -qq
+              sudo apt-get install -y --no-install-recommends postgresql-client
+            fi
+            verify_delivery ./internal/repo/kaname/pg/invite_mail_outbox fifo \
+              TestInviteMailEmitOrdersAllKindsBeforeAllocatingID \
+              TestInviteMailEmitCancellationAndRollbackReleaseRecipient \
+              TestBearerRetentionPreservesDeliveryAndArchive \
+              TestOrphanInviteMailArchiveRequiresOwnerReview \
+              TestTerminalInviteMailArchiveAllowsGuardedRollback
+            verify_delivery ./internal/clients mail \
+              TestMailDeadlineRequiresTimestampWhenPresent \
+              TestLeasedRecoveryMailKeepsDeadlineAndMessageIDAcrossWorkers \
+              TestLeasedRecoveryMailSkipsExpiredRetryAndLetsSuccessorAdvance \
+              TestLeasedLegacyRecoveryMailUsesOnlyAConfirmedDeadline \
+              Test_InviteMailQueue_SurvivesTheDeathOfTheProcessThatEmitted \
+              Test_InviteMailQueue_MisconfiguredLaneIsPoisonedNotRetriedForever \
+              TestLeasedInviteMailHandoffAndClaimRecovery \
+              TestLeasedInviteMailSenderDoesNotHoldConnection \
+              TestLeasedInviteMailDeduplicatesAtSupportingRelayAfterLostReplies \
+              TestLeasedInviteMailPoisonBackoffLetsOtherRecipientsProgress \
+              TestLeasedInviteMailCancellationKeepsTheUnacknowledgedMessage \
+              TestLeasedInviteMailMigrationRollbackProtectsPendingStamp
+            verify_delivery ./cmd/kaname wiring \
+              TestAuditShipperRefusesToStartOnASilencedStream \
+              Test_InviteMailDrainerConfig_PollsWithoutNotifications \
+              TestRID11AuditTransport TestRID11AuditIdentitySet TestRID11AuditSanitizedBytes \
+              TestSigningKeyCommand_CompromiseTakesTheKeyOutOfTheServedSet \
+              TestSigningKeyCommand_ForeignWrappingKeyIsNotRunAndTouchesNothing \
+              TestSigningKeyCommand_OwnLimitEndsAHungStoreWithNoVerdict \
+              TestSigningKeyCommand_RefusalAfterPartialLeavesTheSignerAlone \
+              TestSigningKeyCommand_RefusalsLeaveTheServedSetAlone \
+              TestSigningKeyCommand_RepeatAfterPartialNamesTheReplacement \
+              TestSigningKeyCommand_RepeatUnderAConcurrentSignerNamesItAndDoesNotClaimAStoppedService \
+              TestSigningKeyCommand_RetireEndedByItsLimitRetiresTheKeyItGenerated \
+              TestSigningKeyCommand_RetireKeepsTheKeyInTheServedSet \
+              TestSigningKeyMaintenancePass_ObservesAndRemovesWhileRotationWaits \
+              TestSigningKeyMaintenancePass_RotatesBeforeTheDeclaredTerm \
+              TestSigningKeyMaintenancePass_TheNextPassRetiresAKeyStrandedBeforeItsHandOver \
+              TestStartSigningKeyMaintenance_DeadlineLeavesUnfinishedHandoverForSweep \
+              TestStartSigningKeyMaintenance_FirstPassRunsAtStart
+            verify_delivery ./internal/check ordering \
+              TestEveryDrainedQueueDeclaresItsOrdering \
+              TestEveryQueueOfTheSchemaIsAccountedFor \
+              TestInviteMailDrainRecognizesItsRecipientPartition \
+              TestCommutativeDrainExemptionsHaveSubject \
+              TestExemptDrainSiteNamesTheRosterOfThisTree \
+              TestDrainRecognizer_UsedSQLConstantAndPartitionHead
+          ) &
+          runtime_pid=$!
+          rollback_rc=0
+          runtime_rc=0
+          wait "$rollback_pid" || rollback_rc=$?
+          wait "$runtime_pid" || runtime_rc=$?
+          printf 'Delivery checks completed with exit codes rollback=%s runtime=%s\n' "$rollback_rc" "$runtime_rc"
+          (( rollback_rc == 0 && runtime_rc == 0 ))
 
       # На короткой половине запускаем управляемое пересечение записи и
       # пересчёта. Число случайных конфликтов в живом Kind зависит от нагрузки.
@@ -2774,6 +2790,7 @@ jobs:
             TestBindingVerificationRefusesUnprovenInterval
             TestBindingVerificationSharedBudget
             TestBindingProjectAdmissionProtocol
+            TestOrdinaryInviteSharedActiveRecipients
             TestBindingVerificationMigrationErrors
             TestBindingAccountCreateMigrationErrors
             TestBindingDeltaCapabilityBudget
@@ -2888,6 +2905,7 @@ jobs:
             projection-one-read-short
           require_subtests TestBindingProjectionLease expired_at_commit takeover_before_rebase intersecting_project
           require_subtests TestBindingProjectionRollback before-capture before-writer
+          require_subtests TestOrdinaryInviteSharedActiveRecipients Gen1 Gen1/recipient-1 Gen1/recipient-2 FULL FULL/recipient-1 FULL/recipient-2
           require_subtests TestBindingProjectAdmissionProtocol clean_seed Gen1 Gen1/ArmAnchor Gen1/ArmAnchor/sample-1 \
             Gen1/ArmNames Gen1/ArmNames/sample-1 FULL FULL/ArmAnchor FULL/ArmAnchor/sample-1 \
             FULL/ArmNames FULL/ArmNames/sample-1

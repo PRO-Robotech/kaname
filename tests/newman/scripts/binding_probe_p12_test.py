@@ -20,6 +20,7 @@ ROOT = Path(__file__).resolve().parents[3]
 KIND = ROOT / "operator/test/kind"
 with patch.object(sys, "path", [str(KIND), *sys.path]):
     p12 = import_module("binding_p12")
+    pilot_fixture = import_module("binding_probe_fixture")
     runner = import_module("binding-probe")
 
 
@@ -260,8 +261,17 @@ class ExperimentTests(unittest.TestCase):
             with self.assertRaises(p12.InvalidRun):
                 series.reserve("replacement", entries, 1)
             renew.assert_not_called()
-            series.reserve("window", entries, 15)
-            renew.assert_called_once_with(series.front, entries, min_token_seconds=255)
+            actor.expires_at = 655
+            with patch.object(p12.time, "monotonic", return_value=7):
+                self.assertEqual(series.reserve("window", entries, 15), 307)
+            renew.assert_called_once_with(series.front, entries, min_token_seconds=435)
+        with patch.object(p12.time, "time", return_value=400):
+            with self.assertRaisesRegex(p12.InvalidRun, "window_token"):
+                series.warmup_deadline("window", entries, 15)
+        with patch.object(p12.time, "time", return_value=101):
+            actor.token = "different"
+            with self.assertRaisesRegex(p12.InvalidRun, "window_token"):
+                series.warmup_deadline("window", entries, 15)
 
     def test_failed_threshold_counts_only_with_complete_evidence(self):
         plan = p12.Plan.parse("Gen1/ArmAnchor/1/short/0.25/0")
@@ -327,6 +337,64 @@ class ExperimentTests(unittest.TestCase):
         with self.assertRaises(runner.active.Failed):
             runner.active.verify_scale(1, 3, (("d", "r", "rs"), {"p": "one"}),
                                        (("d", "r", "rs"), {"p": "two", "q": "q", "r": "r"}))
+
+    def test_worker_exit_does_not_masquerade_as_a_deadline(self):
+        with TemporaryDirectory() as folder:
+            directory = Path(folder)
+            with self.assertRaisesRegex(p12.InvalidRun, "^deadline_ready$"):
+                p12.wait_for(directory, "ready", 0)
+            p12.boundary(directory, "done")
+            for phase in ("ready", "measured"):
+                with self.assertRaisesRegex(p12.InvalidRun, "^worker_stopped_before_" + phase + "$"):
+                    p12.wait_for(directory, phase, float("inf"))
+            p12.boundary(directory, "measured")
+            p12.wait_for(directory, "measured", float("inf"))
+            p12.wait_for(directory, "done", float("inf"))
+
+    def test_nested_setup_failure_keeps_only_static_locations(self):
+        def fail(*_):
+            try:
+                # Exercise the real error wrapper without starting a service.
+                p12.prepare_p12(Path("private-unavailable-data"), 1, "ArmNames")
+            except Exception:
+                raise RuntimeError("private text") from None
+
+        with TemporaryDirectory() as folder, patch.dict(os.environ, GITHUB_SHA="a" * 40):
+            directory = Path(folder)
+            with patch.object(p12, "experiment", side_effect=fail):
+                p12.serve(directory, p12.Plan.parse("FULL/ArmNames/1/short/0.25/0"), 7, 1)
+            raw = (directory / "report.json").read_text()
+            self.assertNotIn("private", raw)
+            self.assertNotIn(str(ROOT), raw)
+            report = json.loads(raw)
+            self.assertEqual(report["failure"], "experiment_failed")
+            self.assertEqual(report["status"], "incomplete")
+            files = [name for name, line in report["locations"] if type(line) is int and line > 0]
+            self.assertIn("binding_probe_fixture.py", files)
+            self.assertIn("binding-rights.py", files)
+
+    def test_failure_collects_only_valid_numeric_operation_codes(self):
+        from_fixture = pilot_fixture.rights
+        failure = from_fixture.OperationFailed("private", 200, 200, 10, True)
+
+        def fail(*_):
+            try:
+                raise failure
+            except Exception:
+                raise RuntimeError("payload") from None
+
+        with TemporaryDirectory() as folder, patch.dict(os.environ, GITHUB_SHA="a" * 40):
+            directory = Path(folder)
+            with patch.object(p12, "experiment", side_effect=fail):
+                p12.serve(directory, p12.Plan.parse("Gen1/ArmAnchor/1/short/0.25/0"), 7, 1)
+            raw = (directory / "report.json").read_text()
+            self.assertNotIn("private", raw)
+            self.assertNotIn("payload", raw)
+            report = json.loads(raw)
+            self.assertEqual(report["status"], "incomplete")
+            self.assertEqual(report["operation_failure"], {
+                "admission_http": 200, "poll_http": 200, "rpc_code": 10, "serialization_conflict": True,
+            })
 
     def test_collapsed_error_does_not_copy_headers_or_bodies_to_the_report(self):
         with TemporaryDirectory() as folder, patch.dict(os.environ, GITHUB_SHA="a" * 40):

@@ -53,7 +53,7 @@ def _fixture(plan, version=2):
                     "resource_pods": (first if phase == "first" else replacement).copy(),
                     "routes": [{"post": i, "project_get": (i + 1) % plan.replicas, "stages": {}}
                                for i in range(plan.replicas)]}
-            if version == 2:
+            if version >= 2:
                 step["route_pods"] = routes.copy()
             measurements.append(step)
     if plan.replicas > 1:
@@ -69,7 +69,7 @@ class TopologyTest(unittest.TestCase):
     def test_scale_and_all_measurement_shapes(self):
         for plan in (SCALE, p12.Plan.parse("Gen1/ArmAnchor/1/short/4/0"), THREE,
                      p12.Plan.parse("FULL/ArmAnchor/5/long/8/2")):
-            for version in (1, 2):
+            for version in (1, 2, 3):
                 with self.subTest(plan=plan, version=version):
                     report, expected = _fixture(plan, version)
                     original = deepcopy(report)
@@ -123,10 +123,11 @@ class TopologyTest(unittest.TestCase):
             lambda report: report["measurements"][1].update(route_pods=None),
             lambda report: report.update(schema_version=True),
         ):
-            report, _ = _fixture(THREE)
-            alter(report)
-            with self.assertRaises(ValueError):
-                topology.verify_topology(report, plan=THREE, images=IMAGES)
+            for version in (2, 3):
+                report, _ = _fixture(THREE, version)
+                alter(report)
+                with self.subTest(version=version), self.assertRaises(ValueError):
+                    topology.verify_topology(report, plan=THREE, images=IMAGES)
 
     def test_legacy_report_cannot_guess_route_order_without_consistent_resources(self):
         for alter in (

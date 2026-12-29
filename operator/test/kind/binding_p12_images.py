@@ -181,6 +181,11 @@ def _docker_manifest(payload, tags):
     return by_tag
 
 
+def _docker_index(descriptors):
+    index = {"schemaVersion": 2, "mediaType": INDEX, "manifests": descriptors}
+    return json.dumps(index, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+
+
 def _images(metadata, blobs, ids, revision):
     _require(_object(_json(metadata["oci-layout"]))["imageLayoutVersion"] == "1.0.0")
     index = _document(metadata["index.json"], INDEX)
@@ -188,7 +193,7 @@ def _images(metadata, blobs, ids, revision):
     tags = {f"{name}:{revision}": role for role, name in IMAGE_NAMES.items()}
     _require(len(descriptors) == len(tags))
     docker = _docker_manifest(metadata["manifest.json"], tags)
-    result, repositories = {}, {}
+    result, repositories, named_descriptors = {}, {}, {}
     for descriptor in descriptors:
         descriptor = _object(descriptor)
         annotations = _object(descriptor["annotations"])
@@ -208,9 +213,21 @@ def _images(metadata, blobs, ids, revision):
                 source_id, _ = _descriptor(sources["sha256:" + layer_id], blobs, LAYER)
                 _require(source_id == layer_id)
         repositories[IMAGE_NAMES[role]] = {revision: layer_ids[-1]}
+        named_descriptors[role] = descriptor
     if "repositories" in metadata:
         _require(_object(_json(metadata["repositories"])) == repositories)
     _require([_digest(value) for value in ids] == [result[role]["config"] for role in IMAGE_NAMES])
+
+    aggregate = metadata["index.json"]
+    # Docker uses the same compact index envelope for a save of just one tag.
+    # Derive that digest only when this artifact confirms the encoding.
+    if aggregate == _docker_index(descriptors):
+        for role, descriptor in named_descriptors.items():
+            digest = hashlib.sha256(_docker_index([descriptor])).hexdigest()
+            result[role]["runtime"] = sorted({*result[role]["runtime"], digest})
+
+    aggregate_digest = hashlib.sha256(aggregate).hexdigest()
+    _require(all(aggregate_digest not in image["runtime"] for image in result.values()))
     _require(not (set(result["product"]["runtime"]) & set(result["operator"]["runtime"])))
     return result
 
@@ -219,7 +236,8 @@ def verify_images(path, *, sha256, size, revision) -> dict:
     """Return config and runtime digests bound to an externally pinned CI artifact.
 
     The archive checksum and byte count must come from a trusted source. The
-    aggregate layout index names both images and is never a per-image runtime ID.
+    per-tag Docker index can identify a separate Kind import. The aggregate
+    layout index names both images and is never a per-image runtime ID.
     """
     try:
         _require(isinstance(sha256, str) and HEX64.fullmatch(sha256))

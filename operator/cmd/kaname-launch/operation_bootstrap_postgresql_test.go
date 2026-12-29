@@ -6,10 +6,12 @@
 package main
 
 import (
+	"context"
 	"errors"
 	"os"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -91,6 +93,19 @@ func checkProvisionedOperationBootstrap(t *testing.T, provisioner *pgx.Conn, run
 			}
 			if err := b.finish(ctx, conn); !errors.Is(err, errOperationBootstrapChanged) {
 				t.Fatalf("missing role enrollment did not block activation: %v", err)
+			}
+			// Close sends Terminate, but PostgreSQL may still hold session
+			// AUTH when the next connection starts. Wait for server-side
+			// release. This probe is one autocommit statement, so it owns
+			// no lock when the next first-start decision runs.
+			wait, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+			defer cancel()
+			if err := conn.Close(wait); err != nil {
+				t.Fatalf("close the interrupted initializer: %v", err)
+			}
+			if _, err := provisioner.Exec(wait, "SELECT pg_catalog.pg_advisory_xact_lock($1,$2)",
+				initializationLockNamespace, authorityHandoffKey); err != nil {
+				t.Fatalf("wait for the interrupted initializer to release AUTH: %v", err)
 			}
 		}
 	}

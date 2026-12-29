@@ -4,7 +4,7 @@
 """Measure a direct binding grant through the public REST API on local Kind."""
 
 from concurrent.futures import ThreadPoolExecutor, wait
-from contextlib import ExitStack
+from contextlib import ExitStack, contextmanager
 from http.client import HTTPException, HTTPSConnection
 import importlib.util
 import json
@@ -12,7 +12,7 @@ import math
 from pathlib import Path
 from queue import Empty, LifoQueue
 import ssl
-from threading import Event, TIMEOUT_MAX
+from threading import Event, Lock, TIMEOUT_MAX
 import time
 
 try:
@@ -128,6 +128,35 @@ def _wait_until(when_ns, cancelled=None):
     return True
 
 
+class _WarmupQuota:
+    def __init__(self, probes, deadline_ns):
+        self.deadline_ns = deadline_ns
+        self.interval_ns = math.ceil(fixture.P12_READ_INTERVAL * NS_PER_SECOND)
+        self.locks = {probe.entry[key]: Lock() for probe in probes for key in ("owner_token", "reader_token")}
+        self.next_read = {}
+
+    @contextmanager
+    def turn(self, bearer, deadline_ns):
+        # One bearer can be shared by any lane and any replica. Keep the
+        # socket write in the turn so slow workers cannot bunch their GETs.
+        # Reading the response can overlap subsequent requests.
+        lock = self.locks[bearer]
+        if not lock.acquire(timeout=_remaining(deadline_ns)):
+            raise TimeoutError
+        try:
+            due = self.next_read.get(bearer, 0)
+            if due >= deadline_ns:
+                raise TimeoutError
+            _wait_until(due)
+            _remaining(deadline_ns)
+            try:
+                yield
+            finally:
+                self.next_read[bearer] = time.monotonic_ns() + self.interval_ns
+        finally:
+            lock.release()
+
+
 class _Lane:
     def __init__(self, origin, tls):
         self.connection = HTTPSConnection(origin.hostname, origin.port, context=tls)
@@ -136,7 +165,8 @@ class _Lane:
     def close(self):
         self.connection.close()
 
-    def call(self, method, path, bearer, deadline_ns, body=None, *, before_write=None, after_write=None):
+    def call(self, method, path, bearer, deadline_ns, body=None, *, before_write=None, after_write=None,
+             warmup=None):
         timeout = _remaining(deadline_ns)
         conn = self.connection
         if conn.sock is None:
@@ -149,7 +179,11 @@ class _Lane:
         headers = {"Authorization": "Bearer " + bearer, "Accept": "application/json"}
         if body is not None:
             headers["Content-Type"] = "application/json"
-        if before_write is None:
+        if warmup is not None:
+            with warmup.turn(bearer, deadline_ns):
+                conn.sock.settimeout(_remaining(deadline_ns))
+                conn.request(method, path, body, headers)
+        elif before_write is None:
             conn.request(method, path, body, headers)
         else:
             self._timed_request(method, path, body, headers, before_write, after_write)
@@ -191,17 +225,24 @@ class _Lane:
         finally:
             del conn.send
 
-    def connect(self):
-        self.connection.timeout = MAX_REQUEST_SECONDS
+    def connect(self, deadline_ns=None):
+        self.connection.timeout = MAX_REQUEST_SECONDS if deadline_ns is None else _remaining(deadline_ns)
         self.connection.connect()
         if self.connection.sock is None:
             raise _ResponseError("transport")
         self.warmed = True
 
-    def warm(self, entry, path, *, reader=False):
+    def warm(self, entry, path, *, reader=False, warmup=None):
         deadline = time.monotonic_ns() + MAX_REQUEST_SECONDS * NS_PER_SECOND
         bearer = entry["reader_token"] if reader else entry["owner_token"]
-        status, doc, _ = self.call("GET", path, bearer, deadline)
+        if warmup is not None:
+            if warmup.deadline_ns is not None:
+                deadline = min(deadline, warmup.deadline_ns)
+            if not self.warmed:
+                self.connect(deadline)
+        status, doc, _ = self.call("GET", path, bearer, deadline, warmup=warmup)
+        if warmup is not None:
+            _remaining(deadline)
         if _allowed(entry, status, doc) == reader:
             raise _ResponseError("identity_mismatch")
         if self.connection.sock is None:
@@ -477,10 +518,10 @@ class _OpenPool:
             self.free.put(lane)
         self.workers = stack.enter_context(ThreadPoolExecutor(max_workers=len(lanes)))
 
-    def warm(self, probes, *, reader=False, verify_all=True):
+    def warm(self, probes, warmup, *, reader=False, verify_all=True):
         def verify(lane, assignments):
             for probe in assignments:
-                lane.warm(probe.entry, probe.path, reader=reader)
+                lane.warm(probe.entry, probe.path, reader=reader, warmup=warmup)
 
         warmups = []
         for index, lane in enumerate(self.lanes):
@@ -511,10 +552,13 @@ class _OpenPool:
 
 
 def _run_open(probes, lane, stack, replica_count, duration_ns, offsets, before_send,
-              begin_window, settle, cold, binding_for):
+              begin_window, settle, cold, binding_for, warmup_deadline_ns):
     post_pools, read_pools, receipt_pools, binding_pools = {}, {}, {}, {}
     warmups = []
+    warmup_quota = None if cold else _WarmupQuota(probes, warmup_deadline_ns)
     for route in range(replica_count):
+        if warmup_deadline_ns is not None:
+            _remaining(warmup_deadline_ns)
         group = probes[route::replica_count]
         if not group:
             continue
@@ -528,21 +572,27 @@ def _run_open(probes, lane, stack, replica_count, duration_ns, offsets, before_s
             # Access was checked during seed. Do not issue any application
             # request on the replacement before its first measured POST.
             for pool in (post_pools[route], read_pools[route], receipt_pools[route], binding_pools[route]):
-                warmups.extend(pool.workers.submit(lane.connect) for lane in pool.lanes)
+                warmups.extend(pool.workers.submit(lane.connect, warmup_deadline_ns) for lane in pool.lanes)
         else:
-            warmups += post_pools[route].warm(group)
-            warmups += read_pools[route].warm(group, reader=True)
-            warmups += receipt_pools[route].warm(group, verify_all=False)
-            warmups += binding_pools[route].warm(group, verify_all=False)
+            warmups += post_pools[route].warm(group, warmup_quota)
+            warmups += read_pools[route].warm(group, warmup_quota, reader=True)
+            warmups += receipt_pools[route].warm(group, warmup_quota, verify_all=False)
+            warmups += binding_pools[route].warm(group, warmup_quota, verify_all=False)
     for warmup in warmups:
         warmup.result()
 
+    if warmup_deadline_ns is not None:
+        _remaining(warmup_deadline_ns)
     if before_send is not None:
         before_send()
     start_ns = time.monotonic_ns() + OPEN_START_LEAD_NS
     end_ns = start_ns + duration_ns
     for probe, offset in zip(probes, offsets):
         probe.row["due"] = start_ns + offset
+    if warmup_deadline_ns is not None:
+        _remaining(warmup_deadline_ns)
+        if start_ns >= warmup_deadline_ns:
+            raise TimeoutError
     if begin_window is not None:
         begin_window(start_ns, offsets)
 
@@ -602,7 +652,7 @@ def _run_open(probes, lane, stack, replica_count, duration_ns, offsets, before_s
 
 def run_http(env_path, front, entries, rate, *, timeout=45, receipt_ids=None, before_send=None,
              strict_p12=False, window_ns=None, begin_window=None, settle=None, cold=False,
-             operation_ids=None, binding_for=None):
+             operation_ids=None, binding_for=None, warmup_deadline=None):
     """Return the window's monotonic start and one safe row per offered POST.
 
     The optional receipt_ids and operation_ids are private lists for joining
@@ -621,6 +671,8 @@ def run_http(env_path, front, entries, rate, *, timeout=45, receipt_ids=None, be
     after the final POST or LRO outcome, including unsent entries. These
     optional callbacks must be nonblocking. GET can still update the row
     after settle, so downstream code reads only the POST and receipt fields.
+    The optional warmup_deadline is an absolute time in time.monotonic()
+    seconds. Strict mode aborts if the window cannot open within this budget.
 
     Strict P12 requires binding_for(operation_id, index, deadline_ns). The
     callback independently proves the exact binding for that admitted
@@ -646,6 +698,8 @@ def run_http(env_path, front, entries, rate, *, timeout=45, receipt_ids=None, be
                 or (operation_ids is not None and not strict_p12)
                 or (not callable(binding_for) if strict_p12 else binding_for is not None)
                 or type(cold) is not bool or (cold and (not strict_p12 or len(entries) != 1))
+                or (warmup_deadline is not None and (not strict_p12 or
+                    type(warmup_deadline) not in (int, float) or not math.isfinite(warmup_deadline)))
                 or type(strict_p12) is not bool or (not strict_p12 and
                     any(value is not None for value in (window_ns, begin_window, settle)))
                 or any(value is not None and not callable(value) for value in (begin_window, settle))):
@@ -678,10 +732,15 @@ def run_http(env_path, front, entries, rate, *, timeout=45, receipt_ids=None, be
 
             if strict_p12:
                 stage = "open measurement"
+                deadline_ns = None
+                if warmup_deadline is not None:
+                    numerator, denominator = warmup_deadline.as_integer_ratio()
+                    deadline_ns = numerator * NS_PER_SECOND // denominator
                 probes = [_Probe(entry, index % len(origins), None, None, None, timeout_ns, strict_p12=True)
                           for index, entry in enumerate(entries)]
                 window_start_ns = _run_open(probes, lane, connections, len(origins), duration_ns,
-                                            offsets, before_send, begin_window, settle, cold, binding_for)
+                                            offsets, before_send, begin_window, settle, cold, binding_for,
+                                            deadline_ns)
                 if operation_ids is not None:
                     operation_ids.extend(getattr(probe, "operation_id", None) for probe in probes)
                 if receipt_ids is not None:

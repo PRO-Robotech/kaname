@@ -3,6 +3,7 @@
 
 """Exercise the public P12 fixture against in-memory Kind endpoint doubles."""
 
+from collections import Counter
 from contextlib import ExitStack
 from copy import deepcopy
 from importlib import import_module
@@ -114,6 +115,8 @@ class PublicKind:
             assert body["accountId"] == personal_account
             recipient = next(u for u, (address, _) in self.users.items() if address == body["email"])
             assert recipient != user
+            assert (personal_account, recipient) not in self.memberships
+            assert sum(reader == recipient for _, reader in self.memberships) < 3
             row = {"id": self.next_id("mbr-"), "userId": recipient, "accountId": personal_account,
                    "state": "PENDING" if self.fault == "membership" else "ACTIVE"}
             self.memberships[personal_account, recipient] = row
@@ -226,14 +229,47 @@ class P12FixtureTest(unittest.TestCase):
         self.assertEqual(self.api.bindings, {})
 
     def test_first_step_uses_the_whole_reader_cohort_without_reusing_pairs(self):
-        _, entries = fixture.prepare_p12("unused", 22, "ArmAnchor", owners=8, readers=16)
+        timings = {}
+        front, entries = fixture.prepare_p12("unused", 22, "ArmAnchor", owners=8, readers=16, timings=timings)
+        self.assertEqual(set(timings), {"people_and_catalog_ns", "memberships_ns",
+                                        "projects_and_roles_ns", "initial_access_ns"})
+        self.assertTrue(all(type(t) is int and t >= 0 for t in timings.values()))
+        self.assertEqual(front.cohort, {"owners": 8, "readers": 16, "readers_per_owner": 6, "memberships": 48})
+        self.assertEqual(sorted(Counter(key[0] for key in self.api.memberships).values()), [6] * 8)
+        self.assertEqual(sorted(Counter(key[1] for key in self.api.memberships).values()), [3] * 16)
+        self.assertEqual((len(self.api.projects), len(self.api.roles)), (8, 8))
         self.assertEqual(len({entry["reader_id"] for entry in entries[:16]}), 16)
         self.assertEqual(len({entry["owner_id"] for entry in entries[:8]}), 8)
         self.assertEqual(len({(e["project_id"], e["reader_id"]) for e in entries}), 22)
 
+    def test_irregular_cohorts_stay_within_the_three_additional_accounts(self):
+        for owners, readers in ((5, 7), (7, 4), (5, 13), (6, 2), (11, 15), (1, 1)):
+            with self.subTest(owners=owners, readers=readers):
+                groups = fixture._p12_groups(owners, readers)
+                self.assertEqual(len(groups), owners)
+                width = min(readers, readers * 3 // owners)
+                self.assertTrue(all(len(set(row)) == len(row) == width for row in groups))
+                counts = Counter(reader for row in groups for reader in row)
+                self.assertEqual(set(counts), set(range(readers)))
+                self.assertLessEqual(max(counts.values()), 3)
+                self.assertLessEqual(max(counts.values()) - min(counts.values()), 1)
+        with self.assertRaisesRegex(fixture.FixtureError, "available memberships"):
+            fixture.prepare_p12("unused", 22, "ArmNames", owners=7, readers=2)
+        self.assertFalse(self.api.users)
+
     def test_long_arm_names_has_9600_measurement_slots_and_distinct_controls(self):
         _, entries = fixture.prepare_p12("unused", 9602, "ArmNames", owners=8, readers=16)
         self.assertEqual(len(entries), 9602)
+        self.assertEqual(len(self.api.projects), 1602)
+        for replicas in (3, 5):
+            for field in ("reader_id", "owner_id"):
+                routes = {}
+                for index, entry in enumerate(entries[2:]):
+                    routes.setdefault(entry[field], set()).add(index % replicas)
+                self.assertTrue(all(used == set(range(replicas)) for used in routes.values()))
+        self.assertEqual(len(self.api.memberships), 48)
+        self.assertEqual(len({entry["reader_id"] for entry in entries[:16]}), 16)
+        self.assertEqual(len({entry["owner_id"] for entry in entries[:8]}), 8)
         pairs = {(entry["project_id"], entry["reader_id"]) for entry in entries}
         self.assertEqual(len(pairs), len(entries))
         self.assertEqual(len(self.api.roles), len(self.api.projects))
@@ -258,6 +294,26 @@ class P12FixtureTest(unittest.TestCase):
         with self.assertRaisesRegex(fixture.FixtureError, "required P12 lifetime"):
             fixture.refresh_p12(front, entries, min_token_seconds=901)
         self.assertEqual(entries, original)
+
+    def test_single_pair_renewal_keeps_other_windows_and_cleanup_consistent(self):
+        for arm in ("ArmAnchor", "ArmNames"):
+            with self.subTest(arm=arm):
+                front, entries = fixture.prepare_p12("unused", 4, arm, readers=2)
+                grants = [self.api.grant(entry) for entry in entries]
+                original = deepcopy(entries)
+                for actor in ("owner", "reader"):
+                    front._actors[entries[0][actor + "_id"]].expires_at = 0
+                fixture.refresh_p12(front, entries[:1], min_token_seconds=300)
+                self.assertNotEqual(entries[0]["owner_token"], original[0]["owner_token"])
+                self.assertNotEqual(entries[0]["reader_token"], original[0]["reader_token"])
+                self.assertEqual(entries[1]["reader_token"], original[1]["reader_token"])
+                repeated = [e for e in entries if e["reader_id"] == entries[0]["reader_id"]]
+                self.assertEqual(len(repeated), 2)
+                self.assertEqual({e["reader_token"] for e in repeated}, {entries[0]["reader_token"]})
+                self.assertEqual({entry["owner_token"] for entry in entries}, {entries[0]["owner_token"]})
+                fixture.refresh_p12(front, entries, min_token_seconds=300)
+                self.assertEqual(fixture.cleanup_p12(front, entries, grants), len(entries))
+                self.assertFalse(self.api.bindings)
 
     def test_cleanup_uses_exact_receipts_and_preserves_unsettled_outcome(self):
         front, entries = fixture.prepare_p12("unused", 4, "ArmNames")

@@ -26,6 +26,61 @@ class PreflightError(Exception):
     """A P12 failure that is safe to report without the query or source rows."""
 
 
+def check_rotation(entries, arm):
+    """Check the full ordered P12 fixture, including the two cold controls.
+
+    The first round identifies owner and account slots. The first two rounds
+    identify the reader ring. These identities stay fixed across every project
+    block and every measurement window.
+    """
+    if type(arm) is not str or arm not in _ARMS:
+        raise PreflightError("P12 rotation requires ArmAnchor or ArmNames")
+    if not isinstance(entries, (list, tuple)) or not 22 <= len(entries) <= 9602:
+        raise PreflightError("P12 rotation requires a valid slot count")
+
+    owner_count, reader_count, width = 8, 16, 6
+    owner_slots, reader_slots = [], {}
+    owners, accounts, readers = set(), set(), set()
+    project_slots, projects = {}, {}
+    role_slots, roles = {}, {}
+    for index, entry in enumerate(entries):
+        if type(entry) is not dict:
+            raise PreflightError("P12 rotation requires fixture identities for every slot")
+        ids = tuple(entry.get(field) for field, _ in _ID_FIELDS)
+        if any(type(value) is not str or not value for value in ids):
+            raise PreflightError("P12 rotation requires fixture identities for every slot")
+        owner, reader, account, project, role = ids
+        owner_round, owner_index = divmod(index, owner_count)
+        project_index, reader_offset = divmod(owner_round, width)
+        reader_index = (2 * owner_index + (project_index + reader_offset) % width) % reader_count
+
+        if owner_round == 0:
+            if owner in owners or owner in readers or account in accounts:
+                raise PreflightError("P12 rotation requires distinct owners and accounts")
+            owners.add(owner)
+            accounts.add(account)
+            owner_slots.append((owner, account))
+        if owner_slots[owner_index] != (owner, account):
+            raise PreflightError("P12 rotation has an inconsistent owner or account slot")
+
+        if owner_round < 2:
+            if reader in readers or reader in owners:
+                raise PreflightError("P12 rotation requires distinct recipients separate from owners")
+            readers.add(reader)
+            reader_slots[reader_index] = reader
+        if reader_slots[reader_index] != reader:
+            raise PreflightError("P12 rotation has an inconsistent recipient slot")
+
+        project_slot = (owner_index, project_index)
+        if (project_slots.setdefault(project_slot, project) != project
+                or projects.setdefault(project, project_slot) != project_slot):
+            raise PreflightError("P12 rotation has an inconsistent project slot")
+        role_slot = owner_index if arm == "ArmAnchor" else project_slot
+        if (role_slots.setdefault(role_slot, role) != role
+                or roles.setdefault(role, role_slot) != role_slot):
+            raise PreflightError("P12 rotation has an inconsistent role slot")
+
+
 def _rule_fp(arm, project):
     # The exact simple-rule layout from domain.Rule.Fingerprint.
     name = project.encode("ascii") + b"\0" if arm == "names" else b""

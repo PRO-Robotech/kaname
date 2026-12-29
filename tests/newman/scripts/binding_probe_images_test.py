@@ -19,6 +19,7 @@ import zipfile
 ROOT = Path(__file__).resolve().parents[3]
 with patch.object(sys, "path", [str(ROOT / "operator/test/kind"), *sys.path]):
     images = import_module("binding_p12_images")
+    topology = import_module("binding_p12_topology")
 
 REVISION = "1234567890abcdef1234567890abcdef12345678"
 OTHER_REVISION = "1" * 40
@@ -86,6 +87,11 @@ class Artifact:
             })
             self.repositories[image] = {REVISION: layer["digest"][7:]}
             self.ids.append(config["digest"])
+            head = (
+                b'{"schemaVersion":2,"mediaType":"application/vnd.oci.image.index.v1+json","manifests":['
+                + _json(self.index["manifests"][-1]) + b']}'
+            )
+            runtime.append("sha256:" + _hex(head))
             self.expected[role] = {"config": config["digest"][7:], "runtime": sorted(value[7:] for value in runtime)}
 
     def blob(self, media_type, data):
@@ -93,9 +99,11 @@ class Artifact:
         self.blobs[BLOB + digest] = data
         return {"mediaType": media_type, "digest": "sha256:" + digest, "size": len(data)}
 
-    def payloads(self):
+    def payloads(self, *, index_payload=None):
+        if index_payload is None:
+            index_payload = _json(self.index)
         members = list(self.blobs.items()) + [
-            ("index.json", _json(self.index)), ("manifest.json", _json(self.compat)),
+            ("index.json", index_payload), ("manifest.json", _json(self.compat)),
             ("oci-layout", _json({"imageLayoutVersion": "1.0.0"})), ("repositories", _json(self.repositories)),
         ]
         return {"image-ids.txt": ("\n".join(self.ids) + "\n").encode(), "images.tar.gz": gzip.compress(_tar(members))}
@@ -133,6 +141,32 @@ class VerifyImagesTest(unittest.TestCase):
                     self.assertTrue(set(values["runtime"]).isdisjoint(
                         artifact.repositories[name][REVISION] for name in artifact.repositories
                     ))
+
+    def test_separate_docker_imports_prove_only_their_own_runtime_index(self):
+        artifact = Artifact()
+        metadata = self._publish(artifact.payloads())
+        received = images.verify_images(self.path, **metadata)
+        # Synthetic descriptors with Docker's field order and compact JSON encoding.
+        product = "sha256:1cffc3f80011a28fd55c4347748265d26dbb66201573879272a99901fbcd8ec7"
+        operator = "sha256:6e1f76a4bff2f2895260f6e0025d08845be68261944eb5462f09ac1be3e880c1"
+        aggregate = "sha256:" + _hex(_json(artifact.index))
+        report = {"product_digest": product, "operator_digest": operator,
+                  "imported_images": dict(zip(("product", "operator"), artifact.ids))}
+        topology._images(report, received)
+        for key, digest in (("product_digest", aggregate), ("operator_digest", aggregate),
+                            ("product_digest", operator), ("operator_digest", product)):
+            with self.subTest(role=key, digest=digest), self.assertRaisesRegex(ValueError, "pod image$"):
+                topology._images(report | {key: digest}, received)
+
+        # Other archive encodings can still prove the original manifest and config IDs.
+        metadata = self._publish(artifact.payloads(index_payload=json.dumps(artifact.index).encode()))
+        unconfirmed = images.verify_images(self.path, **metadata)
+        for role, digest in (("product", product), ("operator", operator)):
+            expected = received[role]["runtime"].copy()
+            expected.remove(digest.removeprefix("sha256:"))
+            self.assertEqual(unconfirmed[role], {"config": received[role]["config"], "runtime": expected})
+        with self.assertRaisesRegex(ValueError, "pod image$"):
+            topology._images(report, unconfirmed)
 
     def test_expected_file_identity(self):
         metadata = self._publish(Artifact().payloads())

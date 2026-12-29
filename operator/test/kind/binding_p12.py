@@ -20,7 +20,7 @@ import time
 
 from binding_p12_capture import TimingCapture
 from binding_p12_timing import verify_timings
-from binding_probe_fixture import cleanup_p12, prepare_p12, refresh_p12
+from binding_probe_fixture import cleanup_p12, prepare_p12, refresh_p12, rights
 from binding_probe_stats import NS
 
 
@@ -232,7 +232,6 @@ class Topology:
 
 
 def public_seed(probe, topo, forwarding):
-    from binding_probe_fixture import rights
     ceremony = rights.ceremony
     # Only the login lane uses the edge client certificate. Operations and token
     # exchange have dedicated API listeners outside the edge route.
@@ -303,27 +302,40 @@ class Series:
         self.endpoints = public_seed(self.probe, self.topo, forwarding)
         # Choose a fixed cohort for every frequency. Never add identities when
         # encountering a quota failure, which is an outcome of the experiment.
-        self.report["cohort"] = {"owners": 8, "readers": 16}
+        timings = self.report["setup_times"] = {}
         self.front, self.entries = prepare_p12(
             self.endpoints, self.plan.total, self.plan.arm, owners=8, readers=16,
-            timeout=min(5400, deadline - time.monotonic()), min_token_seconds=600)
+            timeout=min(5400, deadline - time.monotonic()), min_token_seconds=600, timings=timings)
+        self.report["cohort"] = self.front.cohort
         self.ids = [None] * self.plan.total
         require(len(self.entries) == self.plan.total, "fixture_count")
         self.report["prepared"] = len(self.entries)
-        from binding_p12_preflight import verify_p12
+        from binding_p12_preflight import check_rotation, verify_p12
+        begin = time.monotonic_ns()
+        check_rotation(self.entries, self.plan.arm)
         self.report["preflight"] = verify_p12(self.topo.site, self.entries, self.plan.arm, deadline=deadline)
+        timings["preflight_ns"] = time.monotonic_ns() - begin
 
     def reserve(self, phase, entries, seconds):
         if phase == "window":
-            refresh_p12(self.front, entries, min_token_seconds=seconds + 240)
-            return
-        # A cold POST may be preceded by TLS, never by a token refresh on
-        # that backend. Only inspect the in-memory sessions after replacement.
-        until = time.time() + seconds + 240
+            refresh_p12(self.front, entries, min_token_seconds=seconds + 240 + 180)
+        return self.warmup_deadline(phase, entries, seconds)
+
+    def warmup_deadline(self, phase, entries, seconds):
+        # Use a monotonic deadline for warmup, re-check wall-clock expiry
+        # against the same bearers immediately before measuring. A cold
+        # backend may only see the TLS handshake before its first POST.
+        now = time.monotonic()
+        expiry = float("inf")
+        reason = "window_token" if phase == "window" else "cold_token"
         for entry in entries:
             for side in ("owner", "reader"):
                 actor = self.front._actors[entry[side + "_id"]]
-                require(actor.expires_at > until and actor.token == entry[side + "_token"], "cold_token")
+                require(actor.token == entry[side + "_token"], reason)
+                expiry = min(expiry, actor.expires_at)
+        remaining = expiry - time.time() - seconds - 240
+        require(remaining > 0, reason)
+        return now + remaining
 
     def capture(self, phase, peers, size, rate, seconds, repetition=0):
         topo, probe = self.topo, self.probe
@@ -332,7 +344,7 @@ class Series:
         self.next_index += size
         entries = self.entries[index:self.next_index]
         require(len(entries) == size, "pairs")
-        self.reserve(phase, entries, seconds)
+        warmup_deadline = self.reserve(phase, entries, seconds)
         fronts = [peer.front for peer in peers]
         step = {"phase": phase, "repeat": repetition, "rate": rate, "seconds": seconds,
                 "size": size, "offset": index, "status": "invalid",
@@ -347,12 +359,19 @@ class Series:
         with (probe.ProbeResources(topo.site, topo.pods) as counters,
               TimingCapture(topo.site, peers, max_records=size) as evidence):
             with probe.Monitor(topo.site, entries, long_series=True) as monitor:
-                self.unsettled.update(range(index, index + size))
+                def before_send():
+                    counters.start(deadline=min(time.monotonic() + 15, warmup_deadline))
+                    self.warmup_deadline(phase, entries, seconds)
+
+                def begin_window(start_ns, offsets):
+                    monitor.begin_window(start_ns, offsets)
+                    self.unsettled.update(range(index, index + size))
+
                 start, rows = probe.run_http(
                     self.endpoints, fronts, entries, rate, receipt_ids=receipts,
-                    before_send=lambda: counters.start(deadline=time.monotonic() + 15),
+                    before_send=before_send, warmup_deadline=warmup_deadline,
                     strict_p12=True, window_ns=seconds * NS, cold=phase != "window", operation_ids=operations,
-                    begin_window=monitor.begin_window, settle=monitor.settle, binding_for=monitor.binding_for)
+                    begin_window=begin_window, settle=monitor.settle, binding_for=monitor.binding_for)
                 require(len(receipts) == len(operations) == len(rows) == size, "receipts")
                 for position, (identifier, row) in enumerate(zip(receipts, rows), index):
                     if identifier and "receipt" in row and row.get("settled") is True:
@@ -452,8 +471,13 @@ def wait_for(directory, phase, deadline):
     while time.monotonic() < deadline:
         if (directory / phase).is_file():
             return
-        if (directory / "done").exists() or (phase == "start" and (directory / "cancel").exists()):
-            break
+        if (directory / "done").is_file():
+            # A quick worker may have posted both markers between these reads.
+            if (directory / phase).is_file():
+                return
+            raise InvalidRun("worker_stopped_before_" + phase)
+        if phase == "start" and (directory / "cancel").exists():
+            raise InvalidRun("cancelled_before_start")
         time.sleep(.15)
     raise InvalidRun("deadline_" + phase)
 
@@ -562,6 +586,10 @@ def experiment(directory, plan, report):
                 if plan.replicas >= count:
                     topo.scale(count)
             if series:
+                # The permanent forwarding still targets the original pod.
+                # Cover the first control after both scale transitions; no
+                # exchange is allowed on the subsequent replacement.
+                refresh_p12(series.front, series.entries[:1], min_token_seconds=600)
                 series.run(files, forwards)
             require(time.monotonic() - begin < 1200, "measurement_time")
             boundary(directory, "measured")
@@ -578,8 +606,36 @@ def experiment(directory, plan, report):
         report["status"] = "observed" if series else "scale_verified"
 
 
+def record_failure(report, error):
+    """Keep numeric source locations even when the fixture hides its cause.
+
+    Never format an exception, read frame locals or publish external paths.
+    A setup error is usually wrapped several times before reaching the worker.
+    """
+    import traceback
+    kind = Path(__file__).resolve().parent
+    fixtures = kind.parents[2] / "tests" / "authz-fixtures"
+    seeds = {"seed_login_lane.py", "seed_own_stand.py", "seed_ceremony.py"}
+    seen, frames = set(), []
+    while error is not None and id(error) not in seen and len(seen) < 6:
+        seen.add(id(error))
+        if isinstance(error, rights.OperationFailed) and "operation_failure" not in report:
+            # OperationFailed bounds HTTP and gRPC codes at construction.
+            report["operation_failure"] = {
+                "admission_http": error.accept_http, "poll_http": error.poll_http,
+                "rpc_code": error.rpc_status, "serialization_conflict": error.serialization_conflict is True,
+            }
+        for frame, line in traceback.walk_tb(error.__traceback__):
+            path = Path(frame.f_code.co_filename)
+            if ((path.parent == kind and path.name.startswith(("binding", "session")) and path.suffix == ".py")
+                    or (path.parent == fixtures and path.name in seeds)):
+                frames.append([path.name, line])
+        error = error.__cause__ if error.__cause__ is not None else error.__context__
+    report["locations"] = frames[-8:]
+
+
 def serve(directory, plan, run, attempt):
-    report = {"schema_version": 2, "report_type": "binding_p12", "supplemental": True,
+    report = {"schema_version": 3, "report_type": "binding_p12", "supplemental": True,
               "head_sha": os.environ["GITHUB_SHA"], "run_id": run, "attempt": attempt, "plan": asdict(plan),
               "clock": "monotonic_ns", "stage": "setup", "topology": [], "restored": False, "measurements": [],
               "status": "incomplete", "database_limit_confirmed": False}
@@ -588,13 +644,8 @@ def serve(directory, plan, run, attempt):
     except InvalidRun as exc:
         report["failure"] = str(exc)
     except Exception as exc:
-        # Only fixed code locations. Error text may contain headers or bodies.
-        import traceback
-        frames = [frame for frame in traceback.extract_tb(exc.__traceback__)
-                  if Path(frame.filename).parent == Path(__file__).resolve().parent
-                  and Path(frame.filename).name.startswith(("binding", "session"))]
         report["failure"] = "experiment_failed"
-        report["locations"] = [[Path(frame.filename).name, frame.lineno] for frame in frames[-4:]]
+        record_failure(report, exc)
     with (directory / "report.json").open("x", encoding="utf-8") as stream:
         json.dump(report, stream, sort_keys=True, allow_nan=False)
     boundary(directory, "done")

@@ -452,12 +452,25 @@ printf '%s\n' "Product provenance checks passed for the $profile profile"
   # shellcheck disable=SC2034 # Used by deploy.
   scenario=own profile=cnpg product_image=fixture-product operator_image=fixture-operator cluster=fixture repo=fixture
   trace="$fixture_dir/deploy-trace"
+  load_count=0 fail_load=0
   # shellcheck disable=SC2329 # Called by the sourced deployment dispatcher.
   assert_kind_context() { :; }
   # shellcheck disable=SC2329
-  kind() { [[ $* == "load docker-image --name fixture fixture-product fixture-operator" ]]; }
+  kind() {
+    case "$*" in
+      'load docker-image --name fixture fixture-product fixture-operator') record load-both ;;
+      'load docker-image --name fixture fixture-product') record load-product ;;
+      'load docker-image --name fixture fixture-operator') record load-operator ;;
+      *) fail 'Unexpected Kind image arguments in the deployment fixture' ;;
+    esac
+    load_count=$((load_count + 1))
+    (( load_count != fail_load ))
+  }
   # shellcheck disable=SC2329
-  k() { [[ $* == 'apply -f fixture/operator/config/namespace.yaml' ]]; }
+  k() {
+    [[ $* == 'apply -f fixture/operator/config/namespace.yaml' ]] || fail 'Unexpected namespace apply'
+    record namespace
+  }
   # shellcheck disable=SC2329
   kn() {
     case "$*" in
@@ -484,16 +497,37 @@ printf '%s\n' "Product provenance checks passed for the $profile profile"
   installation() { printf '%s\n' '{}'; }
   for binding_authority_mode in '' Gen1 FULL; do
     : > "$trace"
+    load_count=0 fail_load=0
     deploy
-    expected=$'install_support\ninstall_operator\n'
     if [[ -z $binding_authority_mode ]]; then
-      expected+=$'apply\nprepare_own_identities\n'
+      expected=$'load-both\nnamespace\ninstall_support\ninstall_operator\napply\nprepare_own_identities\n'
     else
-      expected+=$'prepare_clean_own_keys\ncreate\n'
+      expected=$'load-product\nload-operator\nnamespace\ninstall_support\ninstall_operator\nprepare_clean_own_keys\ncreate\n'
     fi
     expected+=$'ready\nrollout\nassert_provenance\npg_verify_admission\npg_verify_database\nverify_initial_tls\nedge\nedge-ready'
     if [[ -n $binding_authority_mode ]]; then expected+=$'\nverify_binding_authority_edge'; fi
     [[ $(cat "$trace") == "$expected" ]] || fail 'Wrong order in the clean or legacy own deployment fixture'
+  done
+  assert_load_failure() {
+    local expected_loads=$1
+    : > "$trace"
+    load_count=0
+    if deploy; then
+      fail 'Deployment continued after a Kind image load failure'
+    else
+      [[ $? == 75 ]] || fail 'Deployment lost the infrastructure failure status'
+    fi
+    [[ $(cat "$trace") == "$expected_loads" ]] || fail 'Unexpected work after a Kind image load failure'
+  }
+  for binding_authority_mode in Gen1 FULL; do
+    fail_load=1 assert_load_failure load-product
+    fail_load=2 assert_load_failure $'load-product\nload-operator'
+  done
+  binding_authority_mode=''
+  for scenario in own cnpg cnpg-ha external external-csi; do
+    profile=$scenario
+    if [[ $scenario == own ]]; then profile=cnpg; fi
+    fail_load=1 assert_load_failure load-both
   done
   printf '%s\n' 'Clean own deployment used fresh keys, the normal checks and no fixture import'
 )

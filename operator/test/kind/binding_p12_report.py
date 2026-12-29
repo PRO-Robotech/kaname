@@ -28,6 +28,7 @@ SIZES = (1, 3, 5)
 PREFIX = (20261229001342, "3872b6fe03eeb862c84d043cbc3b6f787b7e1818ac88c6f3bdea788e78686ffc")
 REASONS = ("setup", "observation", "clock", "schedule", "indeterminate", "cleanup", "reproduction")
 FIELDS = {"sha", "run_id", "attempt", "plan", "images", "report"}
+COHORT_V3 = {"owners": 8, "readers": 16, "readers_per_owner": 6, "memberships": 48}
 
 
 def _check(ok, why):
@@ -65,7 +66,9 @@ def _release_table(pins):
 def _cohort(plan, schema):
     # v1 started successive owners at adjacent readers. In v2 a
     # complete rotation of 16 POSTs already visits the entire pool.
-    projects = sum(ceil(len(range(i, plan.total, 8)) / 16) for i in range(8))
+    # v3 limits each owner to six readers to fit the membership budget.
+    readers_per_owner = COHORT_V3["readers_per_owner"] if schema == 3 else 16
+    projects = sum(ceil(len(range(i, plan.total, 8)) / readers_per_owner) for i in range(8))
     readers = 16
     if schema == 1:
         readers = len({(i % 8 + i // 8) % 16 for i in range(plan.total)})
@@ -92,8 +95,10 @@ def _measurements(raw, plan):
         _check(raw["status"] == "scale_verified" and raw["measurements"] == []
                and not ({"cohort", "prepared", "preflight", "criterion_coverage"} & raw.keys()), "scale")
         return True
-    _check(_same(raw["cohort"], {"owners": 8, "readers": 16}) and _same(raw["prepared"], plan.total)
-           and _same(raw["preflight"], _cohort(plan, raw["schema_version"])), "cohort")
+    schema = raw["schema_version"]
+    cohort = COHORT_V3 if schema == 3 else {"owners": 8, "readers": 16}
+    _check(_same(raw["cohort"], cohort) and _same(raw["prepared"], plan.total)
+           and _same(raw["preflight"], _cohort(plan, schema)), "cohort")
     completed = []
     previous = 0
     for step, slot in zip(raw["measurements"], windows(plan), strict=True):
@@ -117,7 +122,7 @@ def _measurements(raw, plan):
         return False
     for step, slot in zip(raw["measurements"], windows(plan), strict=True):
         _check(verify_window(step, plan=plan, **slot), "window")
-        _check((raw["schema_version"] == 1 or "drain_start_ns" in step)
+        _check((schema == 1 or "drain_start_ns" in step)
                and verify_resources(step, replicas=plan.replicas)
                and step["resources"]["postgres"]["application_connection_slots"] == raw["postgres"]["ordinary"],
                "resources")
@@ -138,7 +143,7 @@ def _primary(db, release, plan):
 
 
 def _identity(raw, entry, plan):
-    _check(type(raw) is dict and type(raw["schema_version"]) is int and raw["schema_version"] in (1, 2)
+    _check(type(raw) is dict and type(raw["schema_version"]) is int and raw["schema_version"] in (1, 2, 3)
            and raw["report_type"] == "binding_p12" and raw["supplemental"] is True
            and raw["database_limit_confirmed"] is False and raw["clock"] == "monotonic_ns"
            and _same(raw["plan"], asdict(plan)) and raw["head_sha"] == entry["sha"]
@@ -194,8 +199,8 @@ def _attempts(directory, entries, releases):
         _identity(raw, entry, plan)
         facts = _experiment(raw, plan, images, releases[sha], seen, platforms)
         if facts and plan.windows:
-            # Slot allocation changed with v2. Keep comparable data for
-            # retries and across both releases, including the lowest rate.
+            # Each schema assigns slots differently. Keep comparable data
+            # for retries and across both releases, including the lowest rate.
             if recipe is None:
                 recipe = raw["schema_version"]
             _check(recipe == raw["schema_version"], "different reader assignment")

@@ -25,6 +25,8 @@ P12_SEED_SECONDS = 90 * 60
 P12_CLEANUP_SECONDS = 25 * 60
 P12_ARMS = {"ArmAnchor": "anchor", "ArmNames": "names"}
 P12_WORKERS = 8
+# hierarchy.MaxImmediateParents counts the personal account as well.
+P12_EXTRA_ACCOUNTS = 3
 # Leave room below the product's public admission and OAuth exchange limits.
 P12_READ_INTERVAL = 1 / 80
 P12_MUTATION_INTERVAL = 1 / 16
@@ -305,6 +307,8 @@ class _P12Front:
         self._env = {key: env[key] for key in ("oauthClientId", "oauthClientSecret", "oauthRedirectUri")}
         self.own, self.issuance = front.own, front.issuance
         self._actors = {}
+        self._entries = ()
+        self.cohort = None
         self._authorization = Lock()
 
     def json(self, *args, **kwargs):
@@ -415,7 +419,7 @@ def _bounded_map(pool, function, items, workers):
         yield from pool.map(function, batch)
 
 
-def _refresh_p12(front, entries, minimum, deadline):
+def _refresh_p12(front, entries, minimum, deadline, *, related=()):
     if type(minimum) not in (int, float) or not math.isfinite(minimum) or minimum < 0:
         raise FixtureError("Expected a finite nonnegative P12 bearer lifetime")
     _group_entries(entries)
@@ -432,9 +436,16 @@ def _refresh_p12(front, entries, minimum, deadline):
     cut = time.time() + minimum
     if any(front._actors[user].expires_at <= cut for user in users):
         raise FixtureError("The synthetic bearers lack a common P12 lifetime")
-    for entry in entries:
-        for role in ("owner", "reader"):
-            entry[f"{role}_token"] = front._actors[entry[f"{role}_id"]].token
+    # A cold control or one window can renew only a subset of actors.
+    # Keep every occurrence of each renewed actor coherent for the next
+    # window and for full cleanup, including shared projects and roles.
+    # Cleanup renews private copies only, preserving the measured entries.
+    for batch in (related, entries):
+        for entry in batch:
+            for role in ("owner", "reader"):
+                user = entry[f"{role}_id"]
+                if user in users:
+                    entry[f"{role}_token"] = front._actors[user].token
 
 
 def refresh_p12(front, entries, *, min_token_seconds=60, timeout=SETUP_TIMEOUT):
@@ -443,15 +454,24 @@ def refresh_p12(front, entries, *, min_token_seconds=60, timeout=SETUP_TIMEOUT):
     try:
         _local_origin(front.own)
         _local_origin(front.issuance)
-        _refresh_p12(front, list(entries), min_token_seconds, deadline)
+        _refresh_p12(front, list(entries), min_token_seconds, deadline, related=front._entries)
     except FixtureError:
         raise
     except Exception:
         raise FixtureError("P12 bearer renewal did not complete") from None
 
 
+def _p12_groups(owners, readers):
+    """Distribute readers evenly without exceeding the user's parent budget."""
+    width = min(readers, P12_EXTRA_ACCOUNTS * readers // owners)
+    if not width:
+        raise FixtureError("The P12 owner count exceeds the available memberships")
+    return [tuple((owner * readers // owners + offset) % readers for offset in range(width))
+            for owner in range(owners)]
+
+
 def prepare_p12(env_path, total, arm, *, owners=1, readers=None, workers=P12_WORKERS,
-                timeout=P12_SEED_SECONDS, min_token_seconds=60):
+                timeout=P12_SEED_SECONDS, min_token_seconds=60, timings=None):
     """Return a local front and ordered, unused P12 pairs for all planned slots.
 
     Slots are spread round-robin across a fixed owner and reader cohort. A
@@ -467,7 +487,17 @@ def prepare_p12(env_path, total, arm, *, owners=1, readers=None, workers=P12_WOR
             or type(min_token_seconds) not in (int, float) or not math.isfinite(min_token_seconds)
             or min_token_seconds < 0):
         raise FixtureError("Expected a P12 arm, positive pair and participant counts, and a valid bearer lifetime")
+    groups = _p12_groups(owners, readers)
     deadline = _p12_budget(timeout, P12_SEED_SECONDS, workers)
+    previous = time.monotonic_ns()
+
+    def elapsed(key):
+        nonlocal previous
+        now = time.monotonic_ns()
+        if timings is not None:
+            timings[key] = now - previous
+        previous = now
+
     stage = "local environment setup"
     try:
         env, pki = _environment(env_path)
@@ -490,25 +520,38 @@ def prepare_p12(env_path, total, arm, *, owners=1, readers=None, workers=P12_WOR
         stage = "permission catalog"
         _p12_catalog(paced, grantors[0].token, _remaining_setup(deadline))
 
-        def seed(owner_index):
-            owner = grantors[owner_index]
+        # Complete each owner's verified membership list before project
+        # creation. No two setup mutations compete for the same recipient.
+        # The measured POST schedule is independent of setup.
+        elapsed("people_and_catalog_ns")
+        stage = "synthetic P12 memberships"
+        for owner, group in zip(grantors, groups, strict=True):
             token = front.token(owner, deadline)
             account = owner.account
             row = rights.get(paced, f"/iam/v1/accounts/{account}", token, _remaining_setup(deadline))
             if (row.get("id") != account or row.get("ownerUserId") != owner.user
                     or not isinstance(row.get("name"), str) or not row["name"].startswith("personal-cloud-")):
                 raise FixtureError("Account.Get did not confirm the exact personal account and owner")
-            for reader in recipients:
+            for index in group:
+                reader = recipients[index]
                 token = front.token(owner, deadline)
                 _active_membership(paced, token, account, reader.user, reader.email, _remaining_setup(deadline))
+        elapsed("memberships_ns")
+        front.cohort = {"owners": len(grantors), "readers": len(recipients),
+                        "readers_per_owner": len(groups[0]), "memberships": sum(map(len, groups))}
 
+        def seed(owner_index):
+            owner = grantors[owner_index]
+            account = owner.account
+            group = groups[owner_index]
+            width = len(group)
             slots = range(owner_index, total, owners)
             label = f"{suffix}_{owner_index}"
             role_name = f"probe_{P12_ARMS[arm]}_{label}"
             token = front.token(owner, deadline)
             anchor_role = _p12_role(paced, account, token, role_name, deadline) if arm == "ArmAnchor" else None
             projects, roles, pairs = [], [], []
-            for project_index, first in enumerate(range(0, len(slots), readers)):
+            for project_index, first in enumerate(range(0, len(slots), width)):
                 token = front.token(owner, deadline)
                 project = _create_project(paced, token, account, f"probe-{suffix}-{owner_index}-{project_index}",
                                           _remaining_setup(deadline))
@@ -519,11 +562,13 @@ def prepare_p12(env_path, total, arm, *, owners=1, readers=None, workers=P12_WOR
                 else:
                     role = anchor_role
                 projects.append(project)
-                for slot in range(first, min(len(slots), first + readers)):
+                for slot in range(first, min(len(slots), first + width)):
                     # Spread the first rotation across the full cohort. For 8
                     # owners and 16 readers the first two rounds use all
                     # readers once, while every project retains unique pairs.
-                    reader = recipients[(owner_index * readers // owners + slot) % readers]
+                    # Shift the order on the next project. Repeating the same
+                    # 48-pair block pins most readers to one of three writers.
+                    reader = recipients[group[(project_index + slot - first) % width]]
                     entry = {
                         "owner_token": token, "reader_token": reader.token,
                         "owner_id": owner.user, "reader_id": reader.user,
@@ -533,15 +578,17 @@ def prepare_p12(env_path, total, arm, *, owners=1, readers=None, workers=P12_WOR
                     pairs.append((slots[slot], entry))
             return account, projects, roles if anchor_role is None else [anchor_role], pairs
 
-        stage = "synthetic P12 account, membership, project and role setup"
-        with ThreadPoolExecutor(max_workers=workers) as pool:
-            groups = list(_bounded_map(pool, seed, range(owners), workers))
-        accounts = {row[0] for row in groups}
-        projects = [project for row in groups for project in row[1]]
-        roles = [role for row in groups for role in row[2]]
+        stage = "synthetic P12 project and role setup"
+        # Each project or role mutation changes the global policy census.
+        # Finish the setup writers before concurrent negative reads and load.
+        seeded = [seed(i) for i in range(owners)]
+        accounts = {row[0] for row in seeded}
+        projects = [project for row in seeded for project in row[1]]
+        roles = [role for row in seeded for role in row[2]]
         if len(accounts) != owners or len(set(projects)) != len(projects) or len(set(roles)) != len(roles):
             raise FixtureError("The P12 fixture did not receive distinct account, project and role identities")
-        entries = [entry for _, entry in sorted(pair for row in groups for pair in row[3])]
+        elapsed("projects_and_roles_ns")
+        entries = [entry for _, entry in sorted(pair for row in seeded for pair in row[3])]
         stage = "initial P12 access verification"
         # Replace temporary bearers retained in earlier entries before grouping
         # or reading them. One token per actor is used by the measured batch.
@@ -562,6 +609,8 @@ def prepare_p12(env_path, total, arm, *, owners=1, readers=None, workers=P12_WOR
             for _ in _bounded_map(pool, verify, entries, workers):
                 pass
         _refresh_p12(front, entries, min_token_seconds, deadline)
+        elapsed("initial_access_ns")
+        front._entries = tuple(entries)
         return front, entries
     except FixtureError as error:
         raise FixtureError(f"P12 fixture failed during {stage} ({error})") from None

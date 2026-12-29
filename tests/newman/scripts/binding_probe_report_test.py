@@ -37,8 +37,16 @@ def _attempt(spec=TRIAL, index=1, *, variants=None, version=2):
                              mode=pair, identity=p12.fingerprint(("primary", index)), model="f" * 64))
     entry = dict(sha=SHA, run_id=index, attempt=1, plan=spec, images=PIN.copy(), report=PIN.copy())
     if plan.windows:
-        raw.update(cohort={"owners": 8, "readers": 16}, prepared=plan.total,
-                   preflight=reports._cohort(plan, version))
+        cohort = {"owners": 8, "readers": 16}
+        if version == 3:
+            cohort.update(readers_per_owner=6, memberships=48)
+            projects = len({(i % 8, i // 48) for i in range(plan.total)})
+            preflight = dict(owners=8, accounts=8, readers=16, projects=projects,
+                             roles=projects if plan.arm == "ArmNames" else 8,
+                             arm=plan.arm, batches=(plan.total + 511) // 512, pairs=plan.total)
+        else:
+            preflight = reports._cohort(plan, version)
+        raw.update(cohort=cohort, prepared=plan.total, preflight=preflight)
         states = []
         for i, (step, slot) in enumerate(zip(raw["measurements"], reports.windows(plan), strict=True)):
             with patch.object(samples, "START", (i + 1) * 400 * samples.NS):
@@ -47,7 +55,7 @@ def _attempt(spec=TRIAL, index=1, *, variants=None, version=2):
             window = step["resources"]["window"]
             step["resources"] = resources(plan.replicas, window, bindings=sum(
                 item["outcome"] == "verified" for item in step["backend"]["slots"]))
-            if version == 2:
+            if version >= 2:
                 step["drain_start_ns"] = window["sending_end_ns"]
             states.extend(1 if row["outcome"] == "completed" else None for row in step["debt_end"]["rows"])
         raw.update(revoked=states.count(1), without_grant=states.count(None))
@@ -182,19 +190,63 @@ class P12ReportTest(unittest.TestCase):
         old = _attempt(version=1)
         self.assertEqual(old[1]["preflight"]["readers"], 9)
         self.assertEqual(_limits(_replay(old))["short"]["joint"]["last_passed_rps"], .25)
-        new = _attempt(index=2)
-        new[0]["retry_reason"] = "reproduction"
-        with self.assertRaises(ValueError):
-            _replay(old, new)
+        for first, second in ((1, 2), (1, 3), (2, 3)):
+            new = _attempt(index=2, version=second)
+            new[0]["retry_reason"] = "reproduction"
+            with self.subTest(first=first, second=second), self.assertRaises(ValueError):
+                _replay(_attempt(version=first), new)
 
     def test_missing_drain_or_false_primary_budget_cannot_pass(self):
-        for field in ("clock", "sessions"):
-            entry, raw = _attempt()
-            step = raw["measurements"][-1]
-            if field == "clock":
-                del step["drain_start_ns"]
-            else:
-                raw["postgres"]["ordinary"] = 114
+        for version in (2, 3):
+            for field in ("clock", "sessions"):
+                entry, raw = _attempt(version=version)
+                step = raw["measurements"][-1]
+                if field == "clock":
+                    del step["drain_start_ns"]
+                else:
+                    raw["postgres"]["ordinary"] = 114
+                with self.subTest(version=version, field=field), self.assertRaises(ValueError):
+                    _replay((entry, raw))
+
+    def test_v3_replays_six_readers_per_project_and_roles_for_both_arms(self):
+        for arm, roles in (("ArmAnchor", 8), ("ArmNames", 16)):
+            attempt = _attempt(f"FULL/{arm}/3/short/2/0", version=3)
+            preflight = attempt[1]["preflight"]
+            with self.subTest(arm=arm):
+                self.assertEqual(preflight["pairs"], 62)
+                self.assertEqual((preflight["projects"], preflight["roles"]), (16, roles))
+                self.assertTrue(_replay(attempt)["attempts"][0]["eligible"])
+
+    def test_v3_rejects_legacy_counts_and_inexact_cohort(self):
+        spec = "FULL/ArmNames/3/short/2/0"
+        seed = _attempt(spec, version=3)
+        legacy = _attempt(spec, version=2)[1]
+        for field, value in (
+            ("cohort", legacy["cohort"]),
+            ("cohort", dict(seed[1]["cohort"], readers_per_owner=16, memberships=128)),
+            ("cohort", dict(seed[1]["cohort"], memberships=48.0)),
+            ("cohort", dict(seed[1]["cohort"], accounts=8)),
+            ("preflight", legacy["preflight"]),
+            ("preflight", dict(seed[1]["preflight"], roles=8)),
+        ):
+            entry, raw = deepcopy(seed)
+            raw[field] = value
+            with self.subTest(field=field, value=value), self.assertRaises(ValueError):
+                _replay((entry, raw))
+        for field in ("cohort", "prepared", "preflight"):
+            entry, raw = deepcopy(seed)
+            del raw[field]
+            with self.subTest(missing=field), self.assertRaises(ValueError):
+                _replay((entry, raw))
+
+    def test_scale_reports_can_use_a_different_schema_and_have_no_measurement_fields(self):
+        scale = _attempt("FULL/scale", index=2, version=3)
+        legacy = _attempt(version=2)
+        result = _replay(scale, legacy)
+        self.assertTrue(all(item["eligible"] for item in result["attempts"]))
+        for field in ("cohort", "prepared", "preflight", "criterion_coverage"):
+            entry, raw = deepcopy(scale)
+            raw[field] = None
             with self.subTest(field=field), self.assertRaises(ValueError):
                 _replay((entry, raw))
 

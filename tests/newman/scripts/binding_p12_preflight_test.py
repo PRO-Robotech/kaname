@@ -19,9 +19,9 @@ with patch.object(sys, "path", [str(ROOT / "operator/test/kind"), *sys.path]):
     preflight = import_module("binding_p12_preflight")
 
 
-def make_entry(project_number=1, role_number=1, reader_number=2):
-    owner = "usr00000000000000001"
-    account = "acc00000000000000001"
+def make_entry(project_number=1, role_number=1, reader_number=2, *, owner_number=1):
+    owner = f"usr{owner_number:017d}"
+    account = f"acc{owner_number:017d}"
     reader = f"usr{reader_number:017d}"
     project = f"prj{project_number:017d}"
     role = f"rol{role_number:017d}"
@@ -34,6 +34,82 @@ def make_entry(project_number=1, role_number=1, reader_number=2):
             "target": {"resources": {"resources": [{"type": "iam.project", "id": project}]}},
         },
     }
+
+
+def make_rotation(total, arm):
+    groups = [[101 + (2 * owner + offset) % 16 for offset in range(6)] for owner in range(8)]
+    entries = []
+    for project_start in range(0, total, 48):
+        shift = (project_start // 48) % 6
+        rotated = [group[shift:] + group[:shift] for group in groups]
+        for readers in zip(*rotated, strict=True):
+            for owner, reader in enumerate(readers):
+                if len(entries) == total:
+                    return entries
+                project = 1 + owner + project_start // 6
+                role = 1 + owner if arm == "ArmAnchor" else project
+                entries.append(make_entry(project, role, reader, owner_number=8 - owner))
+    return entries
+
+
+class RotationTest(unittest.TestCase):
+    def test_both_arms_across_all_plan_lengths(self):
+        for arm in ("ArmAnchor", "ArmNames"):
+            for total in (22, 32, 62, 77, 122, 242, 302, 482, 602, 962, 1202, 2402, 4802, 9602):
+                with self.subTest(arm=arm, total=total):
+                    self.assertIsNone(preflight.check_rotation(make_rotation(total, arm), arm))
+
+    def test_rejects_swapped_cold_controls_and_other_slot_permutations(self):
+        correct = make_rotation(9602, "ArmNames")
+        boundary = preflight.BATCH_SIZE
+        for first, second in ((0, 1), (0, 8), (1, 17), (21, 22), (16, 24), (47, 48),
+                              (40, 48), (boundary - 1, boundary), (boundary - 8, boundary),
+                              (9600, 9601)):
+            with self.subTest(first=first, second=second):
+                entries = correct.copy()
+                entries[first], entries[second] = entries[second], entries[first]
+                with self.assertRaises(preflight.PreflightError):
+                    preflight.check_rotation(entries, "ArmNames")
+
+    def test_rejects_a_project_without_its_scheduled_reader_shift(self):
+        arm = "ArmAnchor"
+        entries = make_rotation(62, arm)
+        entry = make_entry(9, 1, 101, owner_number=8)
+        entries[48] = entry
+        with self.assertRaisesRegex(preflight.PreflightError, "recipient slot") as error:
+            preflight.check_rotation(entries, arm)
+        self.assertNotIn(entry["reader_id"], str(error.exception))
+
+    def test_rejects_reused_project_and_roles_with_wrong_scope(self):
+        for arm, project, role, reason in (
+            ("ArmAnchor", 1, 1, "project slot"),
+            ("ArmAnchor", 9, 9, "role slot"),
+            ("ArmNames", 9, 1, "role slot"),
+        ):
+            with self.subTest(arm=arm, project=project, role=role):
+                entries = make_rotation(62, arm)
+                entries[48] = make_entry(project, role, 102, owner_number=8)
+                with self.assertRaisesRegex(preflight.PreflightError, reason):
+                    preflight.check_rotation(entries, arm)
+
+    def test_rejects_wrong_account_or_duplicate_reader_in_the_first_round(self):
+        arm = "ArmNames"
+        for invalid, reason in (({"account_id": "acc00000000000000008"}, "distinct owners and accounts"),
+                                ({"reader_id": "usr00000000000000101"}, "distinct recipients"),
+                                ({"reader_id": "usr00000000000000006"}, "distinct owners and accounts")):
+            with self.subTest(reason=reason):
+                entries = make_rotation(22, arm)
+                entries[1] = {**entries[1], **invalid}
+                with self.assertRaisesRegex(preflight.PreflightError, reason):
+                    preflight.check_rotation(entries, arm)
+
+    def test_rejects_invalid_count_arm_and_identity_without_exposing_values(self):
+        valid = make_rotation(22, "ArmAnchor")
+        for entries, arm in ((valid[:-1], "ArmAnchor"), ([None] * 9603, "ArmNames"),
+                             (valid, "synthetic-arm"), ([{"owner_id": "synthetic-id"}, *valid[1:]], "ArmAnchor")):
+            with self.assertRaises(preflight.PreflightError) as error:
+                preflight.check_rotation(entries, arm)
+            self.assertNotIn("synthetic-", str(error.exception))
 
 
 class Site:

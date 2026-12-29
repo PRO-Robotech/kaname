@@ -188,6 +188,73 @@ def test_entry_waits_for_each_postgres_result(own_job, pair):
             paired_postgres_step(dict(step, run=step["run"].replace(token, "true")))
 
 
+@pytest.mark.parametrize("fault_group, fault, rollback_rc, runtime_rc", [
+    ("", "", 0, 0),
+    ("rollback", "failure", 7, 0),
+    ("ownership", "failure", 0, 7),
+    ("rollback", "skip", 1, 0),
+    ("ownership", "skip", 0, 1),
+    ("rollback", "missing", 1, 0),
+])
+def test_delivery_keeps_both_go_results(own_job, tmp_path, fault_group, fault, rollback_rc, runtime_rc):
+    [step] = [s for s in own_job["steps"] if "verify_delivery ./cmd/migrator rollback" in s.get("run", "")]
+    program = step["run"]
+    env = {"PATH": os.defpath, "RUNNER_TEMP": str(tmp_path), "FAULT_GROUP": fault_group, "FAULT": fault}
+
+    def run(go_stub):
+        # A stub psql keeps the client-install fallback offline.
+        return subprocess.run(["bash", "-eo", "pipefail", "-c", "psql() { :; }\n" + go_stub + program],
+                              env=env, capture_output=True, text=True, timeout=5)
+
+    # Expand the workflow's PASS patterns once to construct its synthetic Go output.
+    # The actual run below uses real grep and the unmodified workflow.
+    fixture = run(r'''
+go() { :; }
+tee() { cat; }
+grep() {
+  case "$3" in
+    '--- PASS: '*)
+      printf '%s0.00s)\n' "$3" >> "$4.fixture"
+      if [[ $1 == -Fc ]]; then echo 1; fi
+      ;;
+    '--- SKIP:') return 1 ;;
+    *) return 2 ;;
+  esac
+}
+''')
+    assert fixture.returncode == 0, fixture.stderr
+    result = run(r'''
+go() {
+  local group=${log##*/kaname-delivery-} peer=
+  group=${group%.log}
+  # Neither group can pass its first package without its peer starting.
+  case "$group" in
+    rollback) peer=ownership ;;
+    ownership) peer=rollback ;;
+  esac
+  if [[ $peer ]]; then
+    touch "$RUNNER_TEMP/$group.started"
+    for attempt in {1..100}; do
+      if [[ -e $RUNNER_TEMP/$peer.started ]]; then break; fi
+      sleep 0.01
+    done
+    test -e "$RUNNER_TEMP/$peer.started"
+    if [[ $FAULT_GROUP == "$peer" ]]; then sleep 0.15; fi
+  fi
+  case "$FAULT:$group" in
+    failure:"$FAULT_GROUP") cat "$log.fixture"; return 7 ;;
+    skip:"$FAULT_GROUP") cat "$log.fixture"; echo '--- SKIP: injectedSubtest (0.00s)' ;;
+    missing:"$FAULT_GROUP") grep -Fv -- '/unblock-authority-barrier-skips-unrelated-step (' "$log.fixture" ;;
+    *) cat "$log.fixture" ;;
+  esac
+}
+''')
+    assert result.returncode == int(bool(rollback_rc or runtime_rc)), (result.stdout, result.stderr)
+    assert result.stdout.splitlines()[-1] == (
+        f"Delivery checks completed with exit codes rollback={rollback_rc} runtime={runtime_rc}")
+    assert (tmp_path / "kaname-delivery-ordering.log").exists() == (runtime_rc == 0)
+
+
 @pytest.mark.parametrize("failed", ["neither", "readiness", "presentation", "both"])
 def test_registration_joins_readiness_and_presentation(own_job, tmp_path, failed):
     [step] = [s for s in own_job["steps"] if s.get("id") == "registration-and-locks"]
@@ -697,6 +764,7 @@ def test_active_active_keeps_one_build_and_six_kind_scenarios(own_job):
     assert 'for change in id type bytes time running unchanged; do' in review["run"]
     assert '--- PASS: TestOperationResponseReviewBindsStoredVersion/$decision-$change (' in review["run"]
     commands = (delivery["run"] + "\n" + review["run"]).replace("\\\n", " ").splitlines()
+    commands = [line.lstrip() for line in commands]
     [subjects] = [line for line in commands if line.startswith("for subject in ")]
     assert subjects.split()[3:] == [
         "login_failures", "user_login_methods", "access_key_challenges", "access_key_login_challenges",
@@ -1208,6 +1276,8 @@ TARGET_PROJECT_CASES = {
 
 BINDING_VERIFICATION_CASES = {
     "TestOrdinaryInviteRetriesWithReservedFullPolicyCensus": "",
+    "TestOrdinaryInviteSharedActiveRecipients": (
+        "Gen1 Gen1/recipient-1 Gen1/recipient-2 FULL FULL/recipient-1 FULL/recipient-2"),
     **TARGET_PROJECT_CASES,
     **BINDING_PROJECTION_CASES,
     "TestBindingProjectInviteConfirmationV3": "fresh_registration_and_confirmation invite_activation",
@@ -1727,6 +1797,9 @@ def test_binding_verification_wiring_rejects_disabled_checks(own_job, mutation):
     ("nested-skip", "TestBindingVerificationSharedBudget/local/extra"),
     ("missing", "TestBindingProjectInviteConfirmationV3/invite_activation"),
     ("missing", "TestOrdinaryInviteRetriesWithReservedFullPolicyCensus"),
+    ("missing", "TestOrdinaryInviteSharedActiveRecipients/Gen1/recipient-1"),
+    ("wrong-log", "TestOrdinaryInviteSharedActiveRecipients/FULL/recipient-2"),
+    ("nested-skip", "TestOrdinaryInviteSharedActiveRecipients/FULL/extra"),
     ("nested-skip", "TestOrdinaryInviteRetriesWithReservedFullPolicyCensus/extra"),
     ("nested-skip", "TestBindingProjectAccountCreateKeepsIndependentSweep/FULL/extra"),
     ("go-failed", "TestBindingVerificationSharedBudget"),
@@ -1790,6 +1863,7 @@ def test_binding_verification_step_requires_real_pass_lines(own_job, tmp_path, v
     left, right = sorted((group for group in groups if group is not target),
                          key=lambda cases: "TestBindingVerificationSharedBudget" in cases)
     assert "TestBindingProjectAdmissionProtocol" in right
+    assert "TestOrdinaryInviteSharedActiveRecipients" in right
     assert "TestOrdinaryInviteRetriesWithReservedFullPolicyCensus" in left
     assert "TestBindingVerificationWitnessUpdateShape" in left
     assert "TestBindingProjectAccountCreateKeepsIndependentSweep" in left
