@@ -368,7 +368,11 @@ printf '%s\n' "$GITHUB_SHA" "$TEST_PREVIOUS_SHA" "$TEST_IMAGE_ID" > "$artifact/p
     export test_reader_stream=$3 test_go_exit=${4:-0}
     : > "$RUNNER_TEMP/builds"
     bash "$fixtures/previous-image.sh" build > "$RUNNER_TEMP/log" 2>&1 || status=$?
-    [[ $status == "$want" && $(<"$RUNNER_TEMP/log") == "C08 previous reader exit=$test_go_exit result=$reason" ]]
+    if [[ $status != "$want" || $(<"$RUNNER_TEMP/log") != "C08 previous reader exit=$test_go_exit result=$reason" ]]; then
+      printf 'C08 reader control failed schema=%s expected=%s exit=%d expected_exit=%d\n' \
+        "$test_reader_schema" "$reason" "$status" "$want" >&2
+      exit 1
+    fi
     if [[ $want == 0 ]]; then
       [[ $(<"$RUNNER_TEMP/builds") == built ]]
     else
@@ -379,6 +383,7 @@ printf '%s\n' "$GITHUB_SHA" "$TEST_PREVIOUS_SHA" "$TEST_IMAGE_ID" > "$artifact/p
   check_reader 0 pass "$reader_result"
   check_reader 1 empty ''
   check_reader 1 missing/TestBindingDeltaCapabilityBudget "$(tail -n +2 <<< "$reader_result")"
+  check_reader 1 missing/TestBindingInviteConfirmationMigrationErrors/execute-revoked "$(sed '/execute-revoked/d' <<< "$reader_result")"
   check_reader 1 skip/TestBindingDeltaCapabilityBudget "$(sed '1s/"pass"/"skip"/' <<< "$reader_result")"
   check_reader 1 fail/TestBindingDeltaCapabilityBudget "$(sed '1s/"pass"/"fail"/' <<< "$reader_result")" 1
   check_reader 1 extra "$reader_result"$'\n'"$reader_result"

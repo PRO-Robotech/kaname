@@ -119,15 +119,16 @@ invitation_migration_head() {
 # Exercise the pinned reader itself before trusting the mixed-version result.
 # A successful Go invocation with an empty or skipped selection is insufficient.
 previous_reader_result() {
+  # Bind both lists together. On jq 1.7, an ungrouped `as` binds only the right operand of `+`.
   jq -sr --argjson project_v3 "$1" '
-    [ "TestBindingDeltaCapabilityBudget", "TestBindingDeltaCapabilityBudget/project",
+    ([ "TestBindingDeltaCapabilityBudget", "TestBindingDeltaCapabilityBudget/project",
       "TestBindingDeltaCapabilityBudget/project/exact", "TestBindingDeltaCapabilityBudget/project/one_row_short",
       "TestBindingDeltaCapabilityBudget/account", "TestBindingDeltaCapabilityBudget/account/exact",
       "TestBindingDeltaCapabilityBudget/account/one_row_short", "TestBindingInviteConfirmationMigrationErrors",
       "TestBindingInviteConfirmationMigrationErrors/missing-internal-function",
       "TestBindingInviteConfirmationMigrationErrors/execute-revoked" ] +
     (if $project_v3 then ["TestBindingProjectV3KindAck",
-      "TestBindingProjectV3KindAck/selector", "TestBindingProjectV3KindAck/p8"] else [] end) as $required
+      "TestBindingProjectV3KindAck/selector", "TestBindingProjectV3KindAck/p8"] else [] end)) as $required
     | [.[] | select(.Action=="pass" and .Test!=null) | .Test] as $seen
     | [.[] | select(.Action=="fail" or .Action=="skip") | .Test] as $rejected
     | if length==0 then "empty"
