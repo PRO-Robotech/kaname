@@ -351,6 +351,75 @@ class ExperimentTests(unittest.TestCase):
             p12.wait_for(directory, "measured", float("inf"))
             p12.wait_for(directory, "done", float("inf"))
 
+    def test_membership_failure_counts_only_complete_bounded_retry_sequences(self):
+        row = {"stage": "hold-policy", "source": "policy-footprint-changed", "detail": "private"}
+        event = {"msg": "invite serialization retry budget exhausted", "detail": "private",
+                 "serialization_conflicts": [row, {"stage": "apply-invite"}, row]}
+        invalid = [
+            None, [], [row], [row] * 4, [row, row, None],
+            [row, row, {"stage": {"private": 1}}],
+            [row, row, {"stage": "private"}],
+            [row, row, {"stage": "hold-policy", "source": ["private"]}],
+            [row, row, {"stage": "hold-policy", "source": "private"}],
+            [row, row, {"stage": "apply-invite", "source": "policy-guard-missing"}],
+        ]
+        lines = ["unparsed private", "[]", "null", json.dumps({"msg": "something else"})]
+        lines += [json.dumps(event)] * 2
+        lines += [json.dumps(dict(event, serialization_conflicts=sample)) for sample in invalid]
+        result = p12.membership_conflict_summary(lines)
+        self.assertEqual(result, {
+            "records": 2, "invalid": len(invalid),
+            "attempts": [{"attempt": n, "stage": stage, "source": source, "count": 2}
+                         for n, stage, source in ((1, "hold-policy", "policy-footprint-changed"),
+                                                  (2, "apply-invite", "unclassified"),
+                                                  (3, "hold-policy", "policy-footprint-changed"))],
+        })
+
+    def test_membership_setup_window_does_not_hide_the_first_error(self):
+        plan = p12.Plan.parse("Gen1/ArmNames/1/short/0.25/0")
+        original = pilot_fixture.FixtureError("private")
+        for started, read, completed in ((False, False, False), (True, False, False),
+                                         (True, True, False), (True, True, True)):
+            with self.subTest(started=started, read=read, completed=completed):
+                topo = SimpleNamespace(plan=plan, probe=runner, report={}, pods={"pod-a": "private"},
+                                       site=SimpleNamespace(kubectl=["kubectl", "-n", "isolated"]))
+                series = p12.Series(topo)
+
+                def prepare(*args, membership_counts, timings, **kwargs):
+                    if started:
+                        membership_counts.update(planned=48, started=2, verified=1)
+                    if completed:
+                        timings["memberships_ns"] = 10
+                    raise original
+
+                def logs(*args, **kwargs):
+                    if not read:
+                        raise p12.subprocess.TimeoutExpired("private", 2)
+                    return SimpleNamespace(stdout='{"msg":"private"}', returncode=0)
+
+                with patch.object(p12, "public_seed", return_value=None), patch.object(
+                        p12, "prepare_p12", side_effect=prepare), patch.object(
+                        p12.subprocess, "run", side_effect=logs) as run:
+                    with self.assertRaises(pilot_fixture.FixtureError) as failed:
+                        series.prepare(None, p12.time.monotonic() + 120)
+                self.assertIs(failed.exception, original)
+                self.assertNotIn("private", json.dumps(topo.report))
+                if not started or completed:
+                    run.assert_not_called()
+                    self.assertNotIn("membership_conflicts", topo.report)
+                    continue
+                run.assert_called_once()
+                self.assertIn("--limit-bytes=1048576", run.call_args.args[0])
+                self.assertEqual(run.call_args.kwargs["timeout"], 2)
+                self.assertEqual(topo.report["membership_counts"], {"planned": 48, "started": 2, "verified": 1})
+                window = topo.report["membership_conflicts"]
+                self.assertFalse(window["operation_correlated"])
+                self.assertIs(window["read"], read)
+                if read:
+                    self.assertEqual(window["records"], 0)
+                else:
+                    self.assertNotIn("records", window)
+
     def test_nested_setup_failure_keeps_only_static_locations(self):
         def fail(*_):
             try:

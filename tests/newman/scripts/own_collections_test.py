@@ -485,11 +485,20 @@ def test_active_active_keeps_one_build_and_six_kind_scenarios(own_job):
         "TestRecoveryDispatchEligibilityAfterWait", "TestRecoveryDispatchRequestTiming",
         "TestRecoveryDispatchBoundsPoolWait", "TestRecoveryDispatchExpiryAtDeferredRelease",
         "TestRecoveryDispatchAddressGeneration",
-        "TestActiveActiveUpgradeFromCommonAncestor", "TestRecoveryCodes_F5_09_MailIntentIsAtomicWithTheCodeRow",
+        "TestRecoveryCodes_F5_09_MailIntentIsAtomicWithTheCodeRow",
         "TestRecoveryDispatchCommitBoundaryAndSourceWindow", "TestRecoveryDispatchMigrationAndRuntime",
         "TestRecoveryDispatchSurvivesReplicaLoss", "TestRecoveryDispatchCancellationAndIsolation",
         "TestRecoveryDispatchPollCancellation", "TestRecoveryDispatchPollsWithoutWakeup"]
-    for part in ('go test -count=1 -timeout=9m -v ./internal/repo/kaname/pg -run "^($pattern)$"',
+    assert transition["timeout-minutes"] == 10
+    assert program.count("go test -count=1 -timeout=9m -v ./internal/repo/kaname/pg -run ") == 2
+    assert program.index('delivery_pid=$!') < program.index('wait "$upgrade_pid"')
+    for part in ("-run '^TestActiveActiveUpgradeFromCommonAncestor$' >\"$upgrade\" 2>&1 &",
+                 '-run "^($pattern)$" >"$log" 2>&1 &',
+                 'wait "$upgrade_pid" || upgrade_rc=$?', 'wait "$delivery_pid" || delivery_rc=$?',
+                 'test "$upgrade_rc" -eq 0', 'test "$delivery_rc" -eq 0',
+                 "if grep -Fq -- '--- SKIP:' \"$upgrade\"; then exit 1; fi",
+                 "if grep -Fq -- '--- SKIP:' \"$log\"; then exit 1; fi",
+                 "--- PASS: TestActiveActiveUpgradeFromCommonAncestor (",
                  'for name in "${cases[@]}"', "'--- SKIP:'", "--- PASS: $name (",
                  'for name in "${fence[@]}"', "for mode in Gen1 FULL", "--- PASS: $name/$mode (",
                  "for creation in fresh upgrade", "TestRecoveryDispatchMigrationAndRuntime/$creation/$mode (",
@@ -497,7 +506,7 @@ def test_active_active_keeps_one_build_and_six_kind_scenarios(own_job):
                  "for variant in driver-cancel server-cancel statement-timeout", "TestRecoveryDispatchPollCancellation/$variant (",
                  "TestRecoveryDispatchMigrationAndRuntime/$creation/FULL/address-generation (",
                  "--- PASS: TestActiveActiveUpgradeFromCommonAncestor/populated-and-fresh (",
-                 'bash .github/scripts/verify-active-active-upgrade.sh "$log"',
+                 'bash .github/scripts/verify-active-active-upgrade.sh "$upgrade"',
                  "for status in ACTIVE PENDING BLOCKED", "for password in true false",
                  "TestRecoveryDispatchEligibilityAfterWait/$status/password=$password ("):
         assert part in program
@@ -1937,6 +1946,10 @@ def test_binding_verification_step_requires_real_pass_lines(own_job, tmp_path, v
     ("missing", "TestBindingStageSessionCleanup/cancel-during-reset"),
     ("missing", "TestBindingStageSessionCleanup/queued-empty"),
     ("wrong-log", "TestBindingStageSessionCleanup/queued-missing"),
+    ("go-failed", "TestBindingAccountSessionScale"),
+    ("missing", "TestBindingAccountSessionScale/up-3"),
+    ("missing", "TestBindingAccountSessionScale/up-5/reuse-2"),
+    ("wrong-log", "TestBindingAccountSessionScale/down-1/replace"),
     ("missing", "TestRoleCreateRestagesAfterForeignBindingEpoch/gen1"),
     ("wrong-log", "TestRoleCreateRestagesAfterForeignBindingEpoch/full"),
     ("missing", "TestRoleCreateRestagesAfterForeignBindingEpoch/full-local"),
@@ -1972,6 +1985,10 @@ def test_active_active_pg_waits_for_both_databases(own_job, tmp_path, verdict, t
     assert len(cases) == len(names)
     cases.update({
         "TestRoleGen1EnrolledWriterPublicCreateUpdate": "verified-creation-history",
+        "TestBindingAccountSessionScale": " ".join(
+            f"{size}{trial}" for size in ("start-1", "up-3", "up-5", "down-3", "down-1")
+            for trial in ("", "/first", "/reuse-1", "/reuse-2", "/reuse-3", "/replace")
+        ),
         "TestRoleCreateRestagesAfterForeignBindingEpoch": "gen1 full full-local",
         "TestBindingStageSpoolVerifierColumnGrants": (
             "split_roles command_batches_and_rollback same_owner broad_default_grants "
@@ -2007,6 +2024,7 @@ def test_active_active_pg_waits_for_both_databases(own_job, tmp_path, verdict, t
     assert "TestBindingAccountCertificateCensus" in schema
     assert "TestBindingFailedOriginHandoff" in runtime
     assert "TestBindingWorkersActiveActive" in runtime
+    assert "TestBindingAccountSessionScale" in runtime
     if verdict == "go-failed":
         statuses = "7 and 0" if test_name in schema else "0 and 7"
         assert f"exit codes {statuses}" in result.stdout

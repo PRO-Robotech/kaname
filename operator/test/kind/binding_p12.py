@@ -4,8 +4,10 @@
 
 """One isolated dispatch of P12 on the own/keys runner. Never grades normal AA-11."""
 
+from collections import Counter
 from contextlib import ExitStack
 from dataclasses import asdict, dataclass
+from datetime import datetime, timezone
 from hashlib import sha256
 from importlib import import_module
 import json
@@ -290,6 +292,72 @@ def backend_evidence(evidence, rows, bindings, operations, states, mode, before,
     return proof, joined if proof["complete"] else states
 
 
+# Only the finite vocabulary emitted by InviteDecisions may enter the
+# supplemental setup report. Concurrent work on this pod is deliberately
+# counted as a window, never attributed to a particular request.
+_INVITE_PHASES = frozenset((
+    "acquire-connection", "reserve-discovery", "open-discovery", "discover-invite",
+    "discover-policy", "issue-service-origin", "open-writer", "invite-preflight",
+    "recheck-invite", "hold-policy", "recheck-grant-source", "recheck-policy",
+    "authorize-invite", "apply-invite", "commit-invite",
+))
+_INVITE_SOURCES = frozenset((
+    "policy-guard-missing", "policy-footprint-changed", "full-policy-population-changed",
+))
+
+
+def membership_conflict_summary(lines):
+    counts = Counter()
+    records = invalid = 0
+    for line in lines:
+        try:
+            event = json.loads(line)
+        except (ValueError, RecursionError):
+            continue
+        if not isinstance(event, dict) or event.get("msg") != "invite serialization retry budget exhausted":
+            continue
+        conflicts = event.get("serialization_conflicts")
+        if not isinstance(conflicts, list) or len(conflicts) != 3:
+            invalid += 1
+            continue
+        sample = []
+        for index, item in enumerate(conflicts, 1):
+            if not isinstance(item, dict):
+                break
+            stage, source = item.get("stage"), item.get("source", "")
+            if not isinstance(stage, str) or stage not in _INVITE_PHASES or not isinstance(source, str):
+                break
+            if source and (stage not in ("hold-policy", "recheck-policy") or source not in _INVITE_SOURCES):
+                break
+            sample.append((index, stage, source or "unclassified"))
+        if len(sample) != 3:
+            invalid += 1
+            continue
+        records += 1
+        counts.update(sample)
+    return {"records": records, "invalid": invalid, "attempts": [
+        {"attempt": n, "stage": stage, "source": source, "count": count}
+        for (n, stage, source), count in sorted(counts.items())
+    ]}
+
+
+def membership_setup_window(topo, since):
+    result = {"scope": "setup-pod-window", "operation_correlated": False, "read": False}
+    if len(topo.pods) != 1:
+        return result
+    name = next(iter(topo.pods))
+    try:
+        process = subprocess.run(
+            [*topo.site.kubectl, "logs", "pod/" + name, "-c", "kaname", "--tail=1000",
+             "--limit-bytes=1048576", "--since-time=" + since],
+            stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True, timeout=2, check=False)
+        if process.returncode == 0:
+            result.update(read=True, **membership_conflict_summary(process.stdout.splitlines()))
+    except (OSError, subprocess.SubprocessError, UnicodeError):
+        pass
+    return result
+
+
 class Series:
     def __init__(self, topo):
         self.topo, self.plan, self.report = topo, topo.plan, topo.report
@@ -303,9 +371,18 @@ class Series:
         # Choose a fixed cohort for every frequency. Never add identities when
         # encountering a quota failure, which is an outcome of the experiment.
         timings = self.report["setup_times"] = {}
-        self.front, self.entries = prepare_p12(
-            self.endpoints, self.plan.total, self.plan.arm, owners=8, readers=16,
-            timeout=min(5400, deadline - time.monotonic()), min_token_seconds=600, timings=timings)
+        counters = {}
+        since = datetime.now(timezone.utc).isoformat(timespec="seconds")
+        try:
+            self.front, self.entries = prepare_p12(
+                self.endpoints, self.plan.total, self.plan.arm, owners=8, readers=16,
+                timeout=min(5400, deadline - time.monotonic()), min_token_seconds=600,
+                timings=timings, membership_counts=counters)
+        except Exception:
+            if counters and "memberships_ns" not in timings:
+                self.report["membership_counts"] = counters
+                self.report["membership_conflicts"] = membership_setup_window(self.topo, since)
+            raise
         self.report["cohort"] = self.front.cohort
         self.ids = [None] * self.plan.total
         require(len(self.entries) == self.plan.total, "fixture_count")

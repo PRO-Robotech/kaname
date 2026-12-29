@@ -344,13 +344,14 @@ pg_restore_check() {
 # shellcheck disable=SC2016 # jq expands the variables passed with --arg.
 # Check Ready, both initialization conditions and the replica count in one
 # snapshot within the original wait. Pin the approval to the patched spec.
+# Report fixed failure codes from the same snapshot.
 pg_restore_ready_snapshot() {
   local method=$1 database=$2 name=$3 uid=$4 generation=$5 deadline=$6 installation decision remaining last=''
   while (( (remaining = deadline - SECONDS) > 0 )); do
     if (( remaining > 10 )); then remaining=10; fi
     installation=$(pg_restore_check "$method" installation-read kn --request-timeout="${remaining}s" get "kanameinstallation/$name" -o json) || return
     decision=$(pg_restore_check "$method" installation-status jq -er --arg uid "$uid" --arg db "$database" \
-      --arg endpoint "$pg_host:6433" --argjson generation "$generation" '
+      --arg endpoint "$pg_host:6433" --arg deployment "$name-api" --argjson generation "$generation" '
         .status as $s |
         def condition($type): [$s.conditions[]? | select(.type==$type)] |
           if length == 1 then .[0] else null end;
@@ -362,11 +363,22 @@ pg_restore_ready_snapshot() {
         elif $s.databaseEndpoint != $endpoint then "endpoint"
         elif $ready.observedGeneration != $generation then "ready-generation"
         elif $ready.status == "False" and
-          (["RolloutPending","DeliveryEvidencePending","ImagePending","Pruning",
+          ($ready.reason | IN("RolloutPending","DeliveryEvidencePending","ImagePending","Pruning",
             "DatabaseCheckPending","InitializationPending","PreviousProcessesUnconfirmed",
-            "DeliveryDraining","DeliveryHandoff","PreviousMigrationPending"] | index($ready.reason)) != null
+            "DeliveryDraining","DeliveryHandoff","PreviousMigrationPending"))
           then "pending-" + $ready.reason
-        elif $ready.status != "True" then "ready"
+        elif $ready.status != "True" then
+          if $ready.status != "False" then "ready-status"
+          elif $s.phase == "Rollout" and $ready.reason == "RolloutFailed" and
+            ($ready.message | type == "string" and startswith(
+              "Operation cannot be fulfilled on deployments.apps \"" + $deployment +
+              "\": the object has been modified;")) then "ready-RolloutFailed-version-conflict"
+          elif ($ready.reason | IN("AuthenticationFailed","CertificatesFailed","CertificatesPending","CleanupFailed",
+            "DatabaseCheckFailed","DeliveryFailed","DeliveryPaused","DependencyMissing","ExposureFailed",
+            "InitializationFailed","KeyRecoveryRequired","MigrationsFailed","PostgreSQLFailed",
+            "ResourceConflict","RestoreReviewRequired","RolloutFailed","UnexpectedRuntimeIdentity"))
+            then "ready-" + $ready.reason
+          else "ready-reason" end
         elif $s.readyReplicas != 1 then "replicas"
         elif (condition("DatabaseReady") | .status != "True" or .observedGeneration != $generation) then "database-ready"
         elif (condition("MigrationsReady") | .status != "True" or .observedGeneration != $generation) then "migrations-ready"

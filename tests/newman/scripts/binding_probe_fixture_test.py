@@ -246,7 +246,10 @@ class P12FixtureTest(unittest.TestCase):
 
     def test_first_step_uses_the_whole_reader_cohort_without_reusing_pairs(self):
         timings = {}
-        front, entries = fixture.prepare_p12("unused", 22, "ArmAnchor", owners=8, readers=16, timings=timings)
+        counters = {}
+        front, entries = fixture.prepare_p12("unused", 22, "ArmAnchor", owners=8, readers=16,
+                                             timings=timings, membership_counts=counters)
+        self.assertEqual(counters, {"planned": 48, "started": 48, "verified": 48})
         self.assertEqual(set(timings), {"people_and_catalog_ns", "memberships_ns",
                                         "projects_and_roles_ns", "initial_access_ns"})
         self.assertTrue(all(type(t) is int and t >= 0 for t in timings.values()))

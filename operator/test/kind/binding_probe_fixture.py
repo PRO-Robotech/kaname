@@ -521,7 +521,7 @@ def _p12_groups(owners, readers):
 
 
 def prepare_p12(env_path, total, arm, *, owners=1, readers=None, workers=P12_WORKERS,
-                timeout=P12_SEED_SECONDS, min_token_seconds=60, timings=None):
+                timeout=P12_SEED_SECONDS, min_token_seconds=60, timings=None, membership_counts=None):
     """Return a local front and ordered, unused P12 pairs for all planned slots.
 
     Slots are spread round-robin across a fixed owner and reader cohort. A
@@ -575,6 +575,8 @@ def prepare_p12(env_path, total, arm, *, owners=1, readers=None, workers=P12_WOR
         # The measured POST schedule is independent of setup.
         elapsed("people_and_catalog_ns")
         stage = "synthetic P12 memberships"
+        if membership_counts is not None:
+            membership_counts.update(planned=sum(map(len, groups)), started=0, verified=0)
         for owner, group in zip(grantors, groups, strict=True):
             token = front.token(owner, deadline)
             account = owner.account
@@ -585,7 +587,12 @@ def prepare_p12(env_path, total, arm, *, owners=1, readers=None, workers=P12_WOR
             for index in group:
                 reader = recipients[index]
                 token = front.token(owner, deadline)
-                _active_membership(paced, token, account, reader.user, reader.email, _remaining_setup(deadline))
+                remaining = _remaining_setup(deadline)
+                if membership_counts is not None:
+                    membership_counts["started"] += 1
+                _active_membership(paced, token, account, reader.user, reader.email, remaining)
+                if membership_counts is not None:
+                    membership_counts["verified"] += 1
         elapsed("memberships_ns")
         front.cohort = {"owners": len(grantors), "readers": len(recipients),
                         "readers_per_owner": len(groups[0]), "memberships": sum(map(len, groups))}

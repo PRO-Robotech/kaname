@@ -144,6 +144,12 @@ func exerciseManagedUpLauncher(t *testing.T, root, binary, marker, dsn, test str
 	// An empty -run selection or a skipped fixture also exits successfully.
 	// Keep subprocess details (including the fixture environment) off CI logs.
 	if err != nil {
+		// testing renders the 100-second limit as 1m40s. The alarm frame
+		// identifies a timeout raised by the nested test process.
+		if test == "TestManagedUpProvisionedOperationBootstrapTailFrom210" &&
+			regexp.MustCompile(`(?ms)^panic: test timed out after 1m40s\n.*^testing\.\(\*M\)\.startAlarm\.func1\(\)\n`).Match(output) {
+			t.Log("launcher test timed out after 100s")
+		}
 		// A file and line number identify the failed assertion without
 		// forwarding the subprocess error, data, or connection settings.
 		positions := regexp.MustCompile(`(?m)^\s+([a-z][a-z0-9_]*_test\.go:[0-9]{1,6}):`).FindAllSubmatch(output, 8)

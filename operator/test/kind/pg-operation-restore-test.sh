@@ -352,9 +352,10 @@ restore_application_checks() (
   source "$fixtures/pg-restore.sh"
   local fixture_ready_installation fixture_ready_deployment fixture_api_pods failed_read=''
   fixture_ready_installation=$(fixture_installation | jq -c '
-    .status |= (.observedGeneration as $generation | .readyReplicas = 1 |
-      .conditions = [("DatabaseReady", "MigrationsReady", "Ready") |
-        {type:., status:"True", observedGeneration:$generation}])')
+    .status |= (.observedGeneration as $generation | .phase = "Ready" | .readyReplicas = 1 |
+      .conditions = [{type:"DatabaseReady",reason:"RuntimeVerified"},
+        {type:"MigrationsReady",reason:"Migrated"},{type:"Ready",reason:"Ready"}] |
+      .conditions[] += {status:"True", observedGeneration:$generation})')
   fixture_ready_deployment=$(fixture_deployment "$fixture_target_uid" "$fixture_target_writer" | jq -c '
     .spec.template.metadata.annotations["install.kaname.cloud/revision"] = "restore-revision"')
   fixture_api_pods=$(jq -cn --arg db "$fixture_database" '
@@ -377,8 +378,8 @@ restore_application_checks() (
         stage='installation-read'
         response=$fixture_ready_installation
         if [[ -s $temp/pending ]]; then
-          response=$(<"$temp/pending")
-          : > "$temp/pending"
+          IFS= read -r response < "$temp/pending" || return
+          sed -i '1d' "$temp/pending" || return
         fi ;;
       "deploy/$fixture_target-api") stage='deployment-read'; response=$fixture_ready_deployment ;;
       pod) stage='pods-read'; response=$fixture_api_pods ;;
@@ -423,11 +424,15 @@ observed|.status.observedGeneration=1
 endpoint|.status.databaseEndpoint="unexpected"
 ready-generation|.status.conditions[2].observedGeneration=1
 ready-generation|.status.conditions+= [.status.conditions[2]]
-ready|.status.conditions[2].status="False"
-ready|.status.conditions[2] += {status:"False",reason:"DatabaseCheckFailed"}
-ready|.status.conditions[2] += {status:"False",reason:"InitializationFailed"}
-ready|.status.conditions[2] += {status:"False",reason:"DeliveryPaused"}
-ready|.status.conditions[2] += {status:"False",reason:"RestoreReviewRequired"}
+ready-reason|.status.conditions[2] += {status:"False",reason:"synthetic detail",message:"synthetic message"}
+ready-reason|.status.conditions[2] += {status:"False",reason:["RolloutPending"]}
+ready-status|.status.conditions[2].status="Unknown"
+ready-DatabaseCheckFailed|.status.conditions[2] += {status:"False",reason:"DatabaseCheckFailed"}
+ready-InitializationFailed|.status.conditions[2] += {status:"False",reason:"InitializationFailed"}
+ready-DeliveryPaused|.status.conditions[2] += {status:"False",reason:"DeliveryPaused"}
+ready-RestoreReviewRequired|.status.conditions[2] += {status:"False",reason:"RestoreReviewRequired"}
+ready-RolloutFailed|.status.phase="Rollout" | .status.conditions[2] += {status:"False",reason:"RolloutFailed",message:"synthetic rollout detail"}
+ready-RolloutFailed|.status.phase="Rollout" | .status.conditions[2] += {status:"False",reason:"RolloutFailed",message:"Operation cannot be fulfilled on deployments.apps \"foreign-api\": the object has been modified; please apply your changes to the latest version and try again"}
 replicas|.status.readyReplicas=0
 database-ready|.status.conditions[0].status="False"
 migrations-ready|.status.conditions[1].observedGeneration=1
@@ -450,6 +455,19 @@ READINESS
   rc=0
   output=$(fixture_deadline=$((SECONDS+8)) read_restored_pod 2>&1) || rc=$?
   [[ $rc == 1 && $output == $'External restore waiting method=logical stage=installation-ready reason=pending-RolloutPending\nExternal restore failed method=logical stage=installation-ready status=1 reason=timeout' ]]
+  jq -c --arg deployment "$fixture_target-api" '
+    .status.phase="Rollout" |
+    (.status.conditions[2] += {status:"False",reason:"RolloutPending"}),
+    (.status.conditions[2] += {status:"False",reason:"RolloutFailed",
+      message:("Operation cannot be fulfilled on deployments.apps \"" + $deployment +
+        "\": the object has been modified; please apply your changes to the latest version and try again")})
+    ' <<< "$fixture_ready_installation" > "$temp/pending"
+  printf '%s\n' "$fixture_ready_installation" >> "$temp/pending"
+  rc=0
+  output=$(read_restored_pod 2>&1) || rc=$?
+  [[ $rc == 1 && $(<"$temp/pending") == "$fixture_ready_installation" &&
+    $output == $'External restore waiting method=logical stage=installation-ready reason=pending-RolloutPending\nExternal restore failed method=logical stage=installation-ready status=1 reason=ready-RolloutFailed-version-conflict' ]]
+  : > "$temp/pending"
   fixture_ready_deployment=$(jq -c '.metadata.ownerReferences[0].uid = "foreign"' <<< "$fixture_ready_deployment") \
     expect_pod_failure deployment-revision 4
   fixture_api_pods=$(jq -c '.items[0].metadata.annotations["install.kaname.cloud/revision"] = "previous"' <<< "$fixture_api_pods") \

@@ -16,6 +16,18 @@ MODULE = "github.com/PRO-Robotech/kaname"
 PG_PACKAGE = "internal/repo/kaname/pg"
 CREDENTIAL_KINDS = ("CREDENTIAL_KIND_SECRET", "CREDENTIAL_KIND_KEYPAIR")
 ROLLBACK_CASES = ("confirmed-rollback", "lost-rollback-reply")
+LAUNCHER_FROM_210 = (
+    "TestManagedUpRealLauncherPostgreSQL/TestManagedUpProvisionedOperationBootstrapTailFrom210"
+)
+LAUNCHER_DIAGNOSTIC = re.compile(
+    r"[ \t]+managed_up_launcher_integration_test\.go:[1-9][0-9]{0,5}: "
+    r"(launcher test assertion at operation_bootstrap_tail_postgresql_test\.go:[1-9][0-9]{0,5}"
+    r"|migration interruption expected-head=[1-9][0-9]{13} observed-head=(?:-1|0|[1-9][0-9]{0,13})"
+    r" expected-count=1 observed-count=(?:-1|0|[1-9][0-9]{0,5})"
+    r"|launcher test timed out after 100s)\n?"
+)
+# The launcher emits up to eight assertions, eight counters and one timeout.
+LAUNCHER_DIAGNOSTIC_LIMIT = 17
 
 
 def paths(*levels):
@@ -453,6 +465,7 @@ def verify_go_results(lines, packages):
     started, completed = set(), set()
     running = {package: set() for package in expected}
     passed = {package: set() for package in expected}
+    launcher_diagnostics = []
 
     for number, line in enumerate(lines, start=1):
         try:
@@ -476,9 +489,21 @@ def verify_go_results(lines, packages):
         if "Test" in event and (not isinstance(test, str) or test.split("/", 1)[0] not in expected[package]):
             raise VerificationError(f"line {number}: unexpected test name")
         target = test if test in expected[package] else ("child case" if test else "package")
+        launcher_run = (
+            package == f"{MODULE}/cmd/migrator" and test == LAUNCHER_FROM_210
+            and test in running[package]
+        )
         if action in ("fail", "skip"):
-            raise VerificationError(f"{package}: {target} reported {action}")
+            message = f"{package}: {target} reported {action}"
+            if action == "fail" and launcher_run and launcher_diagnostics:
+                message += "\n" + "\n".join(launcher_diagnostics)
+            raise VerificationError(message)
         if action == "output":
+            output = event.get("Output")
+            if launcher_run and len(launcher_diagnostics) < LAUNCHER_DIAGNOSTIC_LIMIT and isinstance(output, str):
+                match = LAUNCHER_DIAGNOSTIC.fullmatch(output)
+                if match:
+                    launcher_diagnostics.append(match[1])
             continue
         if action == "pass" and test is None and not running[package]:
             completed.add(package)

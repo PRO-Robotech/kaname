@@ -17,6 +17,18 @@ TESTS = {"one": {"TestParent": ("child", "child/negative")}, "two": {"TestOther"
 PARENT = "TestParent"
 CHILD = f"{PARENT}/child"
 NEGATIVE = f"{CHILD}/negative"
+MIGRATOR = f"{CHECK['MODULE']}/cmd/migrator"
+LAUNCHER = "TestManagedUpRealLauncherPostgreSQL"
+FROM_210_CASE = "TestManagedUpProvisionedOperationBootstrapTailFrom210"
+FROM_210 = f"{LAUNCHER}/{FROM_210_CASE}"
+LAUNCHER_TESTS = {"cmd/migrator": {LAUNCHER: (FROM_210_CASE,)}}
+LAUNCHER_LOG = "    managed_up_launcher_integration_test.go:114: "
+LAUNCHER_ASSERTION = "launcher test assertion at operation_bootstrap_tail_postgresql_test.go:431"
+LAUNCHER_COUNTERS = (
+    "migration interruption expected-head=20261228044332 observed-head=20261228044326"
+    " expected-count=1 observed-count=0"
+)
+LAUNCHER_TIMEOUT = "launcher test timed out after 100s"
 
 
 def event(action, test=None, package=PACKAGE, **fields):
@@ -34,6 +46,14 @@ def complete_run():
         event("pass", "TestOther", package=OTHER_PACKAGE), event("pass", package=OTHER_PACKAGE),
         event("pass", NEGATIVE), event("pass", CHILD), event("pass", PARENT), event("pass"),
     ]
+
+
+def launcher_event(action, test=FROM_210, **fields):
+    return event(action, test, package=MIGRATOR, **fields)
+
+
+def launcher_run():
+    return [launcher_event("start", None), launcher_event("run", LAUNCHER), launcher_event("run")]
 
 
 class OperationRecoveryCasesTest(unittest.TestCase):
@@ -152,6 +172,91 @@ class OperationRecoveryCasesTest(unittest.TestCase):
         with self.assertRaisesRegex(VerificationError, f"{NEGATIVE} reported fail") as raised:
             VERIFY(stream, TESTS)
         self.assertNotIn("fixture output", str(raised.exception))
+
+    def test_launcher_failure_reports_only_allowed_diagnostics(self):
+        unavailable = LAUNCHER_COUNTERS.replace("20261228044326", "-1").replace("observed-count=0", "observed-count=-1")
+        messages = [LAUNCHER_ASSERTION, LAUNCHER_COUNTERS, unavailable, LAUNCHER_TIMEOUT]
+        stream = [
+            *launcher_run(),
+            *(launcher_event("output", Output=f"{LAUNCHER_LOG}{message}\n") for message in messages),
+            launcher_event("output", Output=f"{LAUNCHER_LOG}fixture private payload\n"),
+            launcher_event("fail"),
+        ]
+        with self.assertRaises(VerificationError) as raised:
+            VERIFY(stream, LAUNCHER_TESTS)
+        self.assertEqual(str(raised.exception).splitlines(), [f"{MIGRATOR}: {FROM_210} reported fail", *messages])
+
+    def test_launcher_failure_rejects_malformed_diagnostics(self):
+        assertion = LAUNCHER_LOG + LAUNCHER_ASSERTION
+        counters = LAUNCHER_LOG + LAUNCHER_COUNTERS
+        invalid_outputs = (
+            LAUNCHER_ASSERTION,
+            "/tmp/path/" + assertion,
+            assertion.replace("managed_up_launcher_integration_test.go", "other_test.go"),
+            assertion.replace("operation_bootstrap_tail_postgresql_test.go", "other_test.go"),
+            assertion.replace(":431", ":٤٣١"),
+            assertion + " fixture private payload\n",
+            assertion + "\r\n",
+            assertion + "\nfixture private payload\n",
+            counters + " fixture private payload\n",
+            counters.replace("expected-count=1", "expected-count=2"),
+            counters.replace("observed-count=0", "observed-count=1234567"),
+            counters.replace("observed-head=20261228044326", "observed-head=-2"),
+            "panic: test timed out after 1m40s\n\ttesting stack may contain private payload\n",
+            LAUNCHER_LOG + LAUNCHER_TIMEOUT + " fixture private payload\n",
+            {"Output": assertion},
+            None,
+        )
+        stream = [
+            *launcher_run(),
+            *(launcher_event("output", Output=output) for output in invalid_outputs),
+            launcher_event("fail"),
+        ]
+        with self.assertRaises(VerificationError) as raised:
+            VERIFY(stream, LAUNCHER_TESTS)
+        self.assertEqual(str(raised.exception), f"{MIGRATOR}: {FROM_210} reported fail")
+
+    def test_launcher_diagnostics_require_the_active_case_in_migrator(self):
+        output = LAUNCHER_LOG + LAUNCHER_ASSERTION + "\n"
+        start, parent, run = launcher_run()
+        stream = [
+            start,
+            launcher_event("output", Output=output),
+            parent,
+            run,
+            launcher_event("output", LAUNCHER, Output=output),
+            launcher_event("output", FROM_210.replace("From210", "From211"), Output=output),
+            launcher_event("output", None, Output=output),
+            event("start"),
+            event("run", LAUNCHER),
+            event("run", FROM_210),
+            event("output", FROM_210, Output=output),
+            launcher_event("fail"),
+        ]
+        packages = {**LAUNCHER_TESTS, "one": LAUNCHER_TESTS["cmd/migrator"]}
+        with self.assertRaises(VerificationError) as raised:
+            VERIFY(stream, packages)
+        self.assertEqual(str(raised.exception), f"{MIGRATOR}: {FROM_210} reported fail")
+
+    def test_launcher_diagnostics_preserve_pass_and_skip_verdicts(self):
+        stream = [*launcher_run(), launcher_event("output", Output=LAUNCHER_LOG + LAUNCHER_COUNTERS + "\n")]
+        self.assertEqual(VERIFY([
+            *stream, launcher_event("pass"), launcher_event("pass", LAUNCHER), launcher_event("pass", None),
+        ], LAUNCHER_TESTS), 2)
+        with self.assertRaises(VerificationError) as raised:
+            VERIFY([*stream, launcher_event("skip")], LAUNCHER_TESTS)
+        self.assertEqual(str(raised.exception), f"{MIGRATOR}: {FROM_210} reported skip")
+
+    def test_launcher_failure_bounds_the_number_of_diagnostics(self):
+        assertion = (LAUNCHER_LOG + LAUNCHER_ASSERTION).removesuffix("431")
+        stream = [
+            *launcher_run(),
+            *(launcher_event("output", Output=f"{assertion}{line}\n") for line in range(1, 31)),
+            launcher_event("fail"),
+        ]
+        with self.assertRaises(VerificationError) as raised:
+            VERIFY(stream, LAUNCHER_TESTS)
+        self.assertEqual(len(str(raised.exception).splitlines()), 18)
 
     def test_credential_delivery_requires_existing_test_and_each_variant(self):
         parent = CHECK["CREDENTIAL_DELIVERY"]
