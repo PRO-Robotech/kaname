@@ -7,6 +7,7 @@ import (
 	"context"
 	"fmt"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -15,6 +16,7 @@ import (
 	"github.com/PRO-Robotech/kaname/internal/apps/kaname/seed"
 	"github.com/PRO-Robotech/kaname/internal/domain"
 	kanamepg "github.com/PRO-Robotech/kaname/internal/repo/kaname/pg"
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/stretchr/testify/require"
 )
@@ -66,7 +68,69 @@ type sessionScaleSample struct {
 	started, finished time.Time
 	err               error
 	ack               bool
+	rr                sessionScaleRRObservation
 }
+
+const (
+	sessionScaleRREpoch = iota
+	sessionScaleRRCapture
+	sessionScaleRRPublication
+	sessionScaleRRStageCount
+)
+
+type sessionScaleRRStage struct {
+	calls, successes int
+	elapsed          time.Duration
+}
+
+type sessionScaleRRObservation [sessionScaleRRStageCount]sessionScaleRRStage
+
+type sessionScaleRRObservationKey struct{}
+type sessionScaleRRQueryKey struct{}
+
+type sessionScaleRRQuery struct {
+	stage   *sessionScaleRRStage
+	started time.Time
+}
+
+type sessionScaleRRTracer struct{}
+
+func (sessionScaleRRTracer) TraceQueryStart(ctx context.Context, _ *pgx.Conn, query pgx.TraceQueryStartData) context.Context {
+	observation, ok := ctx.Value(sessionScaleRRObservationKey{}).(*sessionScaleRRObservation)
+	if !ok {
+		return ctx
+	}
+	var phase int
+	switch {
+	case query.SQL == "SELECT kaname.authority_binding_epoch_read($1::text[])":
+		phase = sessionScaleRREpoch
+	case strings.Contains(query.SQL, "FROM kaname.authority_binding_stage_capture_scoped_delta_v1("):
+		phase = sessionScaleRRCapture
+	case strings.Contains(query.SQL, "FROM kaname.authority_binding_stage_mark_publication_v1("):
+		phase = sessionScaleRRPublication
+	default:
+		return ctx
+	}
+	stage := &observation[phase]
+	stage.calls++
+	return context.WithValue(ctx, sessionScaleRRQueryKey{}, sessionScaleRRQuery{stage: stage, started: time.Now()})
+}
+
+func (sessionScaleRRTracer) TraceQueryEnd(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryEndData) {
+	query, ok := ctx.Value(sessionScaleRRQueryKey{}).(sessionScaleRRQuery)
+	if ok && data.Err == nil {
+		query.stage.elapsed += time.Since(query.started)
+		query.stage.successes++
+	}
+}
+
+// A non-nil tracer must support BatchTracer to preserve the binding command batch path.
+func (sessionScaleRRTracer) TraceBatchStart(ctx context.Context, _ *pgx.Conn, _ pgx.TraceBatchStartData) context.Context {
+	return ctx
+}
+
+func (sessionScaleRRTracer) TraceBatchQuery(context.Context, *pgx.Conn, pgx.TraceBatchQueryData) {}
+func (sessionScaleRRTracer) TraceBatchEnd(context.Context, *pgx.Conn, pgx.TraceBatchEndData)     {}
 
 func prepareSessionScale(t *testing.T, r protocolRig, width int) []sessionScaleWorker {
 	t.Helper()
@@ -75,6 +139,8 @@ func prepareSessionScale(t *testing.T, r protocolRig, width int) []sessionScaleW
 	for i := range workers {
 		cfg := r.runtime.Config()
 		cfg.MaxConns, cfg.MinConns = 1, 0
+		require.True(t, cfg.ConnConfig.Tracer == nil, "measured worker pool already has a tracer")
+		cfg.ConnConfig.Tracer = sessionScaleRRTracer{}
 		pool, err := pgxpool.NewWithConfig(r.ctx, cfg)
 		require.NoError(t, err)
 		t.Cleanup(pool.Close)
@@ -105,7 +171,8 @@ func (w sessionScaleWorker) reconcile(ctx context.Context, s *sessionScaleSample
 		return
 	}
 	s.claim.Observation = &seed.BindingObservation{}
-	s.err = w.engine.SweepBinding(seed.WithBindingClaim(ctx, s.claim), s.claim.ID)
+	sweepCtx := context.WithValue(ctx, sessionScaleRRObservationKey{}, &s.rr)
+	s.err = w.engine.SweepBinding(seed.WithBindingClaim(sweepCtx, s.claim), s.claim.ID)
 	if s.err != nil {
 		return
 	}
@@ -148,6 +215,7 @@ func runSessionScaleTrial(t *testing.T, r protocolRig, workers []sessionScaleWor
 	var first, last time.Time
 	var verify, latency []time.Duration
 	var sumWait, sumHold, sumVerify time.Duration
+	var rrTotals sessionScaleRRObservation
 	for i, s := range out {
 		require.NoError(t, s.err)
 		require.True(t, s.ack, "missing receipt for worker %d", i%width)
@@ -162,6 +230,17 @@ func runSessionScaleTrial(t *testing.T, r protocolRig, workers []sessionScaleWor
 		require.True(t, a.EmptyAccount)
 		require.NotNil(t, a.Staged)
 		require.NotNil(t, a.Staged.RRVerify)
+		for phase, name := range [sessionScaleRRStageCount]string{
+			sessionScaleRREpoch:       "epoch_read",
+			sessionScaleRRCapture:     "capture_scoped_delta",
+			sessionScaleRRPublication: "mark_publication",
+		} {
+			stage := s.rr[phase]
+			require.Equal(t, 1, stage.calls, "completion %d: %s calls", i+1, name)
+			require.Equal(t, 1, stage.successes, "completion %d: %s successes", i+1, name)
+			rrTotals[phase].calls += stage.calls
+			rrTotals[phase].elapsed += stage.elapsed
+		}
 		sumWait += a.LockWait
 		sumHold += a.LockHold
 		sumVerify += *a.Staged.RRVerify
@@ -195,6 +274,10 @@ func runSessionScaleTrial(t *testing.T, r protocolRig, workers []sessionScaleWor
 	t.Logf("PG16 workers=%d completions=%d elapsed=%s rate=%.3f latency_median=%s latency_max=%s verify_median=%s verify_max=%s verify_total=%s wait_total=%s hold_total=%s",
 		width, len(out), elapsed, float64(len(out))/elapsed.Seconds(), (latency[5]+latency[6])/2, latency[11],
 		(verify[5]+verify[6])/2, verify[11], sumVerify, sumWait, sumHold)
+	t.Logf("RRSQL workers=%d epoch_calls=%d epoch_total=%s capture_calls=%d capture_total=%s publication_calls=%d publication_total=%s verify_total=%s",
+		width, rrTotals[sessionScaleRREpoch].calls, rrTotals[sessionScaleRREpoch].elapsed,
+		rrTotals[sessionScaleRRCapture].calls, rrTotals[sessionScaleRRCapture].elapsed,
+		rrTotals[sessionScaleRRPublication].calls, rrTotals[sessionScaleRRPublication].elapsed, sumVerify)
 }
 
 // Compare a fresh backend with three repeats and a fresh backend again.
