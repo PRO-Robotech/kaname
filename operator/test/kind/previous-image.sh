@@ -139,7 +139,13 @@ previous_reader_result() {
       "TestBindingInviteConfirmationMigrationErrors/execute-revoked" ] +
     (if $project_v3 then ["TestBindingProjectV3KindAck",
       "TestBindingProjectV3KindAck/selector", "TestBindingProjectV3KindAck/p8"] else [] end) +
-    (if $project_v5 then ["TestBindingProjectionCaptureAndReplay",
+    (if $project_v5 then ["TestBindingDeltaCapabilityBudget/empty-account",
+      "TestBindingDeltaCapabilityBudget/empty-account/exact",
+      "TestBindingDeltaCapabilityBudget/empty-account/one_row_short",
+      "TestBindingDeltaCapabilityBudget/empty-account/one_read_short",
+      "TestBindingDeltaCapabilityBudget/project/one_read_short",
+      "TestBindingDeltaCapabilityBudget/account/one_read_short",
+      "TestBindingProjectionCaptureAndReplay",
       "TestBindingProjectionCaptureAndReplay/previous", "TestBindingProjectionCaptureAndReplay/narrow_project",
       "TestBindingProjectionCaptureAndReplay/attested_project", "TestBindingProjectionCaptureAndReplay/account",
       "TestBindingProjectionCaptureAndReplay/inconsistent_attestation",

@@ -410,11 +410,20 @@ printf '%s\n' "$GITHUB_SHA" "$TEST_PREVIOUS_SHA" "$TEST_IMAGE_ID" > "$artifact/p
   check_reader 1 extra "$reader_result"
   test_reader_schema=213
   previous_v5=$(printf '%s\n' \
+    TestBindingDeltaCapabilityBudget/empty-account{,/exact,/one_row_short,/one_read_short} \
+    TestBindingDeltaCapabilityBudget/{project,account}/one_read_short \
     TestBindingProjectionCaptureAndReplay{,/previous,/narrow_project,/attested_project,/account,/inconsistent_attestation} \
     TestBindingTargetProjectFullClaim{,/first,/steady} |
     jq -Rc '{Package:"github.com/PRO-Robotech/kaname/internal/repo/kaname/pg",Action:"pass",Test:.}')
   previous_v5="$(sed '/TestBindingProjectV3KindAck/d' <<< "$reader_result")"$'\n'"$previous_v5"
   check_reader 0 pass "$previous_v5"
+  for budget in empty-account empty-account/{exact,one_row_short,one_read_short} {project,account}/one_read_short; do
+    name="TestBindingDeltaCapabilityBudget/$budget"
+    check_reader 1 "missing/$name" "$(jq -c --arg name "$name" 'select(.Test!=$name)' <<< "$previous_v5")"
+  done
+  check_reader 1 extra "$previous_v5"$'\n'"$(grep -F 'empty-account/exact' <<< "$previous_v5")"
+  check_reader 1 skip/TestBindingDeltaCapabilityBudget/empty-account/one_read_short \
+    "$(sed '/empty-account\/one_read_short/s/"pass"/"skip"/' <<< "$previous_v5")"
   check_reader 1 missing/TestBindingTargetProjectFullClaim/steady "$(sed '/FullClaim\/steady/d' <<< "$previous_v5")"
   check_reader 1 skip/TestBindingProjectionCaptureAndReplay/attested_project \
     "$(sed '/Replay\/attested_project/s/"pass"/"skip"/' <<< "$previous_v5")"
