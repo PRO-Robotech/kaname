@@ -643,9 +643,10 @@ func predecessorConjuncts(predicates, candidate, predecessor string) string {
 		}
 		if m[1] == candidate && m[4] == predecessor {
 			m[1], m[4] = m[4], m[1]
-			if m[3] == ">" {
+			switch m[3] {
+			case ">":
 				m[3] = "<"
-			} else if m[3] == "<" {
+			case "<":
 				m[3] = ">"
 			}
 		}

@@ -71,6 +71,14 @@ class RoleCreateDiagnosticTest(unittest.TestCase):
                 self.assertEqual(records, [((i, "reserve-role", "40001", source), 11) for i in (1, 2, 3)])
                 self.assertIsNone(access.role_create_attempts({"attempts": [dict(attempt, sqlstate="40P01")] * 3}))
 
+    def test_snapshot_wait_has_its_own_closed_phase(self):
+        stale = {"phase": "reserve-role", "sqlstate": "40001",
+                 "source": "binding-population-changed-since-discovery", "elapsed_ns": 9}
+        wait = {"phase": "wait-snapshot-writers", "sqlstate": "40P01", "source": "deadlock", "elapsed_ns": 12}
+        records = access.role_create_attempts({"attempts": [stale, wait, stale]})
+        self.assertEqual(records[1], ((2, "wait-snapshot-writers", "40P01", "deadlock"), 12))
+        self.assertIsNone(access.role_create_attempts({"attempts": [stale, dict(wait, phase="unknown"), stale]}))
+
     def test_collects_only_closed_attempts_from_current_pods(self):
         since = datetime(2026, 12, 27, 1, 2, 3, tzinfo=timezone.utc)
         installation = SimpleNamespace(kubectl=["kubectl", "--context", "kind-synthetic"])

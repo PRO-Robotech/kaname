@@ -104,9 +104,10 @@ func (w *Worker) deliverOne(ctx context.Context) (moved, contended bool) {
 		w.logger.WarnContext(ackCtx, "invite mail outcome could not be recorded", slog.Int64("id", claim.ID), slog.Any("err", err))
 		return false, false
 	}
-	if outcome == invite_mail_outbox.DeliveryObsolete {
+	switch outcome {
+	case invite_mail_outbox.DeliveryObsolete:
 		w.logger.InfoContext(ackCtx, "recovery mail skipped because its code is no longer usable", slog.Int64("id", claim.ID))
-	} else if outcome == invite_mail_outbox.DeliveryPoisoned || outcome == invite_mail_outbox.DeliveryInvalid {
+	case invite_mail_outbox.DeliveryPoisoned, invite_mail_outbox.DeliveryInvalid:
 		w.logger.WarnContext(ackCtx, "invite mail delivery deferred", slog.Int64("id", claim.ID),
 			slog.Int("attempt", claim.Attempts), slog.Duration("retry_after", delay), slog.Bool("terminal", outcome == invite_mail_outbox.DeliveryInvalid))
 	}

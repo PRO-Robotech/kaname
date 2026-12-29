@@ -402,7 +402,7 @@ func (s *InviteMailSender) Send(ctx context.Context, ev MailEvent) error {
 		return classifyDialErr(addr, err)
 	}
 	socket := conn
-	defer socket.Close()
+	defer func() { _ = socket.Close() }()
 	stopCancel := context.AfterFunc(ctx, func() { _ = socket.Close() })
 	defer stopCancel()
 

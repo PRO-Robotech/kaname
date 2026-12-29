@@ -60,7 +60,15 @@ class BindingWaitTest(unittest.TestCase):
         samples = [{"at": start + offset, "failed_pass": failed}
                    for offset, failed in [(0, 0), (10, 1), (20, 1), (active.DURATION, 2)]]
         root_waits = {"shared_waiters": 4, "exclusive_waiters": 1, "oldest_wait_ms": 250, "blocking_holders": 1}
-        polled = [sample | {"root_advisory_waits": root_waits} for sample in samples]
+        root_attribution = {
+            "granted_shared_holders": 2, "granted_exclusive_holders": 0,
+            "blocking_shared_holders": 1, "blocking_exclusive_holders": 0,
+            "snapshot_barrier_or_legacy_fence_waiters": 1, "writer_admission_waiters": 0,
+            "other_exclusive_waiters": 0,
+        }
+        polled = [sample | {"root_advisory_waits": root_waits,
+                            "root_advisory_attribution": root_attribution | {"query": "private fixture"}}
+                  for sample in samples]
         with TemporaryDirectory() as directory, mock.patch.object(active.time, "sleep"), \
                 mock.patch.object(active.time, "time", return_value=start), \
                 mock.patch("builtins.print") as emit, mock.patch.object(active, "tooling") as tooling:
@@ -80,8 +88,13 @@ class BindingWaitTest(unittest.TestCase):
                                          {"p8_failures": {"sampled": 1, "matched": 1}}])
             self.assertEqual(lines[3]["root_advisory_wait_minutes"][0],
                              {"minute": 0, "samples": 3, **{f"max_{field}": value for field, value in root_waits.items()}})
-            self.assertEqual(lines[4:], [{"p8_failures": {"sampled": 2, "matched": 2}}])
+            self.assertEqual(lines[4]["root_advisory_attribution_minutes"][0],
+                             {"minute": 0, "samples": 3,
+                              **{f"max_{field}": value for field, value in root_attribution.items()}})
+            self.assertEqual(lines[5:], [{"p8_failures": {"sampled": 2, "matched": 2}}])
             self.assertTrue(emit.call_args_list[3].kwargs["flush"])
+            self.assertTrue(emit.call_args_list[4].kwargs["flush"])
+            self.assertEqual(site.sample.call_count, len(samples))
 
     def test_p8_cutoff_tracks_the_statement_and_excludes_the_right_edge(self):
         site = mock.Mock()
@@ -95,15 +108,28 @@ class BindingWaitTest(unittest.TestCase):
         self.assertIs(active.Installation.sample(site, 1000), site.query.return_value)
         site.query.assert_called_once()
         sql, = site.query.call_args.args
-        advisory = sql.split("'root_advisory_waits',", 1)[1].split("'connections',", 1)[0]
-        self.assertEqual(advisory.count("FROM pg_locks"), 1)
-        self.assertIn("database=(SELECT oid FROM pg_database WHERE datname=current_database())", advisory)
-        self.assertIn("classid=1262569283::oid AND objid=0 AND objsubid=2", advisory)
-        self.assertIn("min(waitstart)", advisory)
-        self.assertIn("h.granted", advisory)
-        self.assertIn("NOT w.granted AND w.pid IS DISTINCT FROM h.pid", advisory)
-        self.assertIn("h.mode='ExclusiveLock' OR w.mode='ExclusiveLock'", advisory)
-        self.assertNotRegex(advisory, r"\b(pg_stat_activity|query|client_addr|application_name|usename)\b")
+        self.assertEqual(sql.count("FROM pg_locks"), 1)
+        self.assertEqual(sql.count("FROM pg_stat_activity"), 1)
+        self.assertIn("database=(SELECT oid FROM pg_database WHERE datname=current_database())", sql)
+        self.assertIn("classid=1262569283::oid AND objid=0 AND objsubid=2", sql)
+        self.assertIn("min(w.waitstart)", sql)
+        self.assertIn("h.granted", sql)
+        self.assertIn("NOT w.granted AND w.pid IS DISTINCT FROM h.pid", sql)
+        self.assertIn("h.mode='ExclusiveLock' OR w.mode='ExclusiveLock'", sql)
+        self.assertIn("count(DISTINCT (pid,virtualtransaction)) FILTER (WHERE blocking) AS blocking_holders", sql)
+        for mode in ("ShareLock", "ExclusiveLock"):
+            self.assertIn(f"WHERE mode='{mode}' AND blocking", sql)
+        self.assertIn("FROM pg_stat_activity a WHERE a.datname=current_database()", sql)
+        self.assertIn("a.state='active' AND a.wait_event_type='Lock' AND a.wait_event='advisory'", sql)
+        self.assertIn("NOT w.granted AND w.mode='ExclusiveLock'", sql)
+        self.assertIn("w.pid=a.pid AND a.query_start<=w.waitstart", sql)
+        self.assertIn('a.query COLLATE "C"=\'SELECT pg_catalog.pg_advisory_xact_lock($1::int, $2::int)\'', sql)
+        self.assertIn("THEN 'snapshot_barrier_or_legacy_fence'", sql)
+        self.assertIn('a.query COLLATE "C" IN (', sql)
+        self.assertIn("THEN 'writer_admission'", sql)
+        self.assertIn("w.mode='ExclusiveLock' AND a.root_exclusive_kind IS NULL", sql)
+        self.assertNotRegex(sql.split("SELECT json_build_object(", 1)[1],
+                            r"\b(pid|virtualtransaction|query|client_addr|application_name|usename)\b")
 
     def test_root_advisory_minutes_use_the_half_open_window_and_only_fixed_numeric_fields(self):
         start = 1000
@@ -127,6 +153,32 @@ class BindingWaitTest(unittest.TestCase):
         self.assertEqual(minutes[1:14], [{"minute": minute, "samples": int(minute == 1),
                                           **{f"max_{field}": 0 for field in empty}} for minute in range(1, 14)])
         self.assertEqual(minutes[14], minutes[0] | {"minute": 14, "samples": 1, "max_exclusive_waiters": 1})
+
+    def test_root_attribution_minutes_omit_invalid_samples_and_extra_fields(self):
+        start = 1000
+        empty = dict.fromkeys(active.ROOT_ATTRIBUTION_FIELDS, 0)
+        direct = empty | {"granted_shared_holders": 3, "blocking_shared_holders": 3,
+                          "snapshot_barrier_or_legacy_fence_waiters": 1}
+        known = empty | {"writer_admission_waiters": 2, "query": "private fixture", "pid": 83}
+        unknown = empty | {"granted_exclusive_holders": 1, "blocking_exclusive_holders": 1,
+                           "other_exclusive_waiters": 3}
+        minutes = active.root_wait_minutes(start, [
+            (start - 1, direct | {"snapshot_barrier_or_legacy_fence_waiters": 99}),
+            (start, direct),
+            (start + 59, known),
+            (start + 60, unknown),
+            (start + 61, unknown | {"other_exclusive_waiters": -1}),
+            (start + 900, unknown | {"other_exclusive_waiters": 99}),
+        ], active.ROOT_ATTRIBUTION_FIELDS)
+        self.assertEqual(minutes[0], {
+            "minute": 0, "samples": 2, "max_granted_shared_holders": 3, "max_granted_exclusive_holders": 0,
+            "max_blocking_shared_holders": 3, "max_blocking_exclusive_holders": 0,
+            "max_snapshot_barrier_or_legacy_fence_waiters": 1, "max_writer_admission_waiters": 2,
+            "max_other_exclusive_waiters": 0,
+        })
+        self.assertEqual(minutes[1], {"minute": 1, "samples": 1,
+                                      **{f"max_{field}": value for field, value in unknown.items()}})
+        self.assertEqual(minutes[14], {"minute": 14, "samples": 0, **{f"max_{field}": 0 for field in empty}})
 
     def test_wait_for_accepts_only_a_response_before_the_deadline(self):
         for elapsed in (89.75, 90, 91):

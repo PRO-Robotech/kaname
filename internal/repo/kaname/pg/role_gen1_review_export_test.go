@@ -40,7 +40,7 @@ func ProbeRoleGen1Discovery(ctx context.Context, rr pgx.Tx, repository *Reposito
 // outcomes. The probe hands back neither a writer nor a live transaction.
 func ProbeRoleGen1GrantDecision(ctx context.Context, repository *Repository, bundle *granteffect.Bundle, runtime uint32, name string, req kaname.RoleMutationRequest) (time.Time, error) {
 	e := enrolledRoleMutations{policy: &GrantPolicyWriters{repo: repository, bundle: bundle}, runtimeOID: runtime, runtimeName: name}
-	a, err := e.open(ctx, req)
+	a, err := e.open(ctx, req, false)
 	if err != nil {
 		return time.Time{}, err
 	}

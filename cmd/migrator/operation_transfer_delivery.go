@@ -47,7 +47,7 @@ func (r operationLiveTransferRequest) sealAfterDeliveryDrain(ctx context.Context
 	if err != nil {
 		return fmt.Errorf("begin transfer delivery drain: %w", err)
 	}
-	defer tx.Rollback(ctx)
+	defer cleanupOperationTransfer(ctx, tx)
 	if err := drainOperationDeliveries(ctx, tx); err != nil {
 		return err
 	}

@@ -24,7 +24,7 @@ func (r operationRestoreRequest) destination(ctx context.Context, conn *pgx.Conn
 	if err != nil {
 		return "", fmt.Errorf("begin operation restore: %w", err)
 	}
-	defer tx.Rollback(ctx)
+	defer cleanupOperationTransfer(ctx, tx)
 	if err := lockOperationTransfer(ctx, tx, status, false); err != nil {
 		return "", err
 	}

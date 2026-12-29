@@ -18,6 +18,12 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
+type roleCreateBindingPopulationChanged struct{ error }
+
+func (e roleCreateBindingPopulationChanged) Unwrap() error { return e.error }
+
+const roleGen1StaleBindingPopulation = "Gen1 role binding population differs from discovery"
+
 // The RR spool is session-local. Each retry owns a fresh connection until
 // commit or rollback of the RC transaction, then destroys the spool.
 type enrolledRoleAttempt struct {
@@ -49,7 +55,7 @@ func (a *enrolledRoleAttempt) Rollback(ctx context.Context) error {
 	return a.tx.Rollback(ctx)
 }
 
-func (e *enrolledRoleMutations) open(ctx context.Context, request kaname.RoleMutationRequest) (_ *enrolledRoleAttempt, err error) {
+func (e *enrolledRoleMutations) open(ctx context.Context, request kaname.RoleMutationRequest, waitSnapshotWriters bool) (_ *enrolledRoleAttempt, err error) {
 	if e == nil || e.policy == nil || e.policy.repo == nil || e.policy.repo.master == nil {
 		return nil, kaname.ErrInvalidAuthorityFencePlan
 	}
@@ -66,6 +72,12 @@ func (e *enrolledRoleMutations) open(ctx context.Context, request kaname.RoleMut
 			a.close()
 		}
 	}()
+	if waitSnapshotWriters {
+		noteRoleCreatePhase(ctx, "wait-snapshot-writers")
+		if err = awaitSnapshotWriters(ctx, conn); err != nil {
+			return nil, err
+		}
+	}
 	noteRoleCreatePhase(ctx, "open-discovery")
 	a.tx, err = conn.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead})
 	if err != nil {
@@ -97,11 +109,18 @@ func (e *enrolledRoleMutations) execute(ctx context.Context, req kaname.RoleMuta
 		trace = new(roleCreateTrace)
 		ctx = context.WithValue(ctx, roleCreateTraceKey{}, trace)
 	}
+	var waitSnapshotWriters bool
 	err := executePreparedAttempts(ctx, func(ctx context.Context) (*enrolledRoleAttempt, error) {
-		return e.open(ctx, req)
+		wait := waitSnapshotWriters
+		waitSnapshotWriters = false
+		return e.open(ctx, req, wait)
 	}, func(ctx context.Context, a *enrolledRoleAttempt) error {
 		at, err := e.review(ctx, a.conn, a.tx, a.stage)
 		if err != nil {
+			// The executor starts another attempt only after successful
+			// cleanup. The mark is consumed even if that attempt fails to open.
+			var stale roleCreateBindingPopulationChanged
+			waitSnapshotWriters = errors.As(err, &stale)
 			return err
 		}
 		noteRoleCreatePhase(ctx, "prepare-effects")

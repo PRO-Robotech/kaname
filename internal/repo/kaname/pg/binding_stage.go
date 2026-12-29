@@ -93,10 +93,11 @@ const (
 // BindingStageParticipant — bounded snapshot/atomic apply для настоящих full
 // binding entrypoints. kaname#1034: не D1/D2/D3 и не неявная активация carrier.
 type BindingStageParticipant struct {
-	owner       *GroupMembershipParticipant
-	engine      *reconcile.Reconciler
-	facts       *catalog.Facts
-	maintenance *semaphore.Weighted
+	owner             *GroupMembershipParticipant
+	engine            *reconcile.Reconciler
+	facts             *catalog.Facts
+	maintenance       *semaphore.Weighted
+	withdrawalRetries *semaphore.Weighted
 }
 
 func (p *GroupMembershipParticipant) NewBindingStageParticipant(ctx context.Context, logger *slog.Logger) (*BindingStageParticipant, error) {
@@ -126,7 +127,8 @@ func (p *GroupMembershipParticipant) NewBindingStageParticipant(ctx context.Cont
 	}
 	return &BindingStageParticipant{
 		owner: p, facts: facts, engine: reconcile.New(nil, logger, catalog.Fixed{F: facts}),
-		maintenance: semaphore.NewWeighted(bindingMaintenanceSlots),
+		maintenance:       semaphore.NewWeighted(bindingMaintenanceSlots),
+		withdrawalRetries: semaphore.NewWeighted(1),
 	}, nil
 }
 

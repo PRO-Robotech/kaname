@@ -34,22 +34,32 @@ func (f roleConflictFactory) RoleMutationWriter(ctx context.Context, request kan
 
 func TestRoleMutationWaitsOnlyAfterStalePopulation(t *testing.T) {
 	for _, tc := range []struct {
-		phase, source, code string
-		wait                bool
+		phase, source, code              string
+		create, globalBindingEpoch, wait bool
 	}{
-		{"hold-policy", "full-policy-population-changed", "40001", true},
-		{"recheck-policy", "full-policy-population-changed", "40001", true},
-		{"hold-policy", "full-policy-population-changed", "40P01", false},
-		{"hold-policy", "policy-footprint-changed", "40001", false},
-		{"hold-binding-epoch", "full-policy-population-changed", "40001", false},
+		{"hold-policy", "full-policy-population-changed", "40001", false, false, true},
+		{"recheck-policy", "full-policy-population-changed", "40001", true, false, true},
+		{"hold-policy", "full-policy-population-changed", "40P01", true, false, false},
+		{"hold-policy", "policy-footprint-changed", "40001", true, false, false},
+		{"hold-binding-epoch", "full-policy-population-changed", "40001", true, false, false},
+		{"hold-binding-epoch", "role-binding-stage-changed", "40001", true, true, true},
+		{"recheck-binding-epoch", "role-binding-stage-changed", "40001", true, true, true},
+		{"hold-binding-epoch", "role-binding-stage-changed", "40001", true, false, false},
+		{"recheck-binding-epoch", "role-binding-stage-changed", "40001", true, false, false},
+		{"recheck-binding-epoch", "role-binding-stage-changed", "40001", false, true, false},
+		{"hold-binding-epoch", "role-binding-stage-changed", "40P01", true, true, false},
+		{"hold-binding-epoch", "role-binding-epoch-disappeared", "40001", true, false, false},
+		{"recheck-binding-epoch", "role-binding-epoch-uninitialized", "40001", true, false, false},
 	} {
 		ctx, conflict := kaname.WithRoleMutationConflict(t.Context())
 		var waits []bool
-		_, err := roleMutationAttempts(ctx, func(attempt context.Context) (domain.Role, error) {
+		_, err := roleMutationAttempts(ctx, tc.create, func(attempt context.Context) (domain.Role, error) {
 			waits = append(waits, kaname.RolePopulationRetry(attempt))
 			switch len(waits) {
 			case 1:
-				*conflict = kaname.RoleMutationConflict{Phase: tc.phase, Source: tc.source}
+				*conflict = kaname.RoleMutationConflict{
+					Phase: tc.phase, Source: tc.source, GlobalBindingEpoch: tc.globalBindingEpoch,
+				}
 				return domain.Role{}, &pgconn.PgError{Code: tc.code}
 			case 2:
 				return domain.Role{}, &pgconn.PgError{Code: "40001"}
@@ -99,6 +109,7 @@ func testRoleMutationAttemptsLogClosedConflict(t *testing.T, create bool) {
 		require.NotNil(t, conflict)
 		if calls < 2 {
 			*conflict = want[calls]
+			conflict.GlobalBindingEpoch = calls == 1
 		}
 		calls++
 		return &pgconn.PgError{Code: "40001", Message: "private SQL text", Detail: "private SQL detail"}
@@ -142,7 +153,7 @@ func TestRoleMutationAttemptsRestartAfterReturnedWriterConflict(t *testing.T) {
 	} {
 		t.Run(failure.Error(), func(t *testing.T) {
 			calls := 0
-			got, err := roleMutationAttempts(context.Background(), func(context.Context) (domain.Role, error) {
+			got, err := roleMutationAttempts(context.Background(), true, func(context.Context) (domain.Role, error) {
 				calls++
 				if calls == 1 {
 					return domain.Role{}, fmt.Errorf("body or commit: %w", failure)
@@ -170,7 +181,7 @@ func TestRoleMutationAttemptsBoundedAndPreservesTerminalFailure(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			calls := 0
-			_, err := roleMutationAttempts(context.Background(), func(context.Context) (domain.Role, error) { calls++; return domain.Role{}, tc.failure })
+			_, err := roleMutationAttempts(context.Background(), true, func(context.Context) (domain.Role, error) { calls++; return domain.Role{}, tc.failure })
 			require.Equal(t, tc.calls, calls)
 			if tc.name == "exhausted" {
 				require.ErrorIs(t, err, iamerr.ErrAborted)
@@ -183,7 +194,7 @@ func TestRoleMutationAttemptsBoundedAndPreservesTerminalFailure(t *testing.T) {
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	calls := 0
-	_, err := roleMutationAttempts(ctx, func(context.Context) (domain.Role, error) {
+	_, err := roleMutationAttempts(ctx, true, func(context.Context) (domain.Role, error) {
 		calls++
 		cancel()
 		return domain.Role{}, &pgconn.PgError{Code: "40001"}

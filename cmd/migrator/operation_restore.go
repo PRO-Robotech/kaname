@@ -131,7 +131,7 @@ func (r operationRestoreRequest) run(ctx context.Context, source fs.FS, dsn stri
 		if err != nil {
 			return "", err
 		}
-		defer tx.Rollback(ctx)
+		defer cleanupOperationTransfer(ctx, tx)
 		if !receipt.sealedSource(s, r.seal) || receipt.flushLSN == nil || !receipt.source.StartedAt.Equal(s.live.StartedAt) ||
 			receipt.source.Address != s.live.Address || receipt.source.Port != s.live.Port {
 			return "", errOperationTransferState

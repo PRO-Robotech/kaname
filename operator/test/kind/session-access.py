@@ -184,7 +184,7 @@ def verify_history(pod, step, path, bearer, op_id, description):
 
 # Match only the bounded role-create diagnostics emitted by the Gen1 writer.
 ROLE_CREATE_PHASES = {
-    "acquire-connection", "open-discovery", "discover-sources", "commit-discovery",
+    "acquire-connection", "wait-snapshot-writers", "open-discovery", "discover-sources", "commit-discovery",
     "open-writer", "prepare-review", "reserve-role", "hold-policy",
     "recheck-roles-and-grants", "final-decision-clock", "authorize", "prepare-effects",
     "apply-effects", "attach-preview", "record-effect", "commit",

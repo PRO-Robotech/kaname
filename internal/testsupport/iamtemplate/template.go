@@ -45,7 +45,7 @@ func WithOperationProtocol(migrate func(context.Context, string) error) func(con
 		if err != nil {
 			return fmt.Errorf("connect to test template: %w", err)
 		}
-		defer conn.Close(context.Background())
+		defer func() { _ = conn.Close(context.Background()) }()
 
 		// Keep this session open across Up to bind the preflight and activation
 		// to one database, even if a different database reuses its name.
@@ -75,7 +75,7 @@ func activate(ctx context.Context, conn *pgx.Conn, databaseOID uint32) error {
 	if err != nil {
 		return fmt.Errorf("begin test operation protocol activation: %w", err)
 	}
-	defer tx.Rollback(context.Background())
+	defer func() { _ = tx.Rollback(context.Background()) }()
 
 	_, err = tx.Exec(ctx, `
 LOCK TABLE ONLY kaname.operations, ONLY kaname.delivery_protocol,

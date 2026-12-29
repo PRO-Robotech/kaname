@@ -269,7 +269,7 @@ func runOperationTransfer(ctx context.Context, source fs.FS, dsn, step, review, 
 	if err != nil {
 		return "", err
 	}
-	defer tx.Rollback(ctx)
+	defer cleanupOperationTransfer(ctx, tx)
 	switch step {
 	case "status":
 		return operationTransferStatus(state, receipt, seal)
@@ -314,7 +314,7 @@ func runOperationTransfer(ctx context.Context, source fs.FS, dsn, step, review, 
 			if err != nil {
 				return "", err
 			}
-			defer tx.Rollback(ctx)
+			defer cleanupOperationTransfer(ctx, tx)
 			if state.scope != reviewed.scope || state.live != reviewed.live || receipt == nil {
 				return "", errOperationTransferState
 			}
@@ -348,6 +348,12 @@ func runOperationTransfer(ctx context.Context, source fs.FS, dsn, step, review, 
 		return "activated", nil
 	}
 	return "", errOperationTransferState
+}
+
+// cleanupOperationTransfer releases the transaction on exit. Callers that
+// need a confirmed rollback before continuing check it at that point.
+func cleanupOperationTransfer(ctx context.Context, tx pgx.Tx) {
+	_ = tx.Rollback(ctx)
 }
 
 func verifyOperationTransferReplay(ctx context.Context, tx pgx.Tx, flushLSN string, standby bool) error {

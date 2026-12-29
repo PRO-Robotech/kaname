@@ -22,17 +22,19 @@ import (
 // Delegation включает все неотозванные ACTIVE/PENDING строки, включая tail и phantom
 // нового carrier; её источник читается до первой страницы в том же RR snapshot.
 type bindingWithdrawalSelection struct {
-	BindingID     domain.AccessBindingID
-	DelegationID  domain.GrantDelegationID
-	requirePolicy bool
-	global        bool // DELETE parent cascade требует global до locks.
-	retry         *bindingSnapshotConflict
+	BindingID          domain.AccessBindingID
+	DelegationID       domain.GrantDelegationID
+	requirePolicy      bool
+	global             bool // DELETE parent cascade требует global до locks.
+	retry              *bindingSnapshotConflict
+	populationConflict bool
 }
 type bindingWithdrawalStage struct {
 	*bindingStage
 	delegation  domain.GrantDelegation
 	policy      *policyPlan
 	policyOwner *GrantPolicyWriters
+	turn        pgx.Tx
 }
 
 // Ограничивает опережающее чтение 16 записями по bindingStagePage кортежей.
@@ -42,16 +44,17 @@ func (p *BindingStageParticipant) stageWithdrawal(ctx context.Context, selection
 	if p == nil || p.owner == nil || (selection.BindingID == "") == (selection.DelegationID == "") {
 		return nil, kaname.ErrInvalidAuthorityFencePlan
 	}
-	conn, err := p.owner.repo.master.Acquire(ctx)
+	conn, turn, err := acquireWithdrawalBackend(ctx, p.owner.repo.master, selection.populationConflict)
 	if err != nil {
 		return nil, err
 	}
-	out = &bindingWithdrawalStage{bindingStage: &bindingStage{conn: conn, accounts: map[string]bool{}, global: selection.global || selection.DelegationID != ""}}
-	defer func() {
-		if err != nil {
-			out.close()
+	out = &bindingWithdrawalStage{turn: turn, bindingStage: &bindingStage{conn: conn, accounts: map[string]bool{}, global: selection.global || selection.DelegationID != ""}}
+	transferred := false
+	defer func(stage *bindingWithdrawalStage) {
+		if !transferred {
+			stage.close()
 		}
-	}()
+	}(out)
 	if selection.retry != nil {
 		if err = selection.retry.awaitWriters(ctx, conn); err != nil {
 			return out, err
@@ -301,7 +304,11 @@ func (p *BindingStageParticipant) stageWithdrawal(ctx context.Context, selection
 	if _, ok := out.epochs["$generation"]; !ok {
 		return out, errors.New("binding epochs are uninitialized")
 	}
-	return out, tx.Commit(ctx)
+	if err = tx.Commit(ctx); err != nil {
+		return out, err
+	}
+	transferred = true
+	return out, nil
 }
 func (s *bindingWithdrawalStage) include(scopes groupMembershipScope) {
 	s.global = s.global || scopes.global

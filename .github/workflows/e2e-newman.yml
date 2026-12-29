@@ -2632,6 +2632,7 @@ jobs:
                  TestBindingObservationEvidenceIntegrity
                  TestBindingOriginalProjectPopulation
                  TestRoleGen1EnrolledWriterPublicCreateUpdate
+                 TestRoleCreateRestagesAfterForeignBindingEpoch
                  TestBindingClaimFencesApplication TestBindingClaimMigrationRoundTrip
                  TestBindingCreationWaitsForBothPasses TestBindingCreationReceiptMatchesExactCompletedWorkerEvent
                  TestBindingCompletionCoversOnlyCommittedRange TestBindingObservationsUpgradeGrants
@@ -2696,6 +2697,9 @@ jobs:
           done
           for name in "${runtime_cases[@]}"; do
             grep -Fq -- "--- PASS: $name (" "$log"
+          done
+          for mode in gen1 full full-local; do
+            grep -Fq -- "--- PASS: TestRoleCreateRestagesAfterForeignBindingEpoch/$mode (" "$log"
           done
           grep -Fq -- '--- PASS: TestRoleGen1EnrolledWriterPublicCreateUpdate/verified-creation-history (' "$log"
           for mode in split_roles command_batches_and_rollback same_owner broad_default_grants; do
@@ -2793,6 +2797,8 @@ jobs:
             TestBindingVerificationRefusesUnprovenInterval
             TestBindingVerificationSharedBudget
             TestBindingProjectAdmissionProtocol
+            TestProjectReadConcurrentWithdrawal
+            TestBindingWithdrawalRetryCapacity
             TestBindingDecisionReusesRoleOnlyWithinDiscoverySnapshot
             TestOrdinaryInviteSharedActiveRecipients
             TestBindingVerificationMigrationErrors
@@ -2914,6 +2920,15 @@ jobs:
           require_subtests TestBindingProjectAdmissionProtocol clean_seed Gen1 Gen1/ArmAnchor Gen1/ArmAnchor/sample-1 \
             Gen1/ArmNames Gen1/ArmNames/sample-1 FULL FULL/ArmAnchor FULL/ArmAnchor/sample-1 \
             FULL/ArmNames FULL/ArmNames/sample-1 Gen1/RoleChangesAfterDiscovery FULL/RoleChangesAfterDiscovery
+          require_subtests TestProjectReadConcurrentWithdrawal Gen1 Gen1/ArmAnchor Gen1/ArmNames FULL FULL/ArmAnchor FULL/ArmNames
+          for wave in Gen1/ArmAnchor Gen1/ArmNames FULL/ArmAnchor FULL/ArmNames; do
+            require_subtests "TestProjectReadConcurrentWithdrawal/$wave" account-{1..8}
+          done
+          for wave in Gen1/one-pool Gen1/three-pools FULL/one-pool FULL/three-pools; do
+            require_subtests TestProjectReadConcurrentWithdrawal "$wave" "$wave"/account-{1..3}
+          done
+          require_subtests TestBindingWithdrawalRetryCapacity first_attempt_and_cancelled_contender one_or_two_seats \
+            no_spare_seat last_seat_during_probe loss_of_scheduling_session_before_discovery loss_of_scheduling_session_after_commit
           require_subtests TestBindingDecisionReusesRoleOnlyWithinDiscoverySnapshot account system project
           require_subtests TestHistoricalMigrationBaselineIsolation isolated-clones
           require_subtests TestBindingTargetProjectEligibility scope anchor account status revocation delegation \

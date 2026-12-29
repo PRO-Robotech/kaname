@@ -117,7 +117,9 @@ func (r *OperationRepo) AdmitRevocation(ctx context.Context, op operations.Opera
 	if err != nil {
 		return unavailableOperationProof()
 	}
-	defer rollbackRevocation(ctx, tx)
+	// The admission result depends on the receipt and commit. Rollback only
+	// releases a transaction left open on return.
+	defer func() { _ = rollbackRevocation(ctx, tx) }()
 	var receipt []byte
 	if err = tx.QueryRow(ctx, `SELECT kaname.operation_revocation_intent_v1($1,$2,$3)`, op.ID, intent, admission).Scan(&receipt); err != nil || !bytes.Equal(receipt, intent) {
 		return unavailableOperationProof()

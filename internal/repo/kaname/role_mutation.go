@@ -42,17 +42,20 @@ type RoleMutationWriterFactory interface {
 	RoleMutationWriter(context.Context, RoleMutationRequest, domain.Subject) (SemanticAuthorityWriter, error)
 }
 
-// RoleMutationConflict holds only fixed phase and source labels for a prepared mutation attempt.
+// RoleMutationConflict holds retry metadata for a prepared mutation attempt.
+// Only fixed phase and source labels are serialized.
 type RoleMutationConflict struct {
 	Phase  string `json:"phase,omitempty"`
 	Source string `json:"source,omitempty"`
+	// GlobalBindingEpoch records the scope of a stale binding token for the retry.
+	GlobalBindingEpoch bool `json:"-"`
 }
 
 type roleMutationConflictKey struct{}
 
 type rolePopulationRetryKey struct{}
 
-// WithRolePopulationRetry marks just the next attempt after a stale FULL census.
+// WithRolePopulationRetry marks just the next attempt after a stale global policy population or binding epoch.
 func WithRolePopulationRetry(ctx context.Context) context.Context {
 	return context.WithValue(ctx, rolePopulationRetryKey{}, true)
 }

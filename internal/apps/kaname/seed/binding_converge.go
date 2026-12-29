@@ -195,7 +195,8 @@ func (r *BackfillRunner) convergeOn(ctx context.Context, ticks <-chan time.Time)
 		case <-ctx.Done():
 			return
 		case <-ticks:
-			r.runPeriodic(ctx)
+			// The pass reports failures and the next tick drives the retry.
+			_, _ = r.runPeriodic(ctx)
 		}
 	}
 }

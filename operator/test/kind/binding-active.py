@@ -92,8 +92,19 @@ def read(path):
     return json.loads(path.read_text(encoding="utf8"))
 
 
-def root_wait_minutes(start, observations):
-    fields = ("shared_waiters", "exclusive_waiters", "oldest_wait_ms", "blocking_holders")
+ROOT_WAIT_FIELDS = ("shared_waiters", "exclusive_waiters", "oldest_wait_ms", "blocking_holders")
+ROOT_ATTRIBUTION_FIELDS = (
+    "granted_shared_holders",
+    "granted_exclusive_holders",
+    "blocking_shared_holders",
+    "blocking_exclusive_holders",
+    "snapshot_barrier_or_legacy_fence_waiters",
+    "writer_admission_waiters",
+    "other_exclusive_waiters",
+)
+
+
+def root_wait_minutes(start, observations, fields=ROOT_WAIT_FIELDS):
     minutes = [{"minute": minute, "samples": 0, **{f"max_{field}": 0 for field in fields}}
                for minute in range(DURATION // 60)]
     for at, waits in observations:
@@ -486,34 +497,82 @@ class Installation:
     def sample(self, start):
         expect(type(start) is int and start > 0, "Invalid registration start time")
         return self.query(f"""
+            WITH root_locks AS MATERIALIZED (
+              SELECT mode,granted,waitstart,pid,virtualtransaction FROM pg_locks
+              WHERE locktype='advisory'
+                AND database=(SELECT oid FROM pg_database WHERE datname=current_database())
+                AND classid=1262569283::oid AND objid=0 AND objsubid=2
+                AND mode IN ('ShareLock','ExclusiveLock')
+            ), root_holders AS MATERIALIZED (
+              -- Conflict with another backend's waiter in the root lock snapshot.
+              SELECT h.mode,h.pid,h.virtualtransaction,EXISTS (
+                SELECT 1 FROM root_locks w WHERE NOT w.granted AND w.pid IS DISTINCT FROM h.pid
+                  AND (h.mode='ExclusiveLock' OR w.mode='ExclusiveLock')
+              ) AS blocking FROM root_locks h WHERE h.granted
+            ), root_holder_counts AS (
+              SELECT count(DISTINCT (pid,virtualtransaction)) FILTER (WHERE blocking) AS blocking_holders,
+                count(*) FILTER (WHERE mode='ShareLock') AS granted_shared_holders,
+                count(*) FILTER (WHERE mode='ExclusiveLock') AS granted_exclusive_holders,
+                count(*) FILTER (WHERE mode='ShareLock' AND blocking) AS blocking_shared_holders,
+                count(*) FILTER (WHERE mode='ExclusiveLock' AND blocking) AS blocking_exclusive_holders
+              FROM root_holders
+            ), activity AS MATERIALIZED (
+              SELECT a.pid,a.state,a.wait_event_type,
+                a.usename IN ('kaname_runtime','kaname_role_writer','kaname_migrator') AS counted_connection,
+                CASE WHEN a.state='active' AND a.wait_event_type='Lock' AND a.wait_event='advisory'
+                  AND EXISTS (
+                    SELECT 1 FROM root_locks w WHERE NOT w.granted AND w.mode='ExclusiveLock'
+                      AND w.pid=a.pid AND a.query_start<=w.waitstart
+                  )
+                THEN CASE
+                  -- awaitSnapshotWriters and the legacy AuthorityWriter send the same statement.
+                  WHEN a.query COLLATE "C"='SELECT pg_catalog.pg_advisory_xact_lock($1::int, $2::int)'
+                    THEN 'snapshot_barrier_or_legacy_fence'
+                  -- Identity and binding apply share the typed entry. The operation kind is bound.
+                  WHEN a.query COLLATE "C" IN (
+                    'SELECT kaname.authority_protocol_enter_typed_v2($1,$2::text[],$3::jsonb,$4,$5,$6,$7,$8)',
+                    'SELECT kaname.authority_protocol_enter_typed_v3($1,$2::text[],$3::jsonb,$4,$5,$6,$7,$8)',
+                    'SELECT kaname.authority_protocol_enter_full_v2($1,$2::text[],$3::jsonb,$4,$5,$6,$7,$8,$9::jsonb)',
+                    'SELECT kaname.authority_protocol_enter_full_v3($1,$2::text[],$3::jsonb,$4,$5,$6,$7,$8,$9::jsonb)'
+                  ) THEN 'writer_admission'
+                END END AS root_exclusive_kind
+              FROM pg_stat_activity a WHERE a.datname=current_database()
+            ), root_waiter_counts AS (
+              SELECT count(*) FILTER (WHERE w.mode='ShareLock') AS shared_waiters,
+                count(*) FILTER (WHERE w.mode='ExclusiveLock') AS exclusive_waiters,
+                greatest(0,floor(extract(epoch FROM clock_timestamp()-min(w.waitstart))*1000))::bigint AS oldest_wait_ms,
+                count(*) FILTER (WHERE a.root_exclusive_kind='snapshot_barrier_or_legacy_fence')
+                  AS snapshot_barrier_or_legacy_fence_waiters,
+                count(*) FILTER (WHERE a.root_exclusive_kind='writer_admission') AS writer_admission_waiters,
+                count(*) FILTER (WHERE w.mode='ExclusiveLock' AND a.root_exclusive_kind IS NULL)
+                  AS other_exclusive_waiters
+              FROM root_locks w LEFT JOIN activity a ON a.pid=w.pid AND w.mode='ExclusiveLock'
+              WHERE NOT w.granted
+            )
             SELECT json_build_object(
               'at',extract(epoch FROM statement_timestamp()),
               'root_revision',(kaname.authority_binding_epoch_read(ARRAY[]::text[])->>'')::bigint,
-              'root_advisory_waits',(
-                WITH root_locks AS MATERIALIZED (
-                  SELECT mode,granted,waitstart,pid,virtualtransaction FROM pg_locks
-                  WHERE locktype='advisory'
-                    AND database=(SELECT oid FROM pg_database WHERE datname=current_database())
-                    AND classid=1262569283::oid AND objid=0 AND objsubid=2
-                    AND mode IN ('ShareLock','ExclusiveLock')
-                )
-                SELECT json_build_object(
-                  'shared_waiters',count(*) FILTER (WHERE mode='ShareLock'),
-                  'exclusive_waiters',count(*) FILTER (WHERE mode='ExclusiveLock'),
-                  'oldest_wait_ms',greatest(0,floor(extract(epoch FROM clock_timestamp()-min(waitstart))*1000))::bigint,
-                  -- Count distinct granted holders that conflict in this snapshot.
-                  'blocking_holders',(SELECT count(DISTINCT (h.pid,h.virtualtransaction))
-                    FROM root_locks h WHERE h.granted AND EXISTS (
-                      SELECT 1 FROM root_locks w WHERE NOT w.granted AND w.pid IS DISTINCT FROM h.pid
-                        AND (h.mode='ExclusiveLock' OR w.mode='ExclusiveLock')))
-                ) FROM root_locks WHERE NOT granted),
+              'root_advisory_waits',(SELECT json_build_object(
+                'shared_waiters',shared_waiters,
+                'exclusive_waiters',exclusive_waiters,
+                'oldest_wait_ms',oldest_wait_ms,
+                'blocking_holders',blocking_holders
+              ) FROM root_waiter_counts CROSS JOIN root_holder_counts),
+              'root_advisory_attribution',(SELECT json_build_object(
+                'granted_shared_holders',granted_shared_holders,
+                'granted_exclusive_holders',granted_exclusive_holders,
+                'blocking_shared_holders',blocking_shared_holders,
+                'blocking_exclusive_holders',blocking_exclusive_holders,
+                'snapshot_barrier_or_legacy_fence_waiters',snapshot_barrier_or_legacy_fence_waiters,
+                'writer_admission_waiters',writer_admission_waiters,
+                'other_exclusive_waiters',other_exclusive_waiters
+              ) FROM root_waiter_counts CROSS JOIN root_holder_counts),
               'connections',(SELECT json_build_object(
                   'open',count(*),'active',count(*) FILTER(WHERE state='active'),
                   'waiting',count(*) FILTER(WHERE wait_event_type='Lock'),
                   'available_slots',current_setting('max_connections')::int
                       -current_setting('superuser_reserved_connections')::int-current_setting('reserved_connections')::int)
-                FROM pg_stat_activity WHERE datname=current_database()
-                  AND usename IN ('kaname_runtime','kaname_role_writer','kaname_migrator')),
+                FROM activity WHERE counted_connection),
               'active',(SELECT count(*) FROM kaname.access_bindings WHERE status='ACTIVE'),
               'pending',count(*) FILTER (WHERE completed<requested),
               'oldest',coalesce(extract(epoch FROM statement_timestamp()-min(queued_at)
@@ -704,6 +763,7 @@ class Installation:
     def observe(self, start):
         samples = []
         root_waits = []
+        root_attribution = []
         delay = start - time.time()
         expect(-10 < delay < 60, "Registration load start is outside the expected schedule")
         time.sleep(max(0, delay))
@@ -715,11 +775,15 @@ class Installation:
         while time.monotonic() < deadline:
             sample = self.sample(start)
             root_waits.append((sample["at"], sample.pop("root_advisory_waits", None)))
+            root_attribution.append((sample["at"], sample.pop("root_advisory_attribution", None)))
             if len(samples) % 20 == 0:
                 print(json.dumps(sample, sort_keys=True), flush=True)
             samples.append(sample)
             if sample["at"] >= start + DURATION:
                 print(json.dumps({"root_advisory_wait_minutes": root_wait_minutes(start, root_waits)},
+                                 sort_keys=True), flush=True)
+                print(json.dumps({"root_advisory_attribution_minutes":
+                                 root_wait_minutes(start, root_attribution, ROOT_ATTRIBUTION_FIELDS)},
                                  sort_keys=True), flush=True)
             # An unsuccessful P8 is already a failed window. Capture the
             # matching ACKs before census retention can discard the evidence,

@@ -81,7 +81,7 @@ func classifyRoleCreateAttempt(err error) (sqlstate, source string) {
 			switch failure.Message {
 			case "Gen1 role definition scope differs from discovery":
 				return "40001", "definition-scope-changed-since-discovery"
-			case "Gen1 role binding population differs from discovery":
+			case roleGen1StaleBindingPopulation:
 				return "40001", "binding-population-changed-since-discovery"
 			case "Gen1 role policy population or final clock changed":
 				return "40001", "policy-or-clock-changed"

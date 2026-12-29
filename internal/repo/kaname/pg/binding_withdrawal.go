@@ -29,8 +29,15 @@ func (p *BindingStageParticipant) WithdrawBinding(ctx context.Context, id domain
 	}
 	selection := bindingWithdrawalSelection{BindingID: id, requirePolicy: kind != kaname.BindingWithdrawalExpiry, global: kind == kaname.BindingWithdrawalDelete}
 	return runBindingWithdrawalAttempts(ctx, kind, func() (domain.AccessBinding, error) {
+		if selection.populationConflict {
+			if err := p.withdrawalRetries.Acquire(ctx, 1); err != nil {
+				return domain.AccessBinding{}, err
+			}
+			defer p.withdrawalRetries.Release(1)
+		}
 		stage, err := p.stageWithdrawal(ctx, selection)
 		selection.retry = nil
+		selection.populationConflict = false
 		if kind == kaname.BindingWithdrawalExpiry && errors.Is(err, iamerr.ErrNotFound) {
 			return domain.AccessBinding{}, nil
 		}
@@ -41,6 +48,7 @@ func (p *BindingStageParticipant) WithdrawBinding(ctx context.Context, id domain
 		out, err := p.withdrawBindingOnce(ctx, stage, kind, actor, before, after)
 		// Keep the raw error for the public exhaustion marker. The previous
 		// scope is only a wait hint, never a substitute for fresh discovery.
+		selection.populationConflict = kind == kaname.BindingWithdrawalRevoke && policyPopulationChanged(err)
 		if selection.requirePolicy && withdrawalSnapshotChanged(err) {
 			selection.retry = &bindingSnapshotConflict{accounts: stage.scopeAccounts()}
 		}

@@ -1214,6 +1214,21 @@ def test_active_active_keeps_one_build_and_six_kind_scenarios(own_job):
 
 
 BINDING_PROJECTION_CASES = {
+    "TestBindingWithdrawalRetryCapacity": (
+        "first_attempt_and_cancelled_contender one_or_two_seats no_spare_seat last_seat_during_probe loss_of_scheduling_session_before_discovery loss_of_scheduling_session_after_commit"),
+    "TestProjectReadConcurrentWithdrawal": " ".join(
+        ["Gen1", "FULL"] + [
+            f"{profile}/{arm}{suffix}"
+            for profile in ("Gen1", "FULL")
+            for arm in ("ArmAnchor", "ArmNames")
+            for suffix in ("", *(f"/account-{i}" for i in range(1, 9)))
+        ] + [
+            f"{profile}/{name}{suffix}"
+            for profile in ("Gen1", "FULL")
+            for name in ("one-pool", "three-pools")
+            for suffix in ("", *(f"/account-{i}" for i in range(1, 4)))
+        ]
+    ),
     "TestBindingProjectAdmissionProtocol": (
         "clean_seed Gen1 Gen1/ArmAnchor Gen1/ArmAnchor/sample-1 Gen1/ArmNames Gen1/ArmNames/sample-1 "
         "FULL FULL/ArmAnchor FULL/ArmAnchor/sample-1 FULL/ArmNames FULL/ArmNames/sample-1 "
@@ -1850,6 +1865,9 @@ def test_binding_verification_wiring_rejects_disabled_checks(own_job, mutation):
       for name in (parent, *(f"{parent}/{child}" for child in children.split()))),
     ("missing", "TestHistoricalMigrationBaselineEligibility"),
     ("missing", "TestHistoricalMigrationBaselineIsolation/isolated-clones"),
+    ("nested-skip", "TestProjectReadConcurrentWithdrawal/FULL/ArmNames/account-8"),
+    ("wrong-log", "TestProjectReadConcurrentWithdrawal/Gen1/ArmAnchor/account-1"),
+    ("wrong-log", "TestBindingWithdrawalRetryCapacity/one_or_two_seats"),
     ("nested-skip", "TestBindingProjectAdmissionProtocol/FULL/RoleChangesAfterDiscovery"),
     ("nested-skip", "TestBindingProjectAdmissionProtocol/FULL/ArmNames/sample-1"),
     ("wrong-log", "TestBindingProjectAdmissionProtocol/Gen1/ArmAnchor/sample-1"),
@@ -1876,6 +1894,8 @@ def test_binding_verification_step_requires_real_pass_lines(own_job, tmp_path, v
     left, right = sorted((group for group in groups if group is not target),
                          key=lambda cases: "TestBindingVerificationSharedBudget" in cases)
     assert "TestBindingProjectAdmissionProtocol" in right
+    assert "TestProjectReadConcurrentWithdrawal" in right
+    assert "TestBindingWithdrawalRetryCapacity" in right
     assert "TestOrdinaryInviteSharedActiveRecipients" in right
     assert "TestOrdinaryInviteRetriesWithReservedFullPolicyCensus" in left
     assert "TestBindingVerificationWitnessUpdateShape" in left
@@ -1917,6 +1937,9 @@ def test_binding_verification_step_requires_real_pass_lines(own_job, tmp_path, v
     ("missing", "TestBindingStageSessionCleanup/cancel-during-reset"),
     ("missing", "TestBindingStageSessionCleanup/queued-empty"),
     ("wrong-log", "TestBindingStageSessionCleanup/queued-missing"),
+    ("missing", "TestRoleCreateRestagesAfterForeignBindingEpoch/gen1"),
+    ("wrong-log", "TestRoleCreateRestagesAfterForeignBindingEpoch/full"),
+    ("missing", "TestRoleCreateRestagesAfterForeignBindingEpoch/full-local"),
     ("missing", "TestBindingFailedOriginHandoff"),
     ("wrong-log", "TestBindingFailedOriginHandoff"),
     ("missing", "TestBindingPassDiagnosticsMatchPublishedAcknowledgement"),
@@ -1949,6 +1972,7 @@ def test_active_active_pg_waits_for_both_databases(own_job, tmp_path, verdict, t
     assert len(cases) == len(names)
     cases.update({
         "TestRoleGen1EnrolledWriterPublicCreateUpdate": "verified-creation-history",
+        "TestRoleCreateRestagesAfterForeignBindingEpoch": "gen1 full full-local",
         "TestBindingStageSpoolVerifierColumnGrants": (
             "split_roles command_batches_and_rollback same_owner broad_default_grants "
             "split_roles/commands split_roles/empty same_owner/commands same_owner/empty "

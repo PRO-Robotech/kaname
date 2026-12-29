@@ -13,6 +13,7 @@ import (
 	kaname "github.com/PRO-Robotech/kaname/internal/repo/kaname"
 	"github.com/PRO-Robotech/kaname/internal/repo/kaname/pg/relverdict"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
@@ -138,6 +139,11 @@ func (e *enrolledRoleMutations) review(ctx context.Context, conn *pgxpool.Conn, 
 		population, id.ModelID, id.CatalogID, id.ProjectorVersion, e.runtimeOID, e.runtimeName, newAuditEventID(),
 		budget.RemainingRows(), budget.RemainingReads(), expectedProjection).Scan(&entered, &costBytes)
 	if err != nil {
+		// Gen1 review requires a global plan and SQL compares the global binding token.
+		if failure, ok := err.(*pgconn.PgError); s.request.Create && ok &&
+			failure.Code == "40001" && failure.Message == roleGen1StaleBindingPopulation {
+			err = roleCreateBindingPopulationChanged{err}
+		}
 		return time.Time{}, err
 	}
 	var cost struct {

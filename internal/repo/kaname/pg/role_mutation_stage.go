@@ -132,11 +132,14 @@ func (p *GrantPolicyWriters) RoleMutationWriter(ctx context.Context, request kan
 		return nil, kaname.ErrInvalidAuthorityFencePlan
 	}
 	phase := "acquire-connection"
+	var stage *roleMutationStage
 	if conflict := kaname.RoleMutationConflictFromContext(ctx); conflict != nil {
 		defer func() {
 			if err != nil {
 				conflict.Phase = phase
 				conflict.Source = roleMutationSerializationSource(phase, err)
+				// Both the global and account tokens can report "binding stage changed".
+				conflict.GlobalBindingEpoch = conflict.Source == "role-binding-stage-changed" && stage != nil && stage.plan.global
 			}
 		}()
 	}
@@ -163,7 +166,6 @@ func (p *GrantPolicyWriters) RoleMutationWriter(ctx context.Context, request kan
 		return nil, err
 	}
 	phase = "discover-role"
-	var stage *roleMutationStage
 	if move {
 		stage, err = p.stageRoleSelectorMove(ctx, snapshot, request.Role.ID, request.ExpectedVersion,
 			request.SelectorMoves, actor, request.Tuples)

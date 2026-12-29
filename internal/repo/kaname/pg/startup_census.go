@@ -37,7 +37,9 @@ func startupCensusAttempt(ctx context.Context, pool *pgxpool.Pool, key int64, re
 	if err != nil {
 		return false, false, err
 	}
-	defer rollbackInstallation(ctx, tx)
+	// pgx discards the connection if rollback fails. A serialization retry
+	// can only follow a marker read, before the scan has started.
+	defer func() { _ = rollbackInstallation(ctx, tx) }()
 	var acquired bool
 	if err = tx.QueryRow(ctx, `SELECT pg_try_advisory_xact_lock($1)`, key).Scan(&acquired); err != nil || !acquired {
 		return false, false, err

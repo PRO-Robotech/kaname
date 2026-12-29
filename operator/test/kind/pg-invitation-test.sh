@@ -1986,6 +1986,59 @@ done
   fi
   test "$(cat "$writer_diagnostics")" = 'Target project up runtime writer exited during shared AUTH witness (status=3 SQLSTATE=P1036)'
 )
+(
+  for control in predecessor-installation:37 auth-before-catalog:43; do
+    stage=${control%:*}
+    expected_status=${control#*:}
+    work="$phase_fixture/target-exit-$stage"
+    mkdir -- "$work"
+    status=0
+    # A separate shell keeps errexit active while the test captures the status.
+    bash -euo pipefail -s -- "$fixtures" "$work" "$stage" >"$work/stdout" 2>"$work/stderr" <<'BASH' || status=$?
+fixtures=$1 work=$2 stage=$3
+source "$fixtures/pg-invitation.sh"
+source "$fixtures/pg-target-project-upgrade.sh"
+
+if [[ $stage == auth-before-catalog ]]; then
+  invitation_dir=$work
+  pg_invitation_projection_catalog() { return 43; }
+  pg_invitation_release() { printf '%s\n' "$1" >>"$work/cleanup"; }
+  pg_target_project_auth_transition up "$pg_invitation_projection" "$pg_invitation_target_project" history binding generation ack account
+else
+  scenario=cnpg cluster=fixture revision=$(printf '%040d' 1)
+  RUNNER_TEMP=$work
+  KANAME_TARGET_PROJECT_PREDECESSOR_SHA=$pg_target_project_predecessor
+  digest=sha256:$(printf '%064d' 0)
+  mkdir -- "$work/kaname-target-project-predecessor"
+  printf '%s\n' "$revision" "$pg_target_project_predecessor" "$digest" >"$work/kaname-target-project-predecessor/pair.txt"
+  assert_kind_context() { :; }
+  docker() { printf '%s\n' "$digest"; }
+  kind() { :; }
+  openssl() { printf '0123456789ab\n'; }
+  pg_invitation_versions() { printf '%s\n' "$pg_invitation_projection" "$pg_invitation_target_project"; }
+  pg_invitation_verify_versions() { :; }
+  pg_invitation_create_installation() {
+    (exit 37)
+    printf 'Continued after the failed installation command\n'
+  }
+  cleanup_forwards() { printf 'forwards\n' >>"$work/cleanup"; }
+  pg_verify_target_project_upgrade
+fi
+printf 'Continued after the failed target project stage\n'
+BASH
+    test "$status" = "$expected_status"
+    test ! -s "$work/stdout"
+    test "$(cat "$work/stderr")" = "Target project upgrade failed stage=$stage status=$expected_status"
+    if [[ $stage == auth-before-catalog ]]; then
+      test "$(cat "$work/cleanup")" = $'writer\ncommit'
+    else
+      test "$(cat "$work/cleanup")" = forwards
+      shopt -s nullglob
+      remaining=("$work"/pg-target-project.*)
+      test "${#remaining[@]}" = 0
+    fi
+  done
+)
 sed '211d' "$phase_fixture/project-projection" > "$phase_fixture/without-empty-account"
 sed '212s/binding_project_projection/other/' "$phase_fixture/project-projection" > "$phase_fixture/wrong-project-projection"
 sed '210d' "$phase_fixture/empty-account" > "$phase_fixture/without-provider-replacement"

@@ -161,7 +161,7 @@ func (r operationLiveTransferRequest) run(ctx context.Context, source fs.FS, dsn
 	if err != nil {
 		return "", err
 	}
-	defer tx.Rollback(ctx)
+	defer cleanupOperationTransfer(ctx, tx)
 
 	switch r.step {
 	case "inspect-source", "seal":
@@ -194,7 +194,7 @@ func (r operationLiveTransferRequest) run(ctx context.Context, source fs.FS, dsn
 			if err != nil {
 				return "", err
 			}
-			defer tx.Rollback(ctx)
+			defer cleanupOperationTransfer(ctx, tx)
 			if receipt == nil {
 				return "", errOperationTransferState
 			}
@@ -215,7 +215,7 @@ func (r operationLiveTransferRequest) run(ctx context.Context, source fs.FS, dsn
 			if err != nil {
 				return "", err
 			}
-			defer tx.Rollback(ctx)
+			defer cleanupOperationTransfer(ctx, tx)
 		}
 		return readOperationLiveSourceProof(ctx, tx, state, receipt, r.seal)
 	case "verify-standby":
