@@ -3,7 +3,9 @@
 
 """Prepare and clean up a public CreateAccessBinding load fixture in local Kind."""
 
+from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime
 from importlib.util import module_from_spec, spec_from_file_location
 from itertools import islice
 import math
@@ -32,6 +34,21 @@ P12_READ_INTERVAL = 1 / 80
 P12_MUTATION_INTERVAL = 1 / 16
 P12_EXCHANGE_INTERVAL = 1 / 4
 LOCAL_AUTHORITY = re.compile(r"(?:localhost|127\.0\.0\.1|\[::1\]):[0-9]{1,5}")
+EMPTY_TYPE = "type.googleapis.com/google.protobuf.Empty"
+BINDING_TYPE = "type.googleapis.com/kaname.cloud.iam.v1.AccessBinding"
+PROTO_TIMESTAMP = re.compile(
+    r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(?:\.(?:[0-9]{3}){1,3})?Z"
+)
+P12_CLEANUP_FAILURES = frozenset({
+    "invalid_input", "active_binding_read", "active_binding_mismatch", "revoke_operation", "revoke_receipt",
+    "revoked_binding_read", "revoked_binding_mismatch", "role_not_empty", "role_list", "owner_project",
+    "recipient_project", "authorization", "deadline",
+})
+BINDING_FIELDS = frozenset({
+    "id", "subjectType", "subjectId", "roleId", "scopeType", "scopeId", "createdAt", "status", "expiresAt",
+    "grantedByUserId", "revokedAt", "revokedByUserId", "subjects", "deletionProtection", "labels", "target",
+    "materializedAt", "grantedRelation", "system", "revocationReason", "delegationId", "accessLabels",
+})
 ENTRY_FIELDS = {
     "owner_token", "reader_token", "owner_id", "reader_id",
     "account_id", "role_id", "project_id", "body",
@@ -44,6 +61,26 @@ RESOURCE_PREFIXES = {
 
 class FixtureError(rights.CheckFailed):
     """A diagnostic safe to report without fixture data."""
+
+
+class P12CleanupError(FixtureError):
+    """Aggregate proof failures without service responses or fixture identities."""
+
+    def __init__(self, confirmed, expected, unresolved, roles, pairs, failures, *, authorized=False):
+        self.cleanup = {
+            "confirmed_revocations": confirmed,
+            "expected_revocations": expected,
+            "unresolved_slots": unresolved,
+            "unverified_roles": roles,
+            "unverified_pairs": pairs,
+            "failures": {key: failures[key] for key in sorted(P12_CLEANUP_FAILURES) if key in failures},
+        }
+        authorization = "checked" if authorized else "unverified"
+        super().__init__(
+            f"P12 cleanup incomplete (confirmed revocations {confirmed}/{expected}, unresolved slots {unresolved}, "
+            f"unverified roles {roles}, unverified pairs {pairs}, authorization {authorization}, "
+            f"failures {self.cleanup['failures']})"
+        )
 
 
 def _local_origin(origin, scheme="https"):
@@ -698,29 +735,64 @@ def _delete_binding(front, binding, owner, timeout):
         raise FixtureError("The deleted binding remained visible")
 
 
-def _p12_binding_matches(row, entry, binding):
-    return (
-        row.get("id") == binding and row.get("status") == "ACTIVE"
+def _p12_binding_matches(row, entry, binding, *, status="ACTIVE"):
+    if not (
+        isinstance(row, dict) and row.get("id") == binding and row.get("status") == status
         and row.get("grantedByUserId") == entry["owner_id"]
         and row.get("subjectType") == "user" and row.get("subjectId") == entry["reader_id"]
         and all(row.get(key) == value for key, value in entry["body"].items())
         and row.get("deletionProtection", False) is False and row.get("system", False) is False
-        and all(row.get(key, "") == "" for key in ("delegationId", "grantedRelation", "revokedByUserId"))
+        and all(row.get(key, "") == "" for key in ("delegationId", "grantedRelation"))
         and all(row.get(key, {}) == {} for key in ("labels", "accessLabels"))
-        and all(row.get(key) is None for key in ("expiresAt", "revokedAt", "revocationReason"))
-    )
+        and row.get("expiresAt") is None
+    ):
+        return False
+    if status == "ACTIVE":
+        return (row.get("revokedByUserId", "") == "" and row.get("revokedAt") is None
+                and row.get("revocationReason") is None)
+    revoked_at = row.get("revokedAt")
+    if (status != "REVOKED" or row.get("revokedByUserId") != entry["owner_id"]
+            or row.get("revocationReason") != "REVOCATION_REASON_REVOKE"
+            or not isinstance(revoked_at, str) or not PROTO_TIMESTAMP.fullmatch(revoked_at)):
+        return False
+    try:
+        datetime.fromisoformat(revoked_at[:19])
+    except ValueError:
+        return False
+    return True
 
 
-def _p12_delete(front, entry, binding, deadline):
+def _p12_revoke(front, entry, binding, deadline):
+    # A stalled operation must not consume the time reserved for later IDs.
+    deadline = min(deadline, time.monotonic() + SETUP_TIMEOUT)
     owner = entry["owner_token"]
-    row = rights.get(front, f"{rights.BINDINGS}/{binding}", owner, _remaining_setup(deadline))
-    if not _p12_binding_matches(row, entry, binding):
-        raise FixtureError("The measured ID did not read back as the exact owned P12 binding")
-    _delete_binding(front, binding, owner, _remaining_setup(deadline))
+    path = f"{rights.BINDINGS}/{binding}"
+    stage = "active_binding_read"
+    try:
+        active = rights.get(front, path, owner, _remaining_setup(deadline))
+        if not _p12_binding_matches(active, entry, binding):
+            return "active_binding_mismatch"
+
+        stage = "revoke_operation"
+        _, reply = rights.operation(front, "POST", path + ":revoke", owner, {}, deadline)
+        stage = "revoke_receipt"
+        empty = reply in ({"@type": EMPTY_TYPE}, {"@type": EMPTY_TYPE, "value": {}})
+        if not empty and (reply.get("@type") != BINDING_TYPE or reply.keys() - BINDING_FIELDS - {"@type"}
+                          or not _p12_binding_matches(reply, entry, binding, status="REVOKED")):
+            return stage
+
+        stage = "revoked_binding_read"
+        revoked = rights.get(front, path, owner, _remaining_setup(deadline))
+        if (not _p12_binding_matches(revoked, entry, binding, status="REVOKED") or revoked.keys() - BINDING_FIELDS
+                or (not empty and revoked["revokedAt"] != reply["revokedAt"])):
+            return "revoked_binding_mismatch"
+    except Exception:
+        return stage
+    return None
 
 
 def cleanup_p12(front, entries, binding_ids, *, unsettled=(), timeout=P12_CLEANUP_SECONDS, workers=P12_WORKERS):
-    """Clean only successful measured receipt IDs and verify initial access again.
+    """Revoke only successful measured receipt IDs and verify initial access again.
 
     The ID list follows the order of entries. None means there was no proved
     successful receipt. Pass every slot whose outcome is ambiguous in
@@ -729,8 +801,8 @@ def cleanup_p12(front, entries, binding_ids, *, unsettled=(), timeout=P12_CLEANU
     prepared fixture front, which can renew its original sessions between
     batches. The caller's measured entries are read-only.
     """
-    deadline = _p12_budget(timeout, P12_CLEANUP_SECONDS, workers)
     try:
+        deadline = _p12_budget(timeout, P12_CLEANUP_SECONDS, workers)
         _local_origin(front.own)
         _local_origin(front.issuance)
         entries, binding_ids, unsettled = [dict(entry) for entry in entries], list(binding_ids), tuple(unsettled)
@@ -742,10 +814,8 @@ def cleanup_p12(front, entries, binding_ids, *, unsettled=(), timeout=P12_CLEANU
                 or any(type(slot) is not int or not 0 <= slot < len(entries) for slot in unsettled)
                 or len(set(unsettled)) != len(unsettled)):
             raise FixtureError("Expected one unambiguous measured binding identity per settled P12 slot")
-    except FixtureError:
-        raise
     except Exception:
-        raise FixtureError("Invalid P12 cleanup inputs") from None
+        raise P12CleanupError(0, 0, 0, 0, 0, {"invalid_input": 1}) from None
 
     paced = _PacedFront(front, deadline)
     users = {
@@ -765,19 +835,18 @@ def cleanup_p12(front, entries, binding_ids, *, unsettled=(), timeout=P12_CLEANU
             return
         try:
             _refresh_p12(front, entries, reserve, deadline)
+            authorization_until = min(front._actors[user].expires_at for user in users)
+            for user, previous in users.items():
+                renewed = front._actors[user].token
+                if previous != renewed:
+                    # Preserve pacing for each participant across bearer replacement.
+                    for read in (True, False):
+                        due = paced.next_request.pop((previous, read), 0)
+                        key = (renewed, read)
+                        paced.next_request[key] = max(due, paced.next_request.get(key, 0))
+                    users[user] = renewed
         except Exception:
             raise FixtureError("P12 cleanup authorization could not be renewed") from None
-        authorization_until = min(front._actors[user].expires_at for user in users)
-        for user, previous in users.items():
-            renewed = front._actors[user].token
-            if previous != renewed:
-                # The server's allowance belongs to the participant. Preserve
-                # the local pacing schedule across bearer replacement as well.
-                for read in (True, False):
-                    due = paced.next_request.pop((previous, read), 0)
-                    key = (renewed, read)
-                    paced.next_request[key] = max(due, paced.next_request.get(key, 0))
-                users[user] = renewed
 
     def phase(pool, function, items):
         items = iter(items)
@@ -786,30 +855,32 @@ def cleanup_p12(front, entries, binding_ids, *, unsettled=(), timeout=P12_CLEANU
             # Fully collect this batch before renewal can change its tokens.
             yield from pool.map(function, batch)
 
-    def delete(pair):
+    def revoke(pair):
         entry, binding = pair
-        try:
-            _p12_delete(paced, entry, binding, deadline)
-            return True
-        except Exception:
-            # One ambiguous outcome cannot license deleting another resource.
-            return False
+        return _p12_revoke(paced, entry, binding, deadline)
 
     def role_empty(group):
         try:
-            return not _list_bindings(paced, group, _remaining_setup(deadline))
+            # The canonical list excludes historical REVOKED rows by default.
+            # A surviving grant with a different ID must still fail cleanup.
+            if _list_bindings(paced, group, _remaining_setup(deadline)):
+                return "role_not_empty"
         except Exception:
-            return False
+            return "role_list"
+        return None
 
     def project_permissions(check):
         entry, check_owner = check
-        try:
-            if check_owner:
+        if check_owner:
+            try:
                 _owner_project(paced, entry, _remaining_setup(deadline))
-            _project_denied(paced, entry, _remaining_setup(deadline), wait=True)
-            return True
+            except Exception:
+                return "owner_project"
+        try:
+            _project_denied(paced, entry, _remaining_setup(deadline))
         except Exception:
-            return False
+            return "recipient_project"
+        return None
 
     seen = set()
     access_checks = []
@@ -820,28 +891,36 @@ def cleanup_p12(front, entries, binding_ids, *, unsettled=(), timeout=P12_CLEANU
     unresolved = set(unsettled)
     measured = ((entry, binding) for slot, (entry, binding) in enumerate(zip(entries, binding_ids))
                 if binding is not None and slot not in unresolved)
-    removed, unchecked_roles, unchecked_pairs = 0, len(groups), len(access_checks)
-    auth_failed = False
+    revoked, unchecked_roles, unchecked_pairs = 0, len(groups), len(access_checks)
+    failures = Counter()
     with ThreadPoolExecutor(max_workers=workers) as pool:
         try:
-            for deleted in phase(pool, delete, measured):
-                removed += deleted
-            if removed == len(known) and not unsettled:
-                for empty in phase(pool, role_empty, groups.values()):
-                    unchecked_roles -= empty
-                for verified in phase(pool, project_permissions, access_checks):
-                    unchecked_pairs -= verified
+            for failure in phase(pool, revoke, measured):
+                if failure is None:
+                    revoked += 1
+                else:
+                    failures[failure] += 1
+            if revoked == len(known) and not unsettled:
+                for failure in phase(pool, role_empty, groups.values()):
+                    if failure is None:
+                        unchecked_roles -= 1
+                    else:
+                        failures[failure] += 1
+                for failure in phase(pool, project_permissions, access_checks):
+                    if failure is None:
+                        unchecked_pairs -= 1
+                    else:
+                        failures[failure] += 1
         except FixtureError:
-            auth_failed = True
-    if (removed != len(known) or unchecked_roles or unchecked_pairs or unsettled or auth_failed
-            or time.monotonic() >= deadline):
-        authorization = "checked" if authorization_until and not auth_failed else "unverified"
-        raise FixtureError(
-            f"P12 cleanup incomplete (confirmed deletions {removed}/{len(known)}, unresolved slots {len(unsettled)}, "
-            f"unverified roles {unchecked_roles}, unverified pairs {unchecked_pairs}, "
-            f"authorization {authorization})"
+            failures["authorization"] += 1
+    if time.monotonic() >= deadline:
+        failures["deadline"] += 1
+    if revoked != len(known) or unchecked_roles or unchecked_pairs or unsettled or failures:
+        raise P12CleanupError(
+            revoked, len(known), len(unsettled), unchecked_roles, unchecked_pairs, failures,
+            authorized=bool(authorization_until) and "authorization" not in failures,
         )
-    return removed
+    return revoked
 
 
 def cleanup(front, entries, *, timeout=60):

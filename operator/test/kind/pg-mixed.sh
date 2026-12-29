@@ -334,7 +334,6 @@ pg_verify_mixed_version() (
   test "$(pg_mixed_database_identity)" = "$before"
 
   run=$(openssl rand -hex 6)
-  pg_active_register_fixtures "$run"
   pg_mixed_account_create_boundary "$shared_schema" >/dev/null
   certificate_catalog=$(pg_invitation_certificate_catalog "$shared_schema" pg_admin)
   if (( shared_schema >= pg_invitation_empty_account )); then
@@ -359,6 +358,8 @@ pg_verify_mixed_version() (
     target_full_selector=$(pg_mixed_target_project_selector "$target_fixture" "$target_workers" scoped_v1 0)
     pg_mixed_target_project_access "$endpoint" "$target_run" "$target_fixture" allowed
   fi
+  # Keep the separate registration workload out of target fixture setup.
+  pg_active_register_fixtures "$run"
   pg_mixed_single_revision_reader "$uid" "$previous_image" "$previous_sha" "$previous_id" "$previous_verifier" "$run" previous_only
   if [[ -n $empty_account_oids ]]; then
     account_grants=$(pg_wait 75 'the registered owner binding to materialize' pg_mixed_account_binding_grants "$run")

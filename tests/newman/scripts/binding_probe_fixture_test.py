@@ -47,6 +47,8 @@ class PublicKind:
         self.history = {}
         self.bindings = {}
         self.deleted = []
+        self.revoked = {}
+        self.receipt = "wrapped"
         self.project_reads = []
         self.token_lifetime = 900
         self.fault = None
@@ -171,7 +173,21 @@ class PublicKind:
             role = query["filter"].split('"')[1]
             return 200, {"accessBindings": [row for row in self.bindings.values() if row["roleId"] == role]}
         if route.startswith("/iam/v1/accessBindings/"):
-            row = self.bindings.get(resource)
+            if resource.endswith(":revoke"):
+                assert method == "POST" and body == {}
+                binding = resource.removesuffix(":revoke")
+                row = self.bindings[binding]
+                assert row["grantedByUserId"] == user and row["status"] == "ACTIVE"
+                revoked = {**row, "status": "REVOKED", "revokedByUserId": user,
+                           "revokedAt": "2026-12-01T01:09:23Z", "revocationReason": "REVOCATION_REASON_REVOKE"}
+                self.revoked[binding] = revoked
+                del self.bindings[binding]
+                if self.receipt == "binding":
+                    return self.completed({"@type": "type.googleapis.com/kaname.cloud.iam.v1.AccessBinding", **revoked})
+                if self.receipt == "minimal":
+                    return self.completed(EMPTY)
+                return self.completed({**EMPTY, "value": {}})
+            row = self.bindings.get(resource, self.revoked.get(resource))
             if row is None or row["grantedByUserId"] != user:
                 return DENIED
             if method == "GET":
@@ -323,15 +339,16 @@ class P12FixtureTest(unittest.TestCase):
         valid = self.api.grant(entries[3])
         with self.assertRaisesRegex(fixture.FixtureError, r"incomplete .*2/3.*unresolved slots 1"):
             fixture.cleanup_p12(front, entries, [correct, None, foreign, valid], unsettled=(1,), timeout=.25)
-        self.assertCountEqual(self.api.deleted, [correct, valid])
+        self.assertCountEqual(self.api.revoked, [correct, valid])
         self.assertEqual(set(self.api.bindings), {unknown, foreign})
 
     def test_cleanup_accepts_known_unissued_pairs_and_checks_read_back(self):
         front, entries = fixture.prepare_p12("unused", 3, "ArmAnchor", readers=2)
         grants = [self.api.grant(entries[0]), None, self.api.grant(entries[2])]
-        with self.assertRaisesRegex(fixture.FixtureError, "unambiguous measured binding"):
+        with self.assertRaises(fixture.P12CleanupError) as rejected:
             fixture.cleanup_p12(front, entries, [grants[0], grants[0], grants[2]])
-        self.assertEqual(self.api.deleted, [])
+        self.assertEqual(rejected.exception.cleanup["failures"], {"invalid_input": 1})
+        self.assertEqual(self.api.revoked, {})
         self.assertEqual(fixture.cleanup_p12(front, entries, grants), 2)
         self.assertEqual(self.api.bindings, {})
         self.assertEqual(fixture.cleanup_p12(front, entries, [None] * 3), 0)
@@ -341,30 +358,31 @@ class P12FixtureTest(unittest.TestCase):
     def test_swapped_receipts_cannot_delete_other_measured_pairs(self):
         front, entries = fixture.prepare_p12("unused", 2, "ArmAnchor", readers=2)
         grants = [self.api.grant(entry) for entry in entries]
-        with self.assertRaisesRegex(fixture.FixtureError, "confirmed deletions 0/2"):
+        with self.assertRaisesRegex(fixture.FixtureError, "confirmed revocations 0/2"):
             fixture.cleanup_p12(front, entries, reversed(grants), timeout=.1)
-        self.assertEqual(self.api.deleted, [])
+        self.assertEqual(self.api.revoked, {})
 
     def test_long_cleanup_renews_the_same_participants_between_complete_batches(self):
         clock = [1_800_000_000]
-        actual_delete = fixture._p12_delete
+        actual_revoke = fixture._p12_revoke
         actual_issue = self.api.bearer
         actual_list = fixture._list_bindings
-        delete_tokens, refresh_after, lists_after = [], [], []
+        revoke_tokens, refresh_after, lists_after = [], [], []
 
-        def delete(paced, entry, binding, deadline):
+        def revoke(paced, entry, binding, deadline):
             token = entry["owner_token"]
-            actual_delete(paced, entry, binding, deadline)
+            outcome = actual_revoke(paced, entry, binding, deadline)
             self.assertEqual(entry["owner_token"], token)
-            delete_tokens.append(token)
+            revoke_tokens.append(token)
             clock[0] += 75
+            return outcome
 
         def issue(*args):
-            refresh_after.append(len(self.api.deleted))
+            refresh_after.append(len(self.api.revoked))
             return actual_issue(*args)
 
         def list_bindings(*args):
-            lists_after.append(len(self.api.deleted))
+            lists_after.append(len(self.api.revoked))
             return actual_list(*args)
 
         with (patch.object(fixture.time, "time", lambda: clock[0]),
@@ -372,7 +390,7 @@ class P12FixtureTest(unittest.TestCase):
             front, entries = fixture.prepare_p12("unused", 13, "ArmAnchor")
             original = deepcopy(entries)
             grants = [self.api.grant(entry) for entry in entries]
-            with (patch.object(fixture, "_p12_delete", delete),
+            with (patch.object(fixture, "_p12_revoke", revoke),
                   patch.object(fixture.rights, "session_bearer", issue),
                   patch.object(fixture, "_list_bindings", list_bindings)):
                 self.assertEqual(fixture.cleanup_p12(front, entries, grants, workers=1), 13)
@@ -380,73 +398,75 @@ class P12FixtureTest(unittest.TestCase):
         self.assertTrue(refresh_after)
         self.assertTrue(all(after in (4, 8, 12, 13) for after in refresh_after))
         self.assertEqual(lists_after, [13])
-        self.assertEqual(delete_tokens[:4], [original[0]["owner_token"]] * 4)
-        self.assertNotEqual(delete_tokens[0], delete_tokens[-1])
-        self.assertEqual({self.api.tokens[token][0] for token in delete_tokens}, {original[0]["owner_id"]})
-        self.assertCountEqual(self.api.deleted, grants)
+        self.assertEqual(revoke_tokens[:4], [original[0]["owner_token"]] * 4)
+        self.assertNotEqual(revoke_tokens[0], revoke_tokens[-1])
+        self.assertEqual({self.api.tokens[token][0] for token in revoke_tokens}, {original[0]["owner_id"]})
+        self.assertCountEqual(self.api.revoked, grants)
 
     def test_renewal_waits_for_all_workers_in_the_previous_batch(self):
         clock = [1_800_000_000]
         barrier = Barrier(2, timeout=3)
         lock = Lock()
         active, renewals = set(), []
-        actual_delete, actual_issue = fixture._p12_delete, self.api.bearer
+        actual_revoke, actual_issue = fixture._p12_revoke, self.api.bearer
 
-        def delete(paced, entry, binding, deadline):
+        def revoke(paced, entry, binding, deadline):
             token = entry["owner_token"]
             concurrent = binding in grants[:8]
             with lock:
                 active.add(binding)
             if concurrent:
                 barrier.wait()
-            actual_delete(paced, entry, binding, deadline)
+            outcome = actual_revoke(paced, entry, binding, deadline)
             if concurrent:
                 barrier.wait()
             with lock:
                 self.assertEqual(entry["owner_token"], token)
                 active.remove(binding)
-                if binding in grants[:8] and len(self.api.deleted) == 8:
+                if binding in grants[:8] and len(self.api.revoked) == 8:
                     clock[0] = 1_800_000_301
+            return outcome
 
         def issue(*args):
             with lock:
                 self.assertFalse(active)
-                renewals.append(len(self.api.deleted))
+                renewals.append(len(self.api.revoked))
             return actual_issue(*args)
 
         with (patch.object(fixture.time, "time", lambda: clock[0]),
               patch.object(fixture.time, "monotonic", lambda: clock[0])):
             front, entries = fixture.prepare_p12("unused", 9, "ArmAnchor")
             grants = [self.api.grant(entry) for entry in entries]
-            with (patch.object(fixture, "_p12_delete", delete),
+            with (patch.object(fixture, "_p12_revoke", revoke),
                   patch.object(fixture.rights, "session_bearer", issue)):
                 self.assertEqual(fixture.cleanup_p12(front, entries, grants, workers=2), 9)
         self.assertEqual(renewals, [8, 8])
 
     def test_cleanup_stops_when_common_bearer_reserve_cannot_be_renewed(self):
         clock = [1_800_000_000]
-        actual_delete = fixture._p12_delete
+        actual_revoke = fixture._p12_revoke
 
-        def delete(*args):
-            actual_delete(*args)
+        def revoke(*args):
+            outcome = actual_revoke(*args)
             clock[0] += 75
             self.api.token_lifetime = 599
+            return outcome
 
         with (patch.object(fixture.time, "time", lambda: clock[0]),
               patch.object(fixture.time, "monotonic", lambda: clock[0])):
             front, entries = fixture.prepare_p12("unused", 5, "ArmAnchor")
             original = deepcopy(entries)
             grants = [self.api.grant(entry) for entry in entries]
-            with (patch.object(fixture, "_p12_delete", delete),
+            with (patch.object(fixture, "_p12_revoke", revoke),
                   patch.object(fixture, "_list_bindings") as list_bindings,
-                  self.assertRaisesRegex(fixture.FixtureError, "confirmed deletions 4/5.*authorization unverified")):
+                  self.assertRaisesRegex(fixture.FixtureError, "confirmed revocations 4/5.*authorization unverified")):
                 fixture.cleanup_p12(front, entries, grants, workers=1)
             list_bindings.assert_not_called()
         self.assertEqual(entries, original)
-        self.assertCountEqual(self.api.deleted, grants[:4])
+        self.assertCountEqual(self.api.revoked, grants[:4])
         self.assertEqual(set(self.api.bindings), {grants[4]})
 
-    def test_cleanup_does_not_count_a_deleted_row_with_a_lost_receipt(self):
+    def test_cleanup_does_not_count_a_revoked_row_with_a_lost_receipt(self):
         front, entries = fixture.prepare_p12("unused", 2, "ArmAnchor")
         grants = [self.api.grant(entry) for entry in entries]
         dispatch = self.api.dispatch
@@ -454,7 +474,7 @@ class P12FixtureTest(unittest.TestCase):
 
         def lose_receipt(method, path, token, body):
             status, row = dispatch(method, path, token, body)
-            if method == "DELETE" and path.endswith(grants[0]):
+            if method == "POST" and path.endswith(grants[0] + ":revoke"):
                 lost.add(row["id"])
             if path.startswith("/operations/") and row.get("id") in lost:
                 return status, {"id": row["id"], "done": True}
@@ -462,19 +482,19 @@ class P12FixtureTest(unittest.TestCase):
 
         with (patch.object(self.api, "dispatch", lose_receipt),
               patch.object(fixture, "_list_bindings") as list_bindings,
-              self.assertRaisesRegex(fixture.FixtureError, "confirmed deletions 1/2")):
+              self.assertRaisesRegex(fixture.FixtureError, "confirmed revocations 1/2")):
             fixture.cleanup_p12(front, entries, grants)
         list_bindings.assert_not_called()
-        self.assertCountEqual(self.api.deleted, grants)
+        self.assertCountEqual(self.api.revoked, grants)
 
-    def test_unsettled_slot_cannot_license_deletion_with_an_id(self):
+    def test_unsettled_slot_cannot_license_revocation_with_an_id(self):
         front, entries = fixture.prepare_p12("unused", 2, "ArmAnchor")
         grants = [self.api.grant(entry) for entry in entries]
         with (patch.object(fixture, "_list_bindings") as list_bindings,
-              self.assertRaisesRegex(fixture.FixtureError, "confirmed deletions 1/2.*unresolved slots 1")):
+              self.assertRaisesRegex(fixture.FixtureError, "confirmed revocations 1/2.*unresolved slots 1")):
             fixture.cleanup_p12(front, entries, grants, unsettled=(0,))
         list_bindings.assert_not_called()
-        self.assertEqual(self.api.deleted, [grants[1]])
+        self.assertEqual(list(self.api.revoked), [grants[1]])
         self.assertEqual(set(self.api.bindings), {grants[0]})
 
     def test_rejected_plan_and_expired_preparation_are_incomplete(self):
@@ -487,6 +507,89 @@ class P12FixtureTest(unittest.TestCase):
         with self.assertRaisesRegex(fixture.FixtureError, "required P12 lifetime"):
             fixture.prepare_p12("unused", 3, "ArmAnchor", min_token_seconds=300)
         self.assertEqual(self.api.projects, {})
+
+    def test_explicit_revocation_requires_both_the_receipt_and_owner_read(self):
+        for style in ("wrapped", "minimal", "binding"):
+            with self.subTest(style=style):
+                self.api.receipt = style
+                front, entries = fixture.prepare_p12("unused", 1, "ArmNames")
+                grant = self.api.grant(entries[0])
+                self.assertEqual(fixture.cleanup_p12(front, entries, [grant]), 1)
+                self.assertEqual(self.api.revoked[grant]["revokedByUserId"], entries[0]["owner_id"])
+                self.assertEqual(self.api.deleted, [])
+
+    def test_stalled_revocation_keeps_the_local_deadline_and_allows_the_next_batch(self):
+        front, entries = fixture.prepare_p12("unused", 5, "ArmAnchor")
+        grants = [self.api.grant(entry) for entry in entries]
+        clock = [100.0]
+        dispatch = self.api.dispatch
+        sent, pending = [], set()
+
+        def stall_first(method, path, token, body):
+            status, doc = dispatch(method, path, token, body)
+            if method == "POST" and path.endswith(":revoke"):
+                sent.append(path.split("/")[-1].removesuffix(":revoke"))
+                if sent[-1] == grants[0]:
+                    pending.add(doc["id"])
+            if path.startswith("/operations/") and doc["id"] in pending:
+                return 200, {"id": doc["id"], "done": False}
+            return status, doc
+
+        def advance(seconds):
+            clock[0] += seconds
+
+        with (patch.object(self.api, "dispatch", stall_first),
+              patch.object(fixture.time, "monotonic", lambda: clock[0]),
+              patch.object(fixture.time, "sleep", advance),
+              self.assertRaises(fixture.P12CleanupError) as failure):
+            fixture.cleanup_p12(front, entries, grants, timeout=240, workers=1)
+        self.assertEqual(sent, grants)
+        self.assertAlmostEqual(clock[0] - 100, fixture.SETUP_TIMEOUT, delta=fixture.rights.POLL_SECONDS)
+        self.assertEqual(failure.exception.cleanup["failures"], {"revoke_operation": 1})
+        self.assertEqual(failure.exception.cleanup["confirmed_revocations"], 4)
+
+    def test_revocation_rejects_ambiguous_receipts_and_inexact_owner_reads(self):
+        dispatch = self.api.dispatch
+        faults = (
+            ("receipt", {**EMPTY, "value": {"unexpected": True}}),
+            ("receipt", {"@type": "type.googleapis.com/kaname.cloud.iam.v1.AccessBinding"}),
+            ("owner", {"status": "ACTIVE"}), ("owner", {"revokedByUserId": "unrelated"}),
+            ("owner", {"revokedAt": ""}), ("owner", {"revocationReason": "REVOCATION_REASON_EXPIRE"}),
+            ("owner", {"roleId": "unrelated"}), ("owner", {"subjects": []}),
+        )
+        for phase, fields in faults:
+            with self.subTest(phase=phase, keys=sorted(fields)):
+                front, entries = fixture.prepare_p12("unused", 1, "ArmAnchor")
+                grant = self.api.grant(entries[0])
+
+                def corrupt(method, path, token, body):
+                    status, doc = dispatch(method, path, token, body)
+                    if phase == "receipt" and path.startswith("/operations/"):
+                        return status, {**doc, "response": fields}
+                    if phase == "owner" and path.endswith(grant) and grant in self.api.revoked:
+                        return status, {**doc, **fields}
+                    return status, doc
+
+                with (patch.object(self.api, "dispatch", corrupt),
+                      self.assertRaises(fixture.P12CleanupError) as failed):
+                    fixture.cleanup_p12(front, entries, [grant])
+                outcome = failed.exception.cleanup
+                self.assertEqual(outcome["confirmed_revocations"], 0)
+                category = "revoke_receipt" if phase == "receipt" else "revoked_binding_mismatch"
+                self.assertEqual(outcome["failures"][category], 1)
+                self.assertNotIn(grant, str(outcome))
+                self.assertEqual(self.api.deleted, [])
+
+    def test_revoked_receipt_does_not_hide_a_still_readable_project(self):
+        front, entries = fixture.prepare_p12("unused", 1, "ArmNames")
+        grant = self.api.grant(entries[0])
+        self.api.fault = "denial"
+        with self.assertRaises(fixture.P12CleanupError) as failed:
+            fixture.cleanup_p12(front, entries, [grant], timeout=.3)
+        outcome = failed.exception.cleanup
+        self.assertEqual(outcome["confirmed_revocations"], 1)
+        self.assertEqual(outcome["unverified_pairs"], 1)
+        self.assertEqual(outcome["failures"]["recipient_project"], 1)
 
     def test_legacy_fixture_and_legacy_cleanup_keep_their_call_shapes(self):
         def token_for(front, lane, mailbox, env, email, level):

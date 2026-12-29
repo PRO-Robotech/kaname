@@ -373,6 +373,40 @@ class ExperimentTests(unittest.TestCase):
             self.assertIn("binding_probe_fixture.py", files)
             self.assertIn("binding-rights.py", files)
 
+    def test_cleanup_failure_is_incomplete_and_keeps_only_named_counts(self):
+        failure = pilot_fixture.P12CleanupError(12, 14, 1, 2, 3, {"revoke_operation": 1})
+        failure.cleanup.update({"unexpected": "private", "unverified_roles": False})
+        failure.cleanup["failures"].update({"private": 11, "owner_project": "private", "role_list": -1})
+        with TemporaryDirectory() as folder, patch.dict(os.environ, GITHUB_SHA="b" * 40):
+            directory = Path(folder)
+            with patch.object(p12, "experiment", side_effect=failure):
+                p12.serve(directory, p12.Plan.parse("Gen1/ArmNames/1/short/0.25/0"), 8, 1)
+            raw = (directory / "report.json").read_text()
+            self.assertNotIn("private", raw)
+            report = json.loads(raw)
+            self.assertEqual(report["status"], "incomplete")
+            self.assertEqual(report["cleanup_failure"], {
+                "confirmed_revocations": 12, "expected_revocations": 14, "unresolved_slots": 1,
+                "unverified_pairs": 3, "failures": {"revoke_operation": 1},
+            })
+
+    def test_topology_restore_failure_preserves_sanitized_revocation_counts(self):
+        def fail(*_):
+            try:
+                raise pilot_fixture.P12CleanupError(1, 2, 0, 2, 2, {"authorization": 1})
+            finally:
+                raise p12.InvalidRun("restore") from None
+
+        with TemporaryDirectory() as folder, patch.dict(os.environ, GITHUB_SHA="b" * 40):
+            directory = Path(folder)
+            with patch.object(p12, "experiment", side_effect=fail):
+                p12.serve(directory, p12.Plan.parse("Gen1/ArmNames/1/short/0.25/0"), 8, 1)
+            report = json.loads((directory / "report.json").read_text())
+            self.assertEqual(report["failure"], "restore")
+            self.assertEqual(report["status"], "incomplete")
+            self.assertFalse(report["restored"])
+            self.assertEqual(report["cleanup_failure"]["failures"], {"authorization": 1})
+
     def test_failure_collects_only_valid_numeric_operation_codes(self):
         from_fixture = pilot_fixture.rights
         failure = from_fixture.OperationFailed("private", 200, 200, 10, True)

@@ -20,7 +20,7 @@ import time
 
 from binding_p12_capture import TimingCapture
 from binding_p12_timing import verify_timings
-from binding_probe_fixture import cleanup_p12, prepare_p12, refresh_p12, rights
+from binding_probe_fixture import P12_CLEANUP_FAILURES, P12CleanupError, cleanup_p12, prepare_p12, refresh_p12, rights
 from binding_probe_stats import NS
 
 
@@ -448,8 +448,8 @@ class Series:
     def cleanup(self, deadline):
         if not self.entries:
             return
-        # Only delete grants from exact successful receipts of this run.
-        refresh_p12(self.front, self.entries, min_token_seconds=600)
+        # cleanup_p12 renews the original authorizations inside the same
+        # deadline before each batch, including the first one.
         removed = cleanup_p12(self.front, self.entries, self.ids, unsettled=self.unsettled,
                               timeout=min(1500, deadline - time.monotonic()))
         self.report["revoked"] = removed
@@ -619,6 +619,20 @@ def record_failure(report, error):
     seen, frames = set(), []
     while error is not None and id(error) not in seen and len(seen) < 6:
         seen.add(id(error))
+        if isinstance(error, P12CleanupError) and "cleanup_failure" not in report:
+            # Copy only non-negative counts for known stages, even if a
+            # nested error supplies extra data. Never publish fixture values.
+            counts = error.cleanup
+            keys = ("confirmed_revocations", "expected_revocations", "unresolved_slots",
+                    "unverified_roles", "unverified_pairs")
+            if isinstance(counts, dict) and isinstance(counts.get("failures"), dict):
+                def numeric(source, fields):
+                    return {k: source[k] for k in fields if type(source.get(k)) is int and source[k] >= 0}
+
+                report["cleanup_failure"] = {
+                    **numeric(counts, keys),
+                    "failures": numeric(counts["failures"], sorted(P12_CLEANUP_FAILURES)),
+                }
         if isinstance(error, rights.OperationFailed) and "operation_failure" not in report:
             # OperationFailed bounds HTTP and gRPC codes at construction.
             report["operation_failure"] = {
@@ -643,6 +657,7 @@ def serve(directory, plan, run, attempt):
         experiment(directory, plan, report)
     except InvalidRun as exc:
         report["failure"] = str(exc)
+        record_failure(report, exc)
     except Exception as exc:
         report["failure"] = "experiment_failed"
         record_failure(report, exc)

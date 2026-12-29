@@ -71,6 +71,8 @@ def failure_fields(error):
         ):
             if type(value) is int and low <= value <= high:
                 fields.append(f"{name}={value}")
+        if error.rpc_status == 10:
+            fields.append("serialization_conflict=" + ("true" if error.serialization_conflict is True else "false"))
         return " ".join(fields)
     if isinstance(error, ProofFailed):
         status = error.http_status
@@ -213,15 +215,23 @@ def check_binding(row, ids, owner, status):
 def create_fixture(front, lane, mailbox, run, client):
     with failure_stage("actors"):
         owner, owned = new_actor(front, lane, mailbox, client, run, "owner")
+    with failure_stage("accounts"):
+        account = rights.owned_account(owned)
+        require(rights.resource_id(account, "acc"), "The owner account must have a valid identity")
+        bearer = owner["token"]
+    # Create this account-scoped role before the fixture starts unrelated
+    # projection work for other people, their membership and their projects.
+    with failure_stage("role"):
+        role = probe._role(front, account, bearer, run)
+    with failure_stage("actors"):
         member, _ = new_actor(front, lane, mailbox, client, run, "member")
         outsider, other = new_actor(front, lane, mailbox, client, run, "foreign")
     with failure_stage("accounts"):
         require(len({owner["user"], member["user"], outsider["user"]}) == 3,
                 "Synthetic identities must be distinct")
-        account, foreign_account = rights.owned_account(owned), rights.owned_account(other)
-        require(rights.resource_id(account, "acc") and rights.resource_id(foreign_account, "acc")
-                and account != foreign_account, "Synthetic owner accounts must be distinct")
-        bearer = owner["token"]
+        foreign_account = rights.owned_account(other)
+        require(rights.resource_id(foreign_account, "acc") and account != foreign_account,
+                "Synthetic owner accounts must be distinct")
     with failure_stage("membership"):
         probe._active_membership(front, bearer, account, member["user"], email_for(run, "member"))
     with failure_stage("projects"):
@@ -234,8 +244,6 @@ def create_fixture(front, lane, mailbox, run, client):
              "projects": [target, sibling, foreign]}
     with failure_stage("baseline-access"):
         observe_access(front, state, False)
-    with failure_stage("role"):
-        role = probe._role(front, account, bearer, run)
     with failure_stage("grant-create"):
         ids = {"account": account, "project": target["id"], "role": role, "member": member["user"]}
         body = grant_body(ids)

@@ -218,10 +218,18 @@ func testManagedUpHandoff(t *testing.T, newDB func(*testing.T) string) {
 		require.NoError(t, waiter.QueryRow(t.Context(), `SELECT pg_catalog.pg_try_advisory_lock($1::integer,$2::integer)`,
 			managedUpLockNamespace, managedUpInitLock).Scan(&acquired))
 		require.False(t, acquired, "parent must still exclude another initializer after child exits")
-		require.NoError(t, parent.Close(t.Context()))
-		require.NoError(t, waiter.QueryRow(t.Context(), `SELECT pg_catalog.pg_try_advisory_lock($1::integer,$2::integer)`,
+
+		// Close can return before PostgreSQL releases the parent's session lock.
+		// Wait for INIT in autocommit so this probe releases it before the next try.
+		ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+		defer cancel()
+		require.NoError(t, parent.Close(ctx))
+		_, err := waiter.Exec(ctx, `SELECT pg_catalog.pg_advisory_xact_lock($1::integer,$2::integer)`,
+			managedUpLockNamespace, managedUpInitLock)
+		require.NoError(t, err, "INIT must be released after the parent connection closes")
+		require.NoError(t, waiter.QueryRow(ctx, `SELECT pg_catalog.pg_try_advisory_lock($1::integer,$2::integer)`,
 			managedUpLockNamespace, managedUpInitLock).Scan(&acquired))
-		require.True(t, acquired)
+		require.True(t, acquired, "another initializer must acquire INIT after the parent exits")
 	})
 
 	t.Run("a foreign prefix cannot be checkpointed by the next managed commit", func(t *testing.T) {

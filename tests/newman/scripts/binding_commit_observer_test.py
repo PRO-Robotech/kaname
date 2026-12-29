@@ -140,7 +140,7 @@ trace() {
   [[ "$*" != "$fail_at" ]]
 }
 binding_setup() { :; }
-binding_scale() { trace "scale $*"; }
+binding_scale() { trace "scale $*" || return 1; binding_stages+=("$1"); }
 binding_quota_start() { :; }
 binding_quota_signal() { :; }
 binding_quota_wait() { trace "quota $*"; }
@@ -180,7 +180,14 @@ binding_active() {
 mktemp() {
   mkdir -- "$work/private" && printf '%s\n' "$work/private"
 }
-jq() { printf '[]\n'; }
+jq() {
+  # Consume the complete pipeline like jq -s. Exiting before printf writes
+  # can signal SIGPIPE to the producer and fail an otherwise valid run.
+  local -a stages
+  mapfile -t stages
+  [[ "$*" = '-s .' && "${stages[*]}" = '1 3 5 3 1' ]] || return 1
+  printf '[1,3,5,3,1]\n'
+}
 # A missing stub must fail without calling the actual stand.
 python3() { return 99; }
 kubectl() { return 99; }
@@ -197,7 +204,7 @@ binding_distribution synthetic-environment
 
     def test_attach_after_preparation_and_remove_before_further_changes(self):
         result, events, started = self.run_distribution()
-        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.returncode, 0, (result.stderr, events))
         self.assertTrue(started)
         expected = [
             "active start-census", "scale 3", "clients-prepare", "direct-prepare", "rights prepare", "quota before-replacement",

@@ -115,6 +115,10 @@ class TargetProjectTest(unittest.TestCase):
             ("projects", "timeout", api, "create_project", TimeoutError(UNSAFE_TEXT)),
             ("baseline-access", "check http=500", api, "observe_access",
              api.ProofFailed(UNSAFE_TEXT, http_status=500)),
+            ("role", "operation accept_http=200 poll_http=200 rpc_status=10 serialization_conflict=true",
+             api.probe, "_role", api.rights.OperationFailed(UNSAFE_TEXT, 200, 200, 10, True)),
+            ("role", "operation accept_http=200 poll_http=200 rpc_status=10 serialization_conflict=false",
+             api.probe, "_role", api.rights.OperationFailed(UNSAFE_TEXT, 200, 200, 10, False)),
             ("role", "check", api.probe, "_role", api.rights.CheckFailed(UNSAFE_TEXT)),
             ("grant-create", "operation", api.rights, "create",
              api.rights.OperationFailed(UNSAFE_TEXT, 600, UNSAFE_TEXT, 17, False)),
@@ -185,7 +189,9 @@ class TargetProjectTest(unittest.TestCase):
 
     def test_revocation_failure_reports_last_required_step_without_retrying(self):
         for stage, expected, receipt, stale_access in (
-            ("revoke-operation", "kind=operation accept_http=200 poll_http=200 rpc_status=10",
+            ("revoke-operation", "kind=operation accept_http=200 poll_http=200 rpc_status=10 serialization_conflict=true",
+             {"error": {"code": 10, "message": api.rights.SERIALIZATION_CONFLICT_TERMINAL_TEXT}}, False),
+            ("revoke-operation", "kind=operation accept_http=200 poll_http=200 rpc_status=10 serialization_conflict=false",
              {"error": {"code": 10, "message": UNSAFE_TEXT}}, False),
             ("revoke-receipt", "kind=check", {"response": {"@type": UNSAFE_TEXT}}, False),
             ("revoked-binding", "kind=check", {"response": api.EMPTY_RECEIPT}, False),
@@ -228,6 +234,12 @@ class TargetProjectTest(unittest.TestCase):
         owner_identity = {"accounts": [{"accountId": FIXTURE["account"], "roles": ["owner"]}]}
         foreign_identity = {"accounts": [{"accountId": FOREIGN["accountId"], "roles": ["owner"]}]}
 
+        def create_role(_front, account, bearer, run):
+            self.assertEqual(new_actor.call_count, 1)
+            membership.assert_not_called()
+            self.assertEqual((account, bearer, run), (FIXTURE["account"], OWNER["token"], RUN))
+            return FIXTURE["role"]
+
         def create_grant(_front, collection, bearer, body, query, expected, _timeout):
             self.assertEqual((collection, bearer), ("accessBindings", OWNER["token"]))
             self.assertEqual(body, {
@@ -243,11 +255,12 @@ class TargetProjectTest(unittest.TestCase):
         with patch.object(api, "new_actor", side_effect=((OWNER, owner_identity), (MEMBER, {}),
                                                          (OUTSIDER, foreign_identity))) as new_actor, \
              patch.object(api.probe, "_active_membership") as membership, \
-             patch.object(api.probe, "_role", return_value=FIXTURE["role"]), \
+             patch.object(api.probe, "_role", side_effect=create_role) as role, \
              patch.object(api, "create_project", side_effect=(TARGET, SIBLING, FOREIGN)), \
              patch.object(api.rights, "create", side_effect=create_grant):
             state = api.create_fixture(front, "lane", "mailbox", RUN, "public-client")
         self.assertEqual([call.args[-1] for call in new_actor.call_args_list], ["owner", "member", "foreign"])
+        role.assert_called_once()
         membership.assert_called_once_with(front, OWNER["token"], FIXTURE["account"], FIXTURE["member"],
                                            api.email_for(RUN, "member"))
         self.assertEqual(state, STATE)
