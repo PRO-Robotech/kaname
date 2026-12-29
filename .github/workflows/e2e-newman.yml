@@ -2591,11 +2591,10 @@ jobs:
           go test -short -count=1 -v ./cmd/kaname -run '^TestActiveActiveInventoryCoversRuntimeWiring$' \
             | tee "$RUNNER_TEMP/kaname-active-active-inventory.log"
           grep -Fq -- '--- PASS: TestActiveActiveInventoryCoversRuntimeWiring (' "$RUNNER_TEMP/kaname-active-active-inventory.log"
-          effects=(TestBundleProjectionIncludesTransitiveCatalogRows TestDeriveMatchesMarshalPerEffect TestDeriveOwnsConstraintCopies
-                   TestFullMeasurementReadonlyBoundary)
+          effects=(TestBundleProjectionIncludesTransitiveCatalogRows TestDeriveMatchesMarshalPerEffect TestDeriveOwnsConstraintCopies)
           effect_pattern=$(IFS='|'; echo "${effects[*]}")
           effect_log="$RUNNER_TEMP/kaname-grant-effects.log"
-          go test -short -count=1 -v ./internal/granteffect ./internal/repo/kaname/pg -run "^($effect_pattern)$" | tee "$effect_log"
+          go test -short -count=1 -v ./internal/granteffect -run "^($effect_pattern)$" | tee "$effect_log"
           for name in "${effects[@]}"; do
             grep -Fq -- "--- PASS: $name (" "$effect_log"
           done
@@ -2629,7 +2628,7 @@ jobs:
           done
           if grep -Fq -- '--- SKIP:' "$seed_log"; then exit 1; fi
           cases=(TestBindingWorkActiveActive TestBindingWorkersActiveActive TestBindingStartupSharesRecentCensus
-                 TestBindingFailedOriginHandoff
+                 TestBindingFailedOriginHandoff TestFullMeasurementReadonlyBoundary
                  TestBindingStageRetryLimits TestBindingStageClaimRetryUsesOneSlot TestBindingStageRetryWaitsWithoutConnection
                  TestBindingWorkersIndependentSnapshots TestBindingGroupClaimOrder TestBindingGroupPublicationProgress
                  TestBindingPassPollingUsesIndexedPendingMember

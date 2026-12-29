@@ -104,8 +104,11 @@ def sample(site, endpoints, fronts, entries, resources, rate):
                                    before_send=lambda: resources.start(deadline=time.monotonic() + 15))
             end = start + round(len(entries) * NS / rate)
             # The last response may arrive before the end of the offered window.
-            time.sleep(max(0, (end - time.monotonic_ns()) / NS))
+            after_replies = time.monotonic_ns()
+            time.sleep(max(0, (end - after_replies) / NS))
+            drain_started = time.monotonic_ns()
             monitor.drain(rows, timeout=90)
+            drain_ms = (time.monotonic_ns() - drain_started) / 1e6
         observed = monitor.observations
         ids_match = (len(receipts) == len(entries) and receipts == observed.binding_ids
                      and all(bool(identifier) == ("receipt" in row) for identifier, row in zip(receipts, rows)))
@@ -113,9 +116,28 @@ def sample(site, endpoints, fronts, entries, resources, rate):
         telemetry = resources.finish(start, end, deadline=time.monotonic() + 20, binding_ids=ids)
         step = measure_step(rate=rate, window_start_ns=start, rows=rows, states=observed.states,
                             replicas=len(fronts), offered=len(entries), monitor_ok=not monitor.error and ids_match)
+        confirmed = []
+        for index, row in enumerate(rows):
+            if "receipt" not in row:
+                continue
+            state = {}
+            if (index < len(receipts) and index < len(observed.binding_ids) and receipts[index]
+                    and receipts[index] == observed.binding_ids[index]):
+                state = observed.states[index]
+            confirmed.append(state)
+        # Additive diagnostics in binding_creation schema v1. The verdict
+        # still uses the original monitor, receipt and timing checks.
+        observation = {
+            "interruption": monitor.observation_error,
+            "stop_error": monitor.stop_error,
+            "drain_ms": drain_ms,
+            "snapshot_after_replies": observed.previous is not None and observed.previous >= after_replies,
+            "confirmed_without_ledger": sum("ledger" not in state for state in confirmed),
+            "confirmed_without_object": sum("object" not in state for state in confirmed),
+        }
         step.update({"rate": rate, "monitor_samples": observed.count,
                      "max_query_ms": observed.max_query_ns / 1e6, "receipt_ids_match": ids_match,
-                     "resources": telemetry})
+                     "observation": observation, "resources": telemetry})
         if telemetry["topology"] != "stable" or not all(
                 row["route"] == index % len(fronts) for index, row in enumerate(rows)):
             step.update({"status": "invalid", "pass": False, "stop": True, "reason": "topology"})

@@ -90,12 +90,64 @@ binding_scale() {
   stamp "Confirmed $count ready API replicas and their HTTPS endpoints"
 }
 
+binding_registration_timing_follow() {
+  [[ ${KANAME_BINDING_COLLECT_PERFORMANCE_DIAGNOSTICS:-} = true ]] || return 0
+  local pod slot
+  for pod in "$@"; do
+    [[ $pod =~ ^kaname-api-[a-z0-9]+-[a-z0-9]+$ && -z ${binding_timing_seen[$pod]:-} ]] || continue
+    slot=$((${#binding_timing_pids[@]} + 1))
+    ((slot <= 4)) || break
+    binding_timing_seen[$pod]=1
+    # Consume pod logs through a pipe. Only the bounded numeric summary goes
+    # into the private fixture directory and then the existing CI step log.
+    python3 -B "$fixtures/binding_registration_timing.py" "$binding_start" "$binding_duration" "$slot" \
+      "$binding_private/timing-stop" kubectl --context "kind-$cluster" --kubeconfig "$config" -n kaname \
+      logs "$pod" -c kaname > "$binding_private/timing-$slot.json" 2>/dev/null &
+    binding_timing_pids[slot]=$!
+  done
+}
+
+binding_registration_timing_finish() {
+  [[ ${KANAME_BINDING_COLLECT_PERFORMANCE_DIAGNOSTICS:-} = true && $binding_timing_reported = 0 ]] || return 0
+  local slot pid running
+  local -a completed=()
+  if ((${#binding_timing_pids[@]} == 0)); then
+    binding_timing_reported=1
+    printf '%s\n' '{"registration_timing":{"coverage":"best_effort","state":"not_started"}}'
+    return 0
+  fi
+  if ! { : > "$binding_private/timing-stop"; } 2>/dev/null; then
+    running=$(jobs -pr)
+    for slot in "${!binding_timing_pids[@]}"; do
+      pid=${binding_timing_pids[$slot]}
+      # The job table also covers a newly forked collector before stdout is
+      # redirected. A collector that closed already only needs the wait below.
+      if binding_process_live "$pid" "$binding_private/timing-$slot.json" ||
+        [[ $'\n'$running$'\n' == *$'\n'"$pid"$'\n'* ]]; then
+        kill -TERM "$pid" 2>/dev/null || true
+      fi
+    done
+  fi
+  for slot in "${!binding_timing_pids[@]}"; do
+    if wait "${binding_timing_pids[$slot]}" 2>/dev/null; then completed[slot]=1; fi
+  done
+  # If TERM interrupted a wait, the EXIT trap can still stop and reap peers.
+  binding_timing_reported=1
+  for slot in "${!binding_timing_pids[@]}"; do
+    if [[ ${completed[$slot]:-0} = 1 && -s $binding_private/timing-$slot.json ]]; then
+      cat -- "$binding_private/timing-$slot.json" 2>/dev/null && continue
+    fi
+    printf '{"registration_timing":{"coverage":"best_effort","replica":%d,"state":"unavailable"}}\n' "$slot"
+  done
+}
+
 binding_distribution_cleanup() {
   local status=$1 pid
   trap - EXIT INT TERM
   # TERM can reach a newly forked helper before Bash resets its traps.
   # Only the shell owning the window may stop its peers or restore replicas.
   [[ $BASHPID == "$binding_distribution_owner" ]] || exit "$status"
+  binding_registration_timing_finish || true
   for pid in "$binding_observer" "$binding_rights" "$binding_direct"; do
     if [[ -n $pid ]]; then kill "$pid" 2>/dev/null || true; fi
   done
@@ -112,6 +164,7 @@ binding_distribution_cleanup() {
     if [[ -n $pid ]]; then wait "$pid" 2>/dev/null || true; fi
   done
   if [[ -n $binding_private ]]; then
+    rm -f -- "$binding_private"/timing-*.json "$binding_private/timing-stop" || true
     rm -f -- "$binding_private/selector.json" || status=1
     rmdir -- "$binding_private" || status=1
   fi
@@ -324,8 +377,9 @@ binding_distribution() (
   local environment=$1 pki="$work/binding-pki"
   local binding_replicas=1 binding_needs_restore=0 binding_census=0 binding_port binding_observer='' binding_rights='' binding_direct=''
   local binding_quota_pid='' binding_quota_control='' replacement count phase client_status=0
-  local -a binding_pods=() binding_stages=() replacement_pods=()
-  local -A binding_forwards=()
+  local binding_timing_reported=0
+  local -a binding_pods=() binding_stages=() replacement_pods=() binding_timing_pids=()
+  local -A binding_forwards=() binding_timing_seen=()
   binding_setup || exit 1
   for count in 1 3 5; do
     [[ -s $work/binding-trials-$count.json && -s $work/binding-rate-$count.json ]] || exit 1
@@ -361,6 +415,7 @@ binding_distribution() (
   # Role.Create checks the audit outbox INSERT triggers during rights setup.
   binding_active start-commit-observer || exit 1
   binding_clients_start || exit 1
+  binding_registration_timing_follow "${binding_pods[@]}" || true
   printf '%s\n' "$binding_start" > "$work/binding-start.tmp" || exit 1
   mv -- "$work/binding-start.tmp" "$work/binding-start" || exit 1
   binding_active observe "$binding_start" &
@@ -372,6 +427,7 @@ binding_distribution() (
   replacement=$(binding_active interrupt) || exit 1
   mapfile -t replacement_pods <<< "$replacement"
   [[ ${#replacement_pods[@]} = 3 ]] || exit 1
+  binding_registration_timing_follow "${replacement_pods[@]}" || true
   binding_probe_pods --replacement "${replacement_pods[@]}" > "$work/binding-probe-replacement.json" || exit 1
   binding_quota_signal after-replacement || exit 1
   wait "$binding_direct" || exit 1
@@ -384,6 +440,7 @@ binding_distribution() (
   binding_active registration-commits || exit 1
   binding_clients_merge || exit 1
   binding_active stop-commit-observer || exit 1
+  binding_registration_timing_finish || true
   ((client_status == 0)) || exit "$client_status"
   binding_quota_wait after-replacement || exit 1
   binding_pods=("${replacement_pods[@]}")

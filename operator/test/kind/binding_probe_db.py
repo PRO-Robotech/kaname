@@ -206,12 +206,27 @@ class Monitor:
         else:
             self.prepared = prepare_sql(entries)
         self.stop = threading.Event()
-        self.error = None
+        self.observation_error = None
+        self._last_observation_error = None
+        self.stop_error = None
+        self._error_lock = threading.Lock()
         self.command = list(site.database_command())
         options = [i for i, arg in enumerate(self.command) if arg.startswith("PGOPTIONS=")]
         if len(options) != 1:
             raise ObservationError("Missing database options")
         self.command[options[0]] = "PGOPTIONS=-c default_transaction_read_only=on -c statement_timeout=3000"
+
+    @property
+    def error(self):
+        """Preserve the original overall verdict and its diagnostic precedence."""
+        return self.stop_error or self._last_observation_error
+
+    def _interrupt(self, reason):
+        # The polling thread and the drain caller can fail concurrently.
+        with self._error_lock:
+            if self.observation_error is None:
+                self.observation_error = reason
+            self._last_observation_error = reason
 
     def __enter__(self):
         self.process = subprocess.Popen(self.command, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
@@ -374,7 +389,7 @@ class Monitor:
                 committed = all("binding" in s for s in self.observations.states)
                 self.stop.wait(.016 if committed else POLL_INTERVAL)
         except (ObservationError, OSError, ValueError, RecursionError):
-            self.error = "database_observation_failed"
+            self._interrupt("database_observation_failed")
             self.stop.set()
 
     def _drain_window(self, rows, timeout):
@@ -384,7 +399,7 @@ class Monitor:
         if self.error:
             return
         if self.thread.is_alive():
-            self.error = "database_drain_timeout"
+            self._interrupt("database_drain_timeout")
             return
         try:
             if self._schedule is None or len(rows) != len(self._values):
@@ -403,12 +418,12 @@ class Monitor:
                 if pending:
                     time.sleep(min(.01, max(0, deadline - time.monotonic())))
             if pending or time.monotonic() >= deadline:
-                self.error = "database_drain_timeout"
+                self._interrupt("database_drain_timeout")
                 return
             if needs_final_sweep:
                 self._sweep(indices, deadline)
             if time.monotonic() >= deadline:
-                self.error = "database_drain_timeout"
+                self._interrupt("database_drain_timeout")
                 return
             for index, row in enumerate(rows):
                 binding = self.observations.states[index].get("binding")
@@ -416,8 +431,8 @@ class Monitor:
                     raise ObservationError("Binding effect contradicts its HTTP outcome")
             self._final_verified = True
         except (ObservationError, OSError, ValueError, RecursionError):
-            self.error = ("database_drain_timeout" if time.monotonic() >= deadline
-                          else "database_observation_failed")
+            self._interrupt("database_drain_timeout" if time.monotonic() >= deadline
+                            else "database_observation_failed")
 
     def drain(self, rows, timeout):
         if self.long_series:
@@ -435,7 +450,7 @@ class Monitor:
                    for row, state in zip(rows, self.observations.states, strict=True)):
                 return
             if time.monotonic() >= deadline:
-                self.error = "database_drain_timeout"
+                self._interrupt("database_drain_timeout")
                 return
             self.stop.wait(.01)
 
@@ -460,6 +475,6 @@ class Monitor:
         finally:
             self._close()
         if self.thread.is_alive() or self.process.returncode:
-            self.error = "database_observer_stopped"
+            self.stop_error = "database_observer_stopped"
         elif self.long_series and not self._final_verified and self.error is None:
-            self.error = "database_observation_failed"
+            self._interrupt("database_observation_failed")

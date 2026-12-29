@@ -173,6 +173,55 @@ class DatabaseTest(unittest.TestCase):
         statement = db.prepare_sql(rows) + "\nEXECUTE probe;\n"
         self.assertLessEqual(len(statement.encode("ascii")), db.MAX_MESSAGE_BYTES)
 
+    def test_poll_and_drain_interruption_order_keeps_first_code_and_legacy_reason(self):
+        poll_error = "database_observation_failed"
+        timeout = "database_drain_timeout"
+        stop_error = "database_observer_stopped"
+        for first, last in ((poll_error, timeout), (timeout, poll_error)):
+            for returncode in (0, 1):
+                with self.subTest(first=first, returncode=returncode):
+                    monitor = db.Monitor(Site(), [fixture()])
+                    monitor.observations.observe([ABSENT], 0, 1)
+                    monitor.thread = mock.Mock()
+                    monitor.thread.is_alive.return_value = False
+                    monitor.process = mock.Mock(returncode=returncode)
+                    times = iter((1, 2))
+
+                    def monotonic():
+                        now = next(times)
+                        # Drain has already entered its loop when polling fails.
+                        if now == 2 and first == poll_error:
+                            monitor._poll()
+                        return now
+
+                    with (mock.patch.object(db.time, "monotonic", side_effect=monotonic),
+                          mock.patch.object(db.time, "monotonic_ns", return_value=1_000_000_000),
+                          mock.patch.object(monitor, "_ask", side_effect=OSError("private database response"))):
+                        monitor.drain([{"receipt": 2}], timeout=1)
+                        if first == timeout:
+                            monitor._poll()
+                    monitor.__exit__(None, None, None)
+                    self.assertEqual(monitor.observation_error, first)
+                    self.assertEqual(monitor.stop_error, stop_error if returncode else None)
+                    self.assertEqual(monitor.error, stop_error if returncode else last)
+                    self.assertEqual(monitor.observations.count, 1)
+                    monitor.process.wait.assert_called_once_with(timeout=5)
+
+    def test_thread_start_failure_closes_the_process(self):
+        monitor = db.Monitor(Site(), [fixture()])
+        process = mock.Mock(returncode=0)
+        thread = mock.Mock()
+        thread.start.side_effect = RuntimeError("synthetic thread start failure")
+        with (mock.patch.object(db.subprocess, "Popen", return_value=process),
+              mock.patch.object(db.threading, "Thread", return_value=thread),
+              mock.patch.object(monitor, "_ask", side_effect=[b"on", json.dumps([ABSENT]).encode()])):
+            with self.assertRaises(RuntimeError):
+                with monitor:
+                    self.fail("the measurement started without an observer")
+        process.stdin.close.assert_called_once()
+        process.wait.assert_called_once_with(timeout=5)
+        process.stdout.close.assert_called_once()
+
     def test_each_pair_uses_its_own_last_negative_start(self):
         obs = db.Observations(3)
         obs.observe([ABSENT, [1, *ABSENT[1:]], [2, *ABSENT[1:]]], 1, 4)
