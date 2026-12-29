@@ -515,6 +515,12 @@ def test_active_active_keeps_one_build_and_six_kind_scenarios(own_job):
     assert delivery["env"]["KANAME_REQUIRE_INTEGRATION"] == "1"
     assert "'--- SKIP:'" in delivery["run"] and '--- PASS: $name (' in delivery["run"]
     assert 'go test -count=1 -timeout=8m -v "$package" -run "^($pattern)$"' in delivery["run"]
+    assert delivery["run"].index("if ! command -v psql >/dev/null") < delivery["run"].index(
+        "verify_delivery ./internal/repo/kaname/pg ownership")
+    assert ('for lifecycle in fresh existing; do\n'
+            '    test "$(grep -Fc -- "--- PASS: TestAuthorityRuntimeLifecycle/$lifecycle (" '
+            '"$RUNNER_TEMP/kaname-delivery-ownership.log")" = 1\n'
+            '  done') in delivery["run"]
     assert 'for phase in stale-success stale-failure expired generation token cancelled lost-reply' in delivery["run"]
     assert 'for phase in historic-mail-220000 historic-audit-230000 current-fence' in delivery["run"]
     assert '--- PASS: TestLeasedAuditRollbackProtectsOutstandingAttempts/$phase (' in delivery["run"]
@@ -833,6 +839,7 @@ def test_active_active_keeps_one_build_and_six_kind_scenarios(own_job):
             "TestRID01ActualRedactionProfile",
             "TestRID06FailedStartupProof"),
         "./internal/repo/kaname/pg ownership": (
+            "TestAuthorityRuntimeLifecycle",
             "TestDeliveryProtocolFreshRuntimeAccess", "TestDeliveryProtocolUpgradeOwnerTransitionAndRoundTrip",
             "TestLeasedAuditReleasesPoolAndDistributesEvents", "TestLeasedAuditClaimContinuesAfterStaleSnapshot",
             "TestLeasedInviteMailClaimContinuesAfterStaleSnapshot", "TestDeliveryTransferGateDrainsExistingClaims",

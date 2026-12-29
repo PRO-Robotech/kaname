@@ -2316,7 +2316,12 @@ jobs:
           ) &
           rollback_pid=$!
           (
+            if ! command -v psql >/dev/null; then
+              sudo apt-get update -qq
+              sudo apt-get install -y --no-install-recommends postgresql-client
+            fi
             verify_delivery ./internal/repo/kaname/pg ownership \
+              TestAuthorityRuntimeLifecycle \
               TestDeliveryProtocolFreshRuntimeAccess \
               TestDeliveryProtocolUpgradeOwnerTransitionAndRoundTrip \
               TestLeasedAuditReleasesPoolAndDistributesEvents \
@@ -2357,6 +2362,9 @@ jobs:
               TestSigningKey_SweepersRacingAHandOverToTheSameKeyRetireOnlyWhatStaysPublished \
               TestSigningKeyContour_StandRaisedOverAnExistingDatabase \
               TestTokenContour_MintedTokenVerifiesAgainstOurPublishedSet
+            for lifecycle in fresh existing; do
+              test "$(grep -Fc -- "--- PASS: TestAuthorityRuntimeLifecycle/$lifecycle (" "$RUNNER_TEMP/kaname-delivery-ownership.log")" = 1
+            done
             for phase in accepted refused lease-expired generation-changed held-source held-lease rollback-failed; do
               test "$(grep -Fc -- "--- PASS: TestLeasedAuditAckSourceContention/$phase (" "$RUNNER_TEMP/kaname-delivery-ownership.log")" = 1
             done
@@ -2376,10 +2384,6 @@ jobs:
             for phase in historic-mail-220000 historic-audit-230000 current-fence; do
               grep -Fq -- "--- PASS: TestLeasedAuditRollbackProtectsOutstandingAttempts/$phase (" "$RUNNER_TEMP/kaname-delivery-ownership.log"
             done
-            if ! command -v psql >/dev/null; then
-              sudo apt-get update -qq
-              sudo apt-get install -y --no-install-recommends postgresql-client
-            fi
             verify_delivery ./internal/repo/kaname/pg/invite_mail_outbox fifo \
               TestInviteMailEmitOrdersAllKindsBeforeAllocatingID \
               TestInviteMailEmitCancellationAndRollbackReleaseRecipient \
