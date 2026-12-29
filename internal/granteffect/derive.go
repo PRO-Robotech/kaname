@@ -4,6 +4,7 @@
 package granteffect
 
 import (
+	"encoding/json"
 	"fmt"
 	"maps"
 	"strings"
@@ -14,38 +15,90 @@ import (
 	"github.com/PRO-Robotech/kaname/internal/grantcoverage"
 )
 
+// effectDerivation adds the JSON size differences contributed by the model:
+// Kind, Type, Action, Provenance.ModelOrigin, and the prefix of each Path.
+// The remaining fields are counted once per reverse lookup.
+type effectDerivation struct {
+	authzmodel.EffectDerivation
+	useBytesDelta   int
+	adminBytesDelta int
+	pathItemsBytes  int
+}
+
+func newEffectDerivation(d authzmodel.EffectDerivation, baseBytes int) effectDerivation {
+	effect := Effect{Kind: Use, Type: d.ObjectType, Action: derivationAction(d.Relation), Provenance: Provenance{ModelOrigin: d.Origin}}
+	out := effectDerivation{EffectDerivation: d, useBytesDelta: effectJSONBytes(effect) - baseBytes}
+	if domain.IsScopeAnchorKind(d.ObjectType) && d.Relation == "admin" {
+		effect.Kind, effect.Action = ScopeAdmin, grantcoverage.Action{}
+		out.adminBytesDelta = effectJSONBytes(effect) - baseBytes
+	}
+	if len(d.Path) != 0 {
+		raw, _ := json.Marshal(d.Path)
+		out.pathItemsBytes = len(raw) - len("[]")
+	}
+	return out
+}
+
+func derivationAction(relation string) grantcoverage.Action {
+	if verb, ok := strings.CutPrefix(relation, "v_"); ok {
+		return grantcoverage.Action{Kind: grantcoverage.Verb, Name: verb}
+	}
+	return grantcoverage.Action{Kind: grantcoverage.Relation, Name: relation}
+}
+
 func (c *Compiler) derive(s *Set, typ, rel string, region []Constraint, condition Condition, p Provenance) {
 	if s.limited {
 		return
 	}
 	matches := c.derivationIndex[derivationSource{typ, rel}]
-	for _, i := range matches {
+	if len(matches) == 0 {
+		s.obligations = append(s.obligations, Obligation{"emitted_relation", typ + "." + rel, p})
+		return
+	}
+	var constraints []Constraint
+	var commonBytes, emptyPaths int
+	for match, i := range matches {
 		s.steps++
 		if s.steps > MaxSteps {
 			s.limited = true
 			s.obligations = append(s.obligations, Obligation{"work_limit", "reverse derivation", p})
 			return
 		}
-		d := c.derivations[i]
-		constraints := cloneConstraints(region)
-		for i := range constraints {
-			constraints[i].Path = append(append([]authzmodel.EffectHop(nil), d.Path...), constraints[i].Path...)
+		if s.limited {
+			// The original traversal still charges the remaining steps after
+			// hitting an output limit.
+			continue
+		}
+		if match == 0 {
+			// Match the original nil/empty normalization before counting.
+			constraints = cloneConstraints(region)
+			common := p
+			common.ModelOrigin = ""
+			commonBytes = effectJSONBytes(Effect{Constraints: constraints, Condition: condition, Provenance: common})
+			for _, constraint := range constraints {
+				if len(constraint.Path) == 0 {
+					emptyPaths++
+				}
+			}
+		}
+		d := &c.derivations[i]
+		size := int64(commonBytes)
+		if d.pathItemsBytes != 0 {
+			// Prefixing an array adds the items and one comma. For a null
+			// path, replace "null" with the items and two brackets.
+			size += int64(len(constraints)-emptyPaths) * int64(d.pathItemsBytes+len(","))
+			size += int64(emptyPaths) * int64(d.pathItemsBytes+len("[]")-len("null"))
 		}
 		ep := p
 		ep.ModelOrigin = d.Origin
-		a := grantcoverage.Action{Kind: grantcoverage.Relation, Name: d.Relation}
-		if strings.HasPrefix(d.Relation, "v_") {
-			a = grantcoverage.Action{Kind: grantcoverage.Verb, Name: strings.TrimPrefix(d.Relation, "v_")}
-		}
-		c.append(s, Effect{Kind: Use, Type: d.ObjectType, Action: a, Constraints: constraints, Condition: condition, Provenance: ep})
+		e := Effect{Kind: Use, Type: d.ObjectType, Action: derivationAction(d.Relation), Constraints: constraints, Condition: condition, Provenance: ep}
+		s.appendEffect(e, size+int64(d.useBytesDelta), d.Path)
 		// Это не список нынешних ролей. Само отношение admin на настоящем виде
 		// scope открывает сохранённый D3 ceiling; каскад читает тот же Plan.
 		if domain.IsScopeAnchorKind(d.ObjectType) && d.Relation == "admin" {
-			c.append(s, Effect{Kind: ScopeAdmin, Type: d.ObjectType, Constraints: constraints, Condition: condition, Provenance: ep})
+			e.Kind, e.Action = ScopeAdmin, grantcoverage.Action{}
+			s.appendEffect(e, size+int64(d.adminBytesDelta), d.Path)
 		}
-	}
-	if len(matches) == 0 {
-		s.obligations = append(s.obligations, Obligation{"emitted_relation", typ + "." + rel, p})
 	}
 }
 

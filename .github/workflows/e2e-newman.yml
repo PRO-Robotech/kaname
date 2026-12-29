@@ -2591,6 +2591,14 @@ jobs:
           go test -short -count=1 -v ./cmd/kaname -run '^TestActiveActiveInventoryCoversRuntimeWiring$' \
             | tee "$RUNNER_TEMP/kaname-active-active-inventory.log"
           grep -Fq -- '--- PASS: TestActiveActiveInventoryCoversRuntimeWiring (' "$RUNNER_TEMP/kaname-active-active-inventory.log"
+          effects=(TestBundleProjectionIncludesTransitiveCatalogRows TestDeriveMatchesMarshalPerEffect TestDeriveOwnsConstraintCopies
+                   TestFullMeasurementReadonlyBoundary)
+          effect_pattern=$(IFS='|'; echo "${effects[*]}")
+          effect_log="$RUNNER_TEMP/kaname-grant-effects.log"
+          go test -short -count=1 -v ./internal/granteffect ./internal/repo/kaname/pg -run "^($effect_pattern)$" | tee "$effect_log"
+          for name in "${effects[@]}"; do
+            grep -Fq -- "--- PASS: $name (" "$effect_log"
+          done
           cadence=(TestReconcileWorkerDistributedBindingConsumers TestSharedBindingCadenceSurvivesReplacement
                    TestSharedBindingCadenceUsesLastStartWhenFasterReplicaLeaves TestBindingPassReadChecksPublicationAfterLostReply
                    TestBindingSharedStartupObservation TestReconcileWorkerBindingClaimFailureDiagnostic

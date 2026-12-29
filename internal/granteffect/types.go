@@ -8,6 +8,7 @@ package granteffect
 
 import (
 	"maps"
+	"slices"
 
 	"github.com/PRO-Robotech/kaname/internal/authzmodel"
 	"github.com/PRO-Robotech/kaname/internal/domain"
@@ -125,9 +126,12 @@ func cloneEffects(in []Effect) []Effect {
 	return out
 }
 func cloneConstraints(in []Constraint) []Constraint {
+	return cloneConstraintsWithPathPrefix(in, nil)
+}
+func cloneConstraintsWithPathPrefix(in []Constraint, prefix []authzmodel.EffectHop) []Constraint {
 	out := append([]Constraint(nil), in...)
 	for i := range out {
-		out[i].Path = append([]authzmodel.EffectHop(nil), out[i].Path...)
+		out[i].Path = slices.Concat(prefix, out[i].Path)
 		out[i].Region.Objects.IDs = append([]string(nil), out[i].Region.Objects.IDs...)
 		out[i].Region.Labels = maps.Clone(out[i].Region.Labels)
 		out[i].Region.AccessLabels = maps.Clone(out[i].Region.AccessLabels)

@@ -27,11 +27,108 @@ type RoleProjection struct {
 	Capabilities []domain.GrantCapabilityRule
 }
 
+// projectionCatalog принадлежит Bundle. После построения обе половины
+// каталога и связи между модулями доступны только для чтения.
+type projectionCatalog struct {
+	halves       catalog.Halves
+	dependencies map[string][]string
+}
+
+func newProjectionCatalog(halves catalog.Halves) *projectionCatalog {
+	owners := make(map[string]string, len(halves.Live.Resources)+len(halves.Retired.Resources))
+	// Сохраняем порядок назначения владельца из канонического каталога:
+	// снятая строка с тем же типом обрабатывается после живой.
+	for _, rows := range []catalog.Rows{halves.Live, halves.Retired} {
+		for _, row := range rows.Resources {
+			owners[row.ObjectType] = row.Module
+		}
+	}
+
+	dependencies := make(map[string][]string)
+	add := func(module, typ string) {
+		if owner := owners[typ]; owner != "" && owner != module {
+			dependencies[module] = append(dependencies[module], owner)
+		}
+	}
+	// Родители релевантны в обеих половинах, контейнерные действия — в живой.
+	for _, rows := range []catalog.Rows{halves.Live, halves.Retired} {
+		for _, row := range rows.Resources {
+			for _, parent := range row.ParentTypes {
+				add(row.Module, parent)
+			}
+		}
+	}
+	for _, verb := range halves.Live.Verbs {
+		add(verb.Module, verb.ContainerParent)
+	}
+	for module, deps := range dependencies {
+		slices.Sort(deps)
+		dependencies[module] = slices.Compact(deps)
+	}
+	return &projectionCatalog{halves: halves, dependencies: dependencies}
+}
+
+func (c *projectionCatalog) relevantModules(rules domain.Rules) (map[string]bool, []string) {
+	modules := make(map[string]bool)
+	names := []string{}
+	add := func(module string) {
+		if !modules[module] {
+			modules[module] = true
+			names = append(names, module)
+		}
+	}
+	for _, rule := range rules {
+		if rule.Module == "*" {
+			for _, module := range c.halves.Live.Modules {
+				add(module)
+			}
+		} else {
+			add(rule.Module)
+		}
+	}
+	for i := 0; i < len(names); i++ {
+		for _, dependency := range c.dependencies[names[i]] {
+			add(dependency)
+		}
+	}
+	return modules, names
+}
+
+func projectionCatalogRows(in catalog.Rows, modules map[string]bool) catalog.Rows {
+	var out catalog.Rows
+	for _, m := range in.Modules {
+		if modules[m] {
+			out.Modules = append(out.Modules, m)
+		}
+	}
+	for _, row := range in.Resources {
+		if modules[row.Module] {
+			row.ParentTypes = slices.Clone(row.ParentTypes)
+			row.ParentNames = slices.Clone(row.ParentNames)
+			row.Writes = slices.Clone(row.Writes)
+			if row.ChildRegistration != nil {
+				rule := *row.ChildRegistration
+				row.ChildRegistration = &rule
+			}
+			out.Resources = append(out.Resources, row)
+		}
+	}
+	for _, verb := range in.Verbs {
+		if modules[verb.Module] {
+			out.Verbs = append(out.Verbs, verb)
+		}
+	}
+	return out
+}
+
 // Projection использует тот же Facts и scope-agnostic primitive, что producer
 // role_rule_selectors. Возвращаемые карты/срезы принадлежат этому вызову.
 func (b *Bundle) Projection(role domain.Role) (RoleProjection, error) {
 	if err := b.Validate(); err != nil {
 		return RoleProjection{}, err
+	}
+	if b.projection == nil {
+		return RoleProjection{}, ErrInvalidBundle
 	}
 	// Только authored semantics: TypeVerbs — read-only callback, не вход
 	// checkpoint. DTO одновременно ограничивает и глубоко копирует правила.
@@ -75,69 +172,12 @@ func (b *Bundle) Projection(role domain.Role) (RoleProjection, error) {
 	}
 	selectors := b.compiler.facts.GrantSelectors(b.compiler.facts.MaterializingSelectors(ordinary), policy)
 	verbs := b.compiler.facts.RoleVerbsFromSelectors(selectors, policy)
-	var halves catalog.Halves
-	if err = json.Unmarshal(b.canonicalCatalog, &halves); err != nil {
-		return RoleProjection{}, err
+	projectionInput := b.projection
+	modules, names := projectionInput.relevantModules(r.Rules)
+	relevant := catalog.Halves{
+		Live:    projectionCatalogRows(projectionInput.halves.Live, modules),
+		Retired: projectionCatalogRows(projectionInput.halves.Retired, modules),
 	}
-	modules := map[string]bool{}
-	for _, rule := range r.Rules {
-		if rule.Module == "*" {
-			for _, m := range halves.Live.Modules {
-				modules[m] = true
-			}
-		} else {
-			modules[rule.Module] = true
-		}
-	}
-	// Релевантны также declared parents/container verbs: изменение их владельца
-	// или формы не теряется при неизменных собственных глаголах роли.
-	resources := append(append([]catalog.ResourceRow(nil), halves.Live.Resources...), halves.Retired.Resources...)
-	byType := map[string]string{}
-	for _, row := range resources {
-		byType[row.ObjectType] = row.Module
-	}
-	changed := true
-	for changed {
-		changed = false
-		add := func(typ string) {
-			if m := byType[typ]; m != "" && !modules[m] {
-				modules[m] = true
-				changed = true
-			}
-		}
-		for _, row := range resources {
-			if modules[row.Module] {
-				for _, parent := range row.ParentTypes {
-					add(parent)
-				}
-			}
-		}
-		for _, v := range halves.Live.Verbs {
-			if modules[v.Module] {
-				add(v.ContainerParent)
-			}
-		}
-	}
-	subset := func(in catalog.Rows) catalog.Rows {
-		out := catalog.Rows{}
-		for _, m := range in.Modules {
-			if modules[m] {
-				out.Modules = append(out.Modules, m)
-			}
-		}
-		for _, r := range in.Resources {
-			if modules[r.Module] {
-				out.Resources = append(out.Resources, r)
-			}
-		}
-		for _, v := range in.Verbs {
-			if modules[v.Module] {
-				out.Verbs = append(out.Verbs, v)
-			}
-		}
-		return out
-	}
-	relevant := catalog.Halves{Live: subset(halves.Live), Retired: subset(halves.Retired)}
 	canonical, err := catalog.CanonicalJSON(relevant)
 	if err != nil {
 		return RoleProjection{}, err
@@ -154,10 +194,6 @@ func (b *Bundle) Projection(role domain.Role) (RoleProjection, error) {
 	projection, err := ProjectionJSON(selectors, verbs, caps)
 	if err != nil {
 		return RoleProjection{}, err
-	}
-	names := []string{}
-	for m := range modules {
-		names = append(names, m)
 	}
 	sort.Strings(names)
 	return RoleProjection{Checkpoint: ProjectionCheckpoint{AuthoredID: digest(authored), RelevantCatalogID: digest(canonical), ProjectionID: digest(projection), ModelID: b.Identity().ModelID, ProjectorVersion: ProjectorVersion}, Modules: names, Catalog: relevant, Selectors: selectors, Verbs: verbs, Capabilities: caps}, nil

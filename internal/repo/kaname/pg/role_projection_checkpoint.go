@@ -221,6 +221,8 @@ func readRoleProjectionCheckpoint(ctx context.Context, tx pgx.Tx, bundle *grante
 
 // Имена JSON полей совпадают с domain/catalog; константа Arm берётся из Go,
 // чтобы SQL не заводил независимый числовой словарь селекторов.
+// Каталог и проекции читаются как JSON: Go декодирует их и канонизирует
+// перед сравнением, поэтому сортировка ключей промежуточных объектов в SQL не нужна.
 var roleProjectionColumnsSQL = strings.NewReplacer("$ARM_ANCHOR", armNumber(domain.ArmAnchor), "$ARM_NAMES", armNumber(domain.ArmNames), "$ARM_LABELS", armNumber(domain.ArmLabels), "$ARM_ACCESS_LABELS", armNumber(domain.ArmAccessLabels)).Replace(`
 WITH module_rows AS (SELECT module,live FROM kaname.catalog_module WHERE module=ANY($2::text[]) LIMIT $3),
  resource_rows AS (SELECT * FROM kaname.catalog_resource WHERE module=ANY($2::text[]) LIMIT $3),
@@ -239,19 +241,19 @@ WITH module_rows AS (SELECT module,live FROM kaname.catalog_module WHERE module=
  pending_rows AS (SELECT role_id FROM kaname.role_selector_verbs_pending WHERE role_id=$1),
  container_checks AS (SELECT s.container_object_type,c.object_type FROM selector_rows s LEFT JOIN kaname.catalog_resource c ON c.dotted=s.container_type AND c.live WHERE s.container_type IS NOT NULL)
 SELECT jsonb_build_object('Permissions',r.permissions,'Rules',r.rules,'IsSystem',r.is_system,'OwnerModule',coalesce(r.owner_module,'')),
-jsonb_build_object(
- 'Live',jsonb_build_object('Modules',coalesce((SELECT jsonb_agg(module) FROM module_rows WHERE live),'[]'),
- 'Resources',coalesce((SELECT jsonb_agg(jsonb_build_object('Module',module,'Resource',resource,'ObjectType',object_type,'ParentTypes',parent_types,'ParentNames',parent_names,'Writes',writes,'PublicReadToChildren',public_read_to_children,'PermanentProject',permanent_project,'ChildRegistration',child_registration)) FROM resource_rows WHERE live),'[]'),
- 'Verbs',coalesce((SELECT jsonb_agg(jsonb_build_object('Module',module,'Resource',resource,'Verb',verb,'PerObject',per_object,'ContainerParent',coalesce(container_parent,''),'ContainerRelation',coalesce(container_relation,''))) FROM verb_rows WHERE live),'[]')),
- 'Retired',jsonb_build_object('Modules',coalesce((SELECT jsonb_agg(module) FROM module_rows WHERE NOT live),'[]'),
- 'Resources',coalesce((SELECT jsonb_agg(jsonb_build_object('Module',module,'Resource',resource,'ObjectType',object_type,'SupersededBy',coalesce(superseded_by,''),'ChildRegistration',child_registration)) FROM resource_rows WHERE NOT live),'[]'),
- 'Verbs',coalesce((SELECT jsonb_agg(jsonb_build_object('Module',module,'Resource',resource,'Verb',verb,'PerObject',per_object,'ContainerParent',coalesce(container_parent,''),'ContainerRelation',coalesce(container_relation,''))) FROM verb_rows WHERE NOT live),'[]'))),
-coalesce((SELECT jsonb_agg(jsonb_build_object('RuleFP',rule_fp,'Arm',CASE arm WHEN 'names' THEN $ARM_NAMES WHEN 'labels' THEN $ARM_LABELS WHEN 'access_labels' THEN $ARM_ACCESS_LABELS WHEN 'anchor' THEN $ARM_ANCHOR ELSE -1 END,'ObjectTypes',object_types,'ResourceNames',resource_names,'MatchLabels',match_labels,'MatchAccessLabels',match_access_labels,'Grants',verbs_by_type,'CreatedBySubject',created_by_subject,
- 'Container',CASE WHEN container_type IS NULL THEN NULL ELSE jsonb_build_object('Type',container_type,'Arm',CASE container_arm WHEN 'names' THEN $ARM_NAMES WHEN 'labels' THEN $ARM_LABELS WHEN 'access_labels' THEN $ARM_ACCESS_LABELS WHEN 'anchor' THEN $ARM_ANCHOR ELSE -1 END,'ResourceNames',container_resource_names,'MatchLabels',container_match_labels,'MatchAccessLabels',container_match_access_labels) END)) FROM selector_rows),'[]'),
-coalesce((SELECT jsonb_agg(jsonb_build_object('ObjectType',object_type,'Verb',verb)) FROM role_verbs),'[]'),
-coalesce((SELECT jsonb_agg(c) FROM (
- SELECT jsonb_build_object('RuleFP',rule_fp,'Kind','create_binding','BoundRoleID','') AS c FROM create_rows
- UNION ALL SELECT jsonb_build_object('RuleFP',rule_fp,'Kind','bind_role','BoundRoleID',bound_role_id) FROM bind_rows) q),'[]'),
+json_build_object(
+ 'Live',json_build_object('Modules',coalesce((SELECT json_agg(module) FROM module_rows WHERE live),'[]'),
+ 'Resources',coalesce((SELECT json_agg(json_build_object('Module',module,'Resource',resource,'ObjectType',object_type,'ParentTypes',parent_types,'ParentNames',parent_names,'Writes',writes,'PublicReadToChildren',public_read_to_children,'PermanentProject',permanent_project,'ChildRegistration',child_registration)) FROM resource_rows WHERE live),'[]'),
+ 'Verbs',coalesce((SELECT json_agg(json_build_object('Module',module,'Resource',resource,'Verb',verb,'PerObject',per_object,'ContainerParent',coalesce(container_parent,''),'ContainerRelation',coalesce(container_relation,''))) FROM verb_rows WHERE live),'[]')),
+ 'Retired',json_build_object('Modules',coalesce((SELECT json_agg(module) FROM module_rows WHERE NOT live),'[]'),
+ 'Resources',coalesce((SELECT json_agg(json_build_object('Module',module,'Resource',resource,'ObjectType',object_type,'SupersededBy',coalesce(superseded_by,''),'ChildRegistration',child_registration)) FROM resource_rows WHERE NOT live),'[]'),
+ 'Verbs',coalesce((SELECT json_agg(json_build_object('Module',module,'Resource',resource,'Verb',verb,'PerObject',per_object,'ContainerParent',coalesce(container_parent,''),'ContainerRelation',coalesce(container_relation,''))) FROM verb_rows WHERE NOT live),'[]'))),
+coalesce((SELECT json_agg(json_build_object('RuleFP',rule_fp,'Arm',CASE arm WHEN 'names' THEN $ARM_NAMES WHEN 'labels' THEN $ARM_LABELS WHEN 'access_labels' THEN $ARM_ACCESS_LABELS WHEN 'anchor' THEN $ARM_ANCHOR ELSE -1 END,'ObjectTypes',object_types,'ResourceNames',resource_names,'MatchLabels',match_labels,'MatchAccessLabels',match_access_labels,'Grants',verbs_by_type,'CreatedBySubject',created_by_subject,
+ 'Container',CASE WHEN container_type IS NULL THEN NULL ELSE json_build_object('Type',container_type,'Arm',CASE container_arm WHEN 'names' THEN $ARM_NAMES WHEN 'labels' THEN $ARM_LABELS WHEN 'access_labels' THEN $ARM_ACCESS_LABELS WHEN 'anchor' THEN $ARM_ANCHOR ELSE -1 END,'ResourceNames',container_resource_names,'MatchLabels',container_match_labels,'MatchAccessLabels',container_match_access_labels) END)) FROM selector_rows),'[]'),
+coalesce((SELECT json_agg(json_build_object('ObjectType',object_type,'Verb',verb)) FROM role_verbs),'[]'),
+coalesce((SELECT json_agg(c) FROM (
+ SELECT json_build_object('RuleFP',rule_fp,'Kind','create_binding','BoundRoleID','') AS c FROM create_rows
+ UNION ALL SELECT json_build_object('RuleFP',rule_fp,'Kind','bind_role','BoundRoleID',bound_role_id) FROM bind_rows) q),'[]'),
 (EXISTS(SELECT 1 FROM pending_rows)
  OR EXISTS(SELECT 1 FROM bind_checks WHERE target_live IS DISTINCT FROM true OR common_anchor IS DISTINCT FROM true)
  OR EXISTS(SELECT 1 FROM container_checks WHERE container_object_type IS DISTINCT FROM object_type)),

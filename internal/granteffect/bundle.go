@@ -31,6 +31,7 @@ type Bundle struct {
 	compiler         *Compiler
 	modelSource      string
 	canonicalCatalog []byte
+	projection       *projectionCatalog
 }
 
 func NewBundle(ctx context.Context, modelSource string, halves catalog.Halves, version string, keyTerms ...authzmodel.KeyTerm) (*Bundle, error) {
@@ -68,10 +69,11 @@ func NewBundle(ctx context.Context, modelSource string, halves catalog.Halves, v
 	if err != nil {
 		return nil, fmt.Errorf("%w: compiler: %v", ErrInvalidBundle, err)
 	}
+	projection := newProjectionCatalog(pinned)
 	if err = ctx.Err(); err != nil {
 		return nil, err
 	}
-	return &Bundle{compiler: c, modelSource: modelSource, canonicalCatalog: raw}, nil
+	return &Bundle{compiler: c, modelSource: modelSource, canonicalCatalog: raw, projection: projection}, nil
 }
 
 // Validate проверяет построение, а не актуальность модели в БД.

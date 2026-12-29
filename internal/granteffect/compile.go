@@ -25,7 +25,7 @@ type Compiler struct {
 	plans            *authzmodel.Plans
 	facts            *catalog.Facts
 	identity         grantcoverage.Identity
-	derivations      []authzmodel.EffectDerivation
+	derivations      []effectDerivation
 	derivationIndex  map[derivationSource][]int
 	authored         map[string]map[string]bool
 	parents          map[string][]authzmodel.EffectHop
@@ -97,6 +97,7 @@ func New(modelSource string, halves catalog.Halves) (*Compiler, error) {
 		c.authored[key][domain.NormalizeVerb(v.Verb)] = true
 	}
 	declarations := 0
+	baseEffectBytes := effectJSONBytes(Effect{})
 	for _, typ := range plans.EffectTypes() {
 		names, _ := plans.RelationNames(typ)
 		for _, rel := range names {
@@ -112,7 +113,9 @@ func New(modelSource string, halves catalog.Halves) (*Compiler, error) {
 			if len(ds) > MaxSteps-len(c.derivations) {
 				return nil, fmt.Errorf("structural_limit: model derivations")
 			}
-			c.derivations = append(c.derivations, ds...)
+			for _, d := range ds {
+				c.derivations = append(c.derivations, newEffectDerivation(d, baseEffectBytes))
+			}
 		}
 	}
 	// Keep the canonical order and multiplicity of all admitted derivations.
@@ -446,17 +449,27 @@ func exact(typ, id string) []Constraint {
 	r.Objects = grantcoverage.Objects{Kind: grantcoverage.ObjectIDs, IDs: []string{id}}
 	return []Constraint{{Type: typ, Region: r}}
 }
+func effectJSONBytes(e Effect) int {
+	raw, _ := json.Marshal(e)
+	return len(raw)
+}
+
 func (c *Compiler) append(s *Set, e Effect) {
+	if !s.limited {
+		s.appendEffect(e, int64(effectJSONBytes(e)), nil)
+	}
+}
+
+func (s *Set) appendEffect(e Effect, size int64, pathPrefix []authzmodel.EffectHop) {
 	if s.limited {
 		return
 	}
-	raw, _ := json.Marshal(e)
-	if len(raw) > MaxInputBytes-s.outputBytes {
+	if size > int64(MaxInputBytes-s.outputBytes) {
 		s.limited = true
 		s.obligations = append(s.obligations, Obligation{Code: "structural_limit", Detail: "effect bytes"})
 		return
 	}
-	s.outputBytes += len(raw)
+	s.outputBytes += int(size)
 	if len(s.effects) >= MaxEffects {
 		s.limited = true
 		if len(s.obligations) == 0 || s.obligations[len(s.obligations)-1].Code != "structural_limit" {
@@ -464,7 +477,7 @@ func (c *Compiler) append(s *Set, e Effect) {
 		}
 		return
 	}
-	e.Constraints = cloneConstraints(e.Constraints)
+	e.Constraints = cloneConstraintsWithPathPrefix(e.Constraints, pathPrefix)
 	s.effects = append(s.effects, e)
 }
 

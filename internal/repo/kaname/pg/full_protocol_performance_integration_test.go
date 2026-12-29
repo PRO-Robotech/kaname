@@ -916,7 +916,7 @@ WHERE (object_type,object_id,parent_account_id,parent_project_id)=($1,$2,$3,$4))
 // Общего SQL parser, regex/function allowlist или разрешения по имени CTE нет.
 func fullMeasurementReadonly(sql string) (bool, string) {
 	switch fmt.Sprintf("%x", sha256.Sum256([]byte(sql))) {
-	case "9377ccf26958b737011170e70a73ea485e7fa8cc5ec5928c82d26f01ce3b8b8b":
+	case "34965258d2468794c81d16cb902a8af71ab2a78d8fea651130c436d5448c757e":
 		return true, "role projection checkpoint: readonly CTE aggregates"
 	case "119e3ced2574c25f01ae859f8091de69ca09b977e643d41905fe12bff48b77ae":
 		return true, "personmarks: bound user verification marks"
@@ -977,26 +977,27 @@ func fullMeasurementBuiltinResolution(ctx context.Context, conn *pgx.Conn) (bool
 func fullMeasurementProjectionBuiltinResolution(ctx context.Context, conn *pgx.Conn) (bool, error) {
 	var safe bool
 	err := conn.QueryRow(ctx, `SELECT
- (SELECT pg_catalog.count(*)=3 FROM pg_catalog.pg_proc p
+ (SELECT pg_catalog.count(*)=4 FROM pg_catalog.pg_proc p
    JOIN pg_catalog.pg_namespace n ON n.oid=p.pronamespace
   WHERE n.nspname='pg_catalog' AND p.proowner=n.nspowner AND p.prokind='a'
     AND p.oid IN (pg_catalog.to_regprocedure('pg_catalog.jsonb_agg(pg_catalog.anyelement)'),
+                  pg_catalog.to_regprocedure('pg_catalog.json_agg(pg_catalog.anyelement)'),
                   pg_catalog.to_regprocedure('pg_catalog.count()'),
                   pg_catalog.to_regprocedure('pg_catalog.sum(pg_catalog.int4)')))
- AND EXISTS (SELECT 1 FROM pg_catalog.pg_proc p
+ AND (SELECT pg_catalog.count(DISTINCT p.proname)=2 FROM pg_catalog.pg_proc p
    JOIN pg_catalog.pg_namespace n ON n.oid=p.pronamespace
    JOIN pg_catalog.pg_language l ON l.oid=p.prolang
-  WHERE n.nspname='pg_catalog' AND p.proname='jsonb_build_object'
+  WHERE n.nspname='pg_catalog' AND p.proname IN ('jsonb_build_object','json_build_object')
     AND p.proowner=n.nspowner AND p.prokind='f' AND l.lanname='internal')
  AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_proc p
    JOIN pg_catalog.pg_namespace n ON n.oid=p.pronamespace
    JOIN pg_catalog.pg_language l ON l.oid=p.prolang
-  WHERE n.nspname='pg_catalog' AND p.proname='jsonb_build_object'
+  WHERE n.nspname='pg_catalog' AND p.proname IN ('jsonb_build_object','json_build_object')
     AND (p.proowner<>n.nspowner OR p.prokind<>'f' OR l.lanname<>'internal'))
  AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_proc p
    JOIN pg_catalog.pg_namespace n ON n.oid=p.pronamespace
   WHERE n.nspname<>'pg_catalog' AND n.nspname=ANY(pg_catalog.current_schemas(true))
-    AND p.proname IN ('jsonb_agg','count','sum','jsonb_build_object'))`).Scan(&safe)
+    AND p.proname IN ('jsonb_agg','json_agg','count','sum','jsonb_build_object','json_build_object'))`).Scan(&safe)
 	return safe, err
 }
 
@@ -1030,7 +1031,7 @@ func TestFullMeasurementReadonlyBoundary(t *testing.T) {
 	// Фиксированные bytes всех двенадцати actual templates; ожидаемый hash
 	// независим от вычисления в gate. Никакого чтения evidence с runtime-диска.
 	positives := []struct{ hash, sql string }{
-		{"9377ccf26958b737011170e70a73ea485e7fa8cc5ec5928c82d26f01ce3b8b8b", `
+		{"34965258d2468794c81d16cb902a8af71ab2a78d8fea651130c436d5448c757e", `
 WITH module_rows AS (SELECT module,live FROM kaname.catalog_module WHERE module=ANY($2::text[]) LIMIT $3),
  resource_rows AS (SELECT * FROM kaname.catalog_resource WHERE module=ANY($2::text[]) LIMIT $3),
  verb_rows AS (SELECT * FROM kaname.catalog_verb WHERE module=ANY($2::text[]) LIMIT $3),
@@ -1048,19 +1049,19 @@ WITH module_rows AS (SELECT module,live FROM kaname.catalog_module WHERE module=
  pending_rows AS (SELECT role_id FROM kaname.role_selector_verbs_pending WHERE role_id=$1),
  container_checks AS (SELECT s.container_object_type,c.object_type FROM selector_rows s LEFT JOIN kaname.catalog_resource c ON c.dotted=s.container_type AND c.live WHERE s.container_type IS NOT NULL)
 SELECT jsonb_build_object('Permissions',r.permissions,'Rules',r.rules,'IsSystem',r.is_system,'OwnerModule',coalesce(r.owner_module,'')),
-jsonb_build_object(
- 'Live',jsonb_build_object('Modules',coalesce((SELECT jsonb_agg(module) FROM module_rows WHERE live),'[]'),
- 'Resources',coalesce((SELECT jsonb_agg(jsonb_build_object('Module',module,'Resource',resource,'ObjectType',object_type,'ParentTypes',parent_types,'ParentNames',parent_names,'Writes',writes,'PublicReadToChildren',public_read_to_children,'PermanentProject',permanent_project,'ChildRegistration',child_registration)) FROM resource_rows WHERE live),'[]'),
- 'Verbs',coalesce((SELECT jsonb_agg(jsonb_build_object('Module',module,'Resource',resource,'Verb',verb,'PerObject',per_object,'ContainerParent',coalesce(container_parent,''),'ContainerRelation',coalesce(container_relation,''))) FROM verb_rows WHERE live),'[]')),
- 'Retired',jsonb_build_object('Modules',coalesce((SELECT jsonb_agg(module) FROM module_rows WHERE NOT live),'[]'),
- 'Resources',coalesce((SELECT jsonb_agg(jsonb_build_object('Module',module,'Resource',resource,'ObjectType',object_type,'SupersededBy',coalesce(superseded_by,''),'ChildRegistration',child_registration)) FROM resource_rows WHERE NOT live),'[]'),
- 'Verbs',coalesce((SELECT jsonb_agg(jsonb_build_object('Module',module,'Resource',resource,'Verb',verb,'PerObject',per_object,'ContainerParent',coalesce(container_parent,''),'ContainerRelation',coalesce(container_relation,''))) FROM verb_rows WHERE NOT live),'[]'))),
-coalesce((SELECT jsonb_agg(jsonb_build_object('RuleFP',rule_fp,'Arm',CASE arm WHEN 'names' THEN 1 WHEN 'labels' THEN 2 WHEN 'access_labels' THEN 3 WHEN 'anchor' THEN 0 ELSE -1 END,'ObjectTypes',object_types,'ResourceNames',resource_names,'MatchLabels',match_labels,'MatchAccessLabels',match_access_labels,'Grants',verbs_by_type,'CreatedBySubject',created_by_subject,
- 'Container',CASE WHEN container_type IS NULL THEN NULL ELSE jsonb_build_object('Type',container_type,'Arm',CASE container_arm WHEN 'names' THEN 1 WHEN 'labels' THEN 2 WHEN 'access_labels' THEN 3 WHEN 'anchor' THEN 0 ELSE -1 END,'ResourceNames',container_resource_names,'MatchLabels',container_match_labels,'MatchAccessLabels',container_match_access_labels) END)) FROM selector_rows),'[]'),
-coalesce((SELECT jsonb_agg(jsonb_build_object('ObjectType',object_type,'Verb',verb)) FROM role_verbs),'[]'),
-coalesce((SELECT jsonb_agg(c) FROM (
- SELECT jsonb_build_object('RuleFP',rule_fp,'Kind','create_binding','BoundRoleID','') AS c FROM create_rows
- UNION ALL SELECT jsonb_build_object('RuleFP',rule_fp,'Kind','bind_role','BoundRoleID',bound_role_id) FROM bind_rows) q),'[]'),
+json_build_object(
+ 'Live',json_build_object('Modules',coalesce((SELECT json_agg(module) FROM module_rows WHERE live),'[]'),
+ 'Resources',coalesce((SELECT json_agg(json_build_object('Module',module,'Resource',resource,'ObjectType',object_type,'ParentTypes',parent_types,'ParentNames',parent_names,'Writes',writes,'PublicReadToChildren',public_read_to_children,'PermanentProject',permanent_project,'ChildRegistration',child_registration)) FROM resource_rows WHERE live),'[]'),
+ 'Verbs',coalesce((SELECT json_agg(json_build_object('Module',module,'Resource',resource,'Verb',verb,'PerObject',per_object,'ContainerParent',coalesce(container_parent,''),'ContainerRelation',coalesce(container_relation,''))) FROM verb_rows WHERE live),'[]')),
+ 'Retired',json_build_object('Modules',coalesce((SELECT json_agg(module) FROM module_rows WHERE NOT live),'[]'),
+ 'Resources',coalesce((SELECT json_agg(json_build_object('Module',module,'Resource',resource,'ObjectType',object_type,'SupersededBy',coalesce(superseded_by,''),'ChildRegistration',child_registration)) FROM resource_rows WHERE NOT live),'[]'),
+ 'Verbs',coalesce((SELECT json_agg(json_build_object('Module',module,'Resource',resource,'Verb',verb,'PerObject',per_object,'ContainerParent',coalesce(container_parent,''),'ContainerRelation',coalesce(container_relation,''))) FROM verb_rows WHERE NOT live),'[]'))),
+coalesce((SELECT json_agg(json_build_object('RuleFP',rule_fp,'Arm',CASE arm WHEN 'names' THEN 1 WHEN 'labels' THEN 2 WHEN 'access_labels' THEN 3 WHEN 'anchor' THEN 0 ELSE -1 END,'ObjectTypes',object_types,'ResourceNames',resource_names,'MatchLabels',match_labels,'MatchAccessLabels',match_access_labels,'Grants',verbs_by_type,'CreatedBySubject',created_by_subject,
+ 'Container',CASE WHEN container_type IS NULL THEN NULL ELSE json_build_object('Type',container_type,'Arm',CASE container_arm WHEN 'names' THEN 1 WHEN 'labels' THEN 2 WHEN 'access_labels' THEN 3 WHEN 'anchor' THEN 0 ELSE -1 END,'ResourceNames',container_resource_names,'MatchLabels',container_match_labels,'MatchAccessLabels',container_match_access_labels) END)) FROM selector_rows),'[]'),
+coalesce((SELECT json_agg(json_build_object('ObjectType',object_type,'Verb',verb)) FROM role_verbs),'[]'),
+coalesce((SELECT json_agg(c) FROM (
+ SELECT json_build_object('RuleFP',rule_fp,'Kind','create_binding','BoundRoleID','') AS c FROM create_rows
+ UNION ALL SELECT json_build_object('RuleFP',rule_fp,'Kind','bind_role','BoundRoleID',bound_role_id) FROM bind_rows) q),'[]'),
 (EXISTS(SELECT 1 FROM pending_rows)
  OR EXISTS(SELECT 1 FROM bind_checks WHERE target_live IS DISTINCT FROM true OR common_anchor IS DISTINCT FROM true)
  OR EXISTS(SELECT 1 FROM container_checks WHERE container_object_type IS DISTINCT FROM object_type)),
@@ -1449,6 +1450,8 @@ LIMIT $8::int`},
 		{"f35649f3138e302afdace76ace9e192087a953374f6e25ea929e3a759111ff89", `SELECT CASE $1 WHEN 'user' THEN EXISTS(SELECT 1 FROM kaname.users WHERE id=$2) WHEN 'service_account' THEN EXISTS(SELECT 1 FROM kaname.service_accounts WHERE id=$2) ELSE false END`},
 	}
 	require.Len(t, positives, 12)
+	// A change to the query must also update the independently reviewed SQL.
+	require.Equal(t, positives[0].sql, kanamepg.RoleProjectionSnapshotSQLForTest())
 	for _, sample := range positives {
 		require.Equal(t, sample.hash, fmt.Sprintf("%x", sha256.Sum256([]byte(sample.sql))))
 		ok, reason := fullMeasurementReadonly(sample.sql)
@@ -1546,7 +1549,7 @@ func fullMeasurementCheck(t *testing.T, r protocolRig, trace *fullMeasurementTra
 				reason = "unproven pg_catalog resolution or visible user overload"
 			}
 		}
-		if ok && queryHash == "9377ccf26958b737011170e70a73ea485e7fa8cc5ec5928c82d26f01ce3b8b8b" {
+		if ok && queryHash == "34965258d2468794c81d16cb902a8af71ab2a78d8fea651130c436d5448c757e" {
 			resolutionCtx := context.WithValue(ctx, fullMeasurementLabel{}, label+"_builtin_resolution")
 			var resolutionErr error
 			ok, resolutionErr = fullMeasurementProjectionBuiltinResolution(resolutionCtx, conn)

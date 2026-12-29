@@ -17,6 +17,8 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+func RoleProjectionSnapshotSQLForTest() string { return roleProjectionSnapshotSQL }
+
 // Обёртка считает настоящий SQL на прежнем pgx.Tx: Conn, signed proof и locks
 // сохраняются. Никакие результаты чтения или allow ответы не подменяются.
 type accessSnapshotCountingTx struct {
