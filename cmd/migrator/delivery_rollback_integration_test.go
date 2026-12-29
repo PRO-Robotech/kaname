@@ -187,8 +187,12 @@ WHERE datname=$1
 	const executionHead = "20261228044326"
 	const emptyAccountHead = "20261228044335"
 	const projectProjectionHead = "20261228044338"
+	const targetProjectHead = "20261229001342"
 	upToEmptyAccount := func() error { return cli("up", "--target", emptyAccountHead) }
 	upToProjectProjection := func() error { return cli("up", "--target", projectProjectionHead) }
+	upToTargetProject := func() error { return cli("up", "--target", targetProjectHead) }
+	downToProjectProjection := func() error { return cli("down", "--target", projectProjectionHead) }
+	downToBindingVerification := func() error { return cli("down", "--target", bindingHead) }
 	downToEmptyAccount := func() error { return cli("down", "--target", emptyAccountHead) }
 	upToProvider := func() error { return cli("up", "--target", providerHead) }
 	downToProvider := func() error { return cli("down", "--target", providerHead) }
@@ -263,6 +267,7 @@ FROM pg_proc p WHERE p.oid IN (
                             'authority_binding_verify_empty_account_v1','authority_binding_finalize_empty_account_v1',
                             'authority_binding_stage_capture_scoped_delta_v1','authority_binding_stage_capture_scoped_delta_v2',
                             '_authority_binding_confirm_projection_v1','authority_binding_stage_rebase_publication_v5',
+                            '_authority_binding_stage_target_project_coordinates_v1','authority_binding_stage_capture_target_project_v1',
                             'authority_parallel_registration_enter_v1','authority_parallel_registration_enter_v2',
                             '_authority_parallel_registration_epoch_flush_v1','workload_siem_account_event',
                             'workload_siem_account_receipt','workload_siem_after_retention',
@@ -1560,6 +1565,14 @@ SET retirement_seen_at=clock_timestamp() WHERE kid='rollback-key'`))
 		}) {
 			return
 		}
+		if !t.Run("binding-target-project", func(t *testing.T) {
+			require.NoError(t, upToTargetProject())
+			head := initial
+			head.version = bindingTargetProjectVersion
+			checkSealed(t, head, plainDown, downToProjectProjection, downToBindingVerification, rollbackRange)
+		}) {
+			return
+		}
 		require.EqualValues(t, 1, exec("UPDATE ONLY kaname.delivery_protocol SET operation_seal=NULL WHERE singleton AND operation_seal IS NOT NULL"))
 		require.NoError(t, downToProvider())
 		require.Equal(t, initial, snapshot())
@@ -1643,6 +1656,8 @@ SET response_review_pending=true, operation_approved_epoch=NULL WHERE singleton`
 				[]func() error{plainDown, downToProvider, downToExecution, rollbackRange}},
 			{"binding-project-projection", bindingProjectProjectionVersion, upToProjectProjection,
 				[]func() error{plainDown, downToEmptyAccount, downToProvider, downToExecution, rollbackRange}},
+			{"binding-target-project", bindingTargetProjectVersion, upToTargetProject,
+				[]func() error{plainDown, downToProjectProjection, downToBindingVerification, rollbackRange}},
 		} {
 			if !t.Run(scenario.name, func(t *testing.T) {
 				require.NoError(t, scenario.up())
@@ -1844,7 +1859,124 @@ FROM ONLY goose_db_version v WHERE version_id<=$1`, through).Scan(&digest))
 	}) {
 		return
 	}
-	t.Run("binding-project-projection-round-trips", func(t *testing.T) {
+	checkBindingReaders := func(t *testing.T, previous, next int64, target string, signatures []string, checkPredecessor func()) {
+		t.Helper()
+		installed := functionCatalog(t, signatures)
+		before := ledger(t, previous)
+		withOwner(func(conn *pgx.Conn) {
+			_, err := conn.Exec(ctx, "SELECT kaname.authority_protocol_grant_runtime($1::regrole)", runtimeName)
+			require.NoError(t, err)
+		})
+		const firstRead = `SELECT pg_current_snapshot()::text, md5(jsonb_build_array(
+    kaname.authority_binding_epoch_read(NULL::text[]),
+    (SELECT jsonb_agg(jsonb_build_array(m.xmin::text,to_jsonb(m)) ORDER BY to_jsonb(m)::text)
+        FROM ONLY kaname.access_binding_target_members m),
+    (SELECT jsonb_agg(jsonb_build_array(j.xmin::text,to_jsonb(j)) ORDER BY j.slot)
+        FROM ONLY kaname_reconcile.binding_invite_confirmation_delta j)
+)::text)`
+		const nextRead = `SELECT coalesce(jsonb_agg(jsonb_build_array(b.xmin::text,to_jsonb(b)) ORDER BY b.id),'[]')::text
+FROM ONLY kaname.access_bindings b`
+		migrate := func(request context.Context, args []string) error {
+			cmd := newRootCmd(migrations.FS)
+			cmd.SetOut(io.Discard)
+			cmd.SetErr(io.Discard)
+			cmd.SetArgs(append([]string{"--dsn", ownerDSN}, args...))
+			return cmd.ExecuteContext(request)
+		}
+		checkTransition := func(args []string, target int64, catalog, message string, timeout time.Duration) {
+			t.Helper()
+			original, image := snapshot(), reviewSnapshot()
+			withOwner(func(conn *pgx.Conn) {
+				var expectedBindings string
+				require.NoError(t, conn.QueryRow(ctx, nextRead).Scan(&expectedBindings))
+				reader, err := conn.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
+				require.NoError(t, err)
+				defer reader.Rollback(context.Background())
+				var mvcc, dependencies string
+				require.NoError(t, reader.QueryRow(ctx, firstRead).Scan(&mvcc, &dependencies))
+				readBindings := func() {
+					t.Helper()
+					read, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+					defer cancel()
+					var bindings string
+					require.NoError(t, reader.QueryRow(read, nextRead).Scan(&bindings))
+					require.Equal(t, expectedBindings, bindings)
+				}
+
+				writerConn, err := pgx.Connect(ctx, runtimeURL.String())
+				require.NoError(t, err)
+				defer writerConn.Close(context.Background())
+				writer, err := writerConn.Begin(ctx)
+				require.NoError(t, err)
+				defer writer.Rollback(context.Background())
+				_, err = writer.Exec(ctx, "SELECT kaname.authority_reconcile_enter_v3()")
+				require.NoError(t, err)
+				var admitted bool
+				require.NoError(t, writer.QueryRow(ctx, `SELECT EXISTS (SELECT FROM pg_locks
+WHERE pid=pg_backend_pid() AND locktype='advisory' AND classid=1262569283 AND objid=0
+  AND objsubid=2 AND mode='ShareLock' AND granted)`).Scan(&admitted))
+				require.True(t, admitted, "the admitted writer must hold AUTH")
+
+				request, cancel := context.WithTimeout(t.Context(), timeout)
+				result := make(chan error, 1)
+				go func() {
+					defer close(result)
+					result <- migrate(request, args)
+				}()
+				defer func() {
+					cancel()
+					<-result
+				}()
+				up := args[0] == "up"
+				if up {
+					require.EventuallyWithT(t, func(check *assert.CollectT) {
+						var waiting bool
+						require.NoError(check, reader.QueryRow(request, `SELECT EXISTS (SELECT FROM pg_locks w
+WHERE w.locktype='advisory' AND w.classid=1262569283 AND w.objid=0 AND w.objsubid=2
+  AND w.mode='ExclusiveLock' AND NOT w.granted AND $1::integer=ANY(pg_blocking_pids(w.pid)))`,
+							int32(writerConn.PgConn().PID())).Scan(&waiting))
+						require.True(check, waiting, "Up must queue behind the admitted writer on AUTH")
+					}, 3*time.Second, 10*time.Millisecond)
+					readBindings()
+					require.Empty(t, result, "the reader must proceed while Up is still waiting for AUTH")
+				}
+				err = <-result
+				var busy *pgconn.PgError
+				require.ErrorAs(t, err, &busy)
+				require.Equal(t, "55P03", busy.Code)
+				require.Equal(t, message, busy.Message)
+				if up {
+					require.ErrorContains(t, err, "SELECT pg_catalog.pg_advisory_xact_lock(1262569283,0)")
+				} else {
+					readBindings()
+				}
+				require.Equal(t, original, snapshot())
+				require.Equal(t, image, reviewSnapshot(), "AUTH refusal must preserve the catalog and ledger")
+
+				// Retry with the same snapshot open after the writer leaves AUTH.
+				require.NoError(t, writer.Commit(ctx))
+				retry, stop := context.WithTimeout(t.Context(), 15*time.Second)
+				defer stop()
+				require.NoError(t, migrate(retry, args))
+				readBindings()
+				var repeatedMVCC, repeatedDependencies string
+				require.NoError(t, reader.QueryRow(ctx, firstRead).Scan(&repeatedMVCC, &repeatedDependencies))
+				require.Equal(t, mvcc, repeatedMVCC)
+				require.Equal(t, dependencies, repeatedDependencies)
+				require.NoError(t, reader.Commit(ctx))
+			})
+			original.version = target
+			require.Equal(t, original, snapshot())
+			require.Equal(t, catalog, functionCatalog(t, signatures))
+			checkPredecessor()
+			require.Equal(t, before, ledger(t, previous))
+			require.Equal(t, sentReceipts, receipts())
+		}
+		checkTransition([]string{"down"}, previous, "", "rollback authority protocol is busy", 2*time.Second)
+		checkTransition([]string{"up", "--target", target}, next,
+			installed, "canceling statement due to lock timeout", 15*time.Second)
+	}
+	if !t.Run("binding-project-projection-round-trips", func(t *testing.T) {
 		predecessorFunctions := append([]string{
 			"kaname.authority_binding_stage_capture_scoped_delta_v1(jsonb,text[],jsonb,integer,integer)",
 			"kaname.authority_binding_stage_rebase_publication_v4(text,text[],jsonb,bigint,uuid,integer,integer)",
@@ -1879,120 +2011,9 @@ FROM pg_proc p WHERE p.oid=to_regprocedure($1)`, projectionVerifier).Scan(&priva
 		initial, intact = head, reviewSnapshot()
 		t.Run("authority", checkAuthority)
 		if !t.Run("independent-binding-readers", func(t *testing.T) {
-			installed := functionCatalog(t, projectProjectionFunctions)
-			before := ledger(t, bindingEmptyAccountVersion)
-			withOwner(func(conn *pgx.Conn) {
-				_, err := conn.Exec(ctx, "SELECT kaname.authority_protocol_grant_runtime($1::regrole)", runtimeName)
-				require.NoError(t, err)
-			})
-			const firstRead = `SELECT pg_current_snapshot()::text, md5(jsonb_build_array(
-    kaname.authority_binding_epoch_read(NULL::text[]),
-    (SELECT jsonb_agg(jsonb_build_array(m.xmin::text,to_jsonb(m)) ORDER BY to_jsonb(m)::text)
-        FROM ONLY kaname.access_binding_target_members m),
-    (SELECT jsonb_agg(jsonb_build_array(j.xmin::text,to_jsonb(j)) ORDER BY j.slot)
-        FROM ONLY kaname_reconcile.binding_invite_confirmation_delta j)
-)::text)`
-			const nextRead = `SELECT coalesce(jsonb_agg(jsonb_build_array(b.xmin::text,to_jsonb(b)) ORDER BY b.id),'[]')::text
-FROM ONLY kaname.access_bindings b`
-			migrate := func(request context.Context, args []string) error {
-				cmd := newRootCmd(migrations.FS)
-				cmd.SetOut(io.Discard)
-				cmd.SetErr(io.Discard)
-				cmd.SetArgs(append([]string{"--dsn", ownerDSN}, args...))
-				return cmd.ExecuteContext(request)
-			}
-			checkTransition := func(args []string, target int64, catalog, message string, timeout time.Duration) {
-				t.Helper()
-				original, image := snapshot(), reviewSnapshot()
-				withOwner(func(conn *pgx.Conn) {
-					var expectedBindings string
-					require.NoError(t, conn.QueryRow(ctx, nextRead).Scan(&expectedBindings))
-					reader, err := conn.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
-					require.NoError(t, err)
-					defer reader.Rollback(context.Background())
-					var mvcc, dependencies string
-					require.NoError(t, reader.QueryRow(ctx, firstRead).Scan(&mvcc, &dependencies))
-					readBindings := func() {
-						t.Helper()
-						read, cancel := context.WithTimeout(t.Context(), 2*time.Second)
-						defer cancel()
-						var bindings string
-						require.NoError(t, reader.QueryRow(read, nextRead).Scan(&bindings))
-						require.Equal(t, expectedBindings, bindings)
-					}
-
-					writerConn, err := pgx.Connect(ctx, runtimeURL.String())
-					require.NoError(t, err)
-					defer writerConn.Close(context.Background())
-					writer, err := writerConn.Begin(ctx)
-					require.NoError(t, err)
-					defer writer.Rollback(context.Background())
-					_, err = writer.Exec(ctx, "SELECT kaname.authority_reconcile_enter_v3()")
-					require.NoError(t, err)
-					var admitted bool
-					require.NoError(t, writer.QueryRow(ctx, `SELECT EXISTS (SELECT FROM pg_locks
-WHERE pid=pg_backend_pid() AND locktype='advisory' AND classid=1262569283 AND objid=0
-  AND objsubid=2 AND mode='ShareLock' AND granted)`).Scan(&admitted))
-					require.True(t, admitted, "the admitted writer must hold AUTH")
-
-					request, cancel := context.WithTimeout(t.Context(), timeout)
-					result := make(chan error, 1)
-					go func() {
-						defer close(result)
-						result <- migrate(request, args)
-					}()
-					defer func() {
-						cancel()
-						<-result
-					}()
-					up := args[0] == "up"
-					if up {
-						require.EventuallyWithT(t, func(check *assert.CollectT) {
-							var waiting bool
-							require.NoError(check, reader.QueryRow(request, `SELECT EXISTS (SELECT FROM pg_locks w
-WHERE w.locktype='advisory' AND w.classid=1262569283 AND w.objid=0 AND w.objsubid=2
-  AND w.mode='ExclusiveLock' AND NOT w.granted AND $1::integer=ANY(pg_blocking_pids(w.pid)))`,
-								int32(writerConn.PgConn().PID())).Scan(&waiting))
-							require.True(check, waiting, "Up must queue behind the admitted writer on AUTH")
-						}, 3*time.Second, 10*time.Millisecond)
-						readBindings()
-						require.Empty(t, result, "the reader must proceed while Up is still waiting for AUTH")
-					}
-					err = <-result
-					var busy *pgconn.PgError
-					require.ErrorAs(t, err, &busy)
-					require.Equal(t, "55P03", busy.Code)
-					require.Equal(t, message, busy.Message)
-					if up {
-						require.ErrorContains(t, err, "SELECT pg_catalog.pg_advisory_xact_lock(1262569283,0)")
-					} else {
-						readBindings()
-					}
-					require.Equal(t, original, snapshot())
-					require.Equal(t, image, reviewSnapshot(), "AUTH refusal must preserve the catalog and ledger")
-
-					// Retry with the same snapshot open after the writer leaves AUTH.
-					require.NoError(t, writer.Commit(ctx))
-					retry, stop := context.WithTimeout(t.Context(), 15*time.Second)
-					defer stop()
-					require.NoError(t, migrate(retry, args))
-					readBindings()
-					var repeatedMVCC, repeatedDependencies string
-					require.NoError(t, reader.QueryRow(ctx, firstRead).Scan(&repeatedMVCC, &repeatedDependencies))
-					require.Equal(t, mvcc, repeatedMVCC)
-					require.Equal(t, dependencies, repeatedDependencies)
-					require.NoError(t, reader.Commit(ctx))
-				})
-				original.version = target
-				require.Equal(t, original, snapshot())
-				require.Equal(t, catalog, functionCatalog(t, projectProjectionFunctions))
+			checkBindingReaders(t, bindingEmptyAccountVersion, bindingProjectProjectionVersion, projectProjectionHead, projectProjectionFunctions, func() {
 				require.Equal(t, oldCatalog, predecessorCatalog(t))
-				require.Equal(t, before, ledger(t, bindingEmptyAccountVersion))
-				require.Equal(t, sentReceipts, receipts())
-			}
-			checkTransition([]string{"down"}, bindingEmptyAccountVersion, "", "rollback authority protocol is busy", 2*time.Second)
-			checkTransition([]string{"up", "--target", projectProjectionHead}, bindingProjectProjectionVersion,
-				installed, "canceling statement due to lock timeout", 15*time.Second)
+			})
 		}) {
 			return
 		}
@@ -2005,6 +2026,53 @@ WHERE w.locktype='advisory' AND w.classid=1262569283 AND w.objid=0 AND w.objsubi
 		}, func(t *testing.T, version int64) {
 			if version == bindingEmptyAccountVersion {
 				require.Equal(t, oldCatalog, predecessorCatalog(t), "Down preserves existing binding function identities and definitions")
+			}
+		})
+	}) {
+		return
+	}
+	t.Run("binding-target-project-round-trips", func(t *testing.T) {
+		const capture = "kaname.authority_binding_stage_capture_target_project_v1(jsonb,text[],jsonb,integer,integer)"
+		const coordinates = "kaname._authority_binding_stage_target_project_coordinates_v1(jsonb,jsonb,jsonb,integer)"
+		signatures := []string{capture, coordinates}
+		head := snapshot()
+		require.EqualValues(t, bindingProjectProjectionVersion, head.version)
+		previous := functionCatalog(t, projectProjectionFunctions)
+		require.NotEmpty(t, previous)
+		require.Empty(t, functionCatalog(t, signatures))
+		require.NoError(t, upToTargetProject())
+		head.version = bindingTargetProjectVersion
+		require.Equal(t, head, snapshot())
+		require.Equal(t, previous, functionCatalog(t, projectProjectionFunctions))
+		withOwner(func(conn *pgx.Conn) {
+			var eligible, private bool
+			require.NoError(t, conn.QueryRow(ctx, `SELECT
+    has_function_privilege($1::name,$2,'EXECUTE') AND p.prosecdef AND p.proowner=current_user::regrole,
+    NOT i.prosecdef AND i.proowner=current_user::regrole AND NOT EXISTS (
+      SELECT FROM aclexplode(coalesce(i.proacl,acldefault('f',i.proowner))) a
+      WHERE a.grantee<>i.proowner AND a.privilege_type='EXECUTE')
+    FROM pg_proc p CROSS JOIN pg_proc i
+    WHERE p.oid=to_regprocedure($2) AND i.oid=to_regprocedure($3)`, runtimeName, capture, coordinates).Scan(&eligible, &private))
+			require.True(t, eligible)
+			require.True(t, private)
+		})
+		initial, intact = head, reviewSnapshot()
+		t.Run("authority", checkAuthority)
+		if !t.Run("independent-binding-readers", func(t *testing.T) {
+			checkBindingReaders(t, bindingProjectProjectionVersion, bindingTargetProjectVersion, targetProjectHead, signatures, func() {
+				require.Equal(t, previous, functionCatalog(t, projectProjectionFunctions))
+			})
+		}) {
+			return
+		}
+		roundTrips(t, head.version, upToTargetProject, signatures, []bindingRoundTrip{
+			{"plain-213-to-212", bindingProjectProjectionVersion, plainDown},
+			{"target-213-to-212", bindingProjectProjectionVersion, downToProjectProjection},
+			{"grouped-213-to-198", bindingVerificationVersion, downToBindingVerification},
+			{"grouped-213-to-188", 20261228044111, rollbackRange},
+		}, func(t *testing.T, version int64) {
+			if version == bindingProjectProjectionVersion {
+				require.Equal(t, previous, functionCatalog(t, projectProjectionFunctions))
 			}
 		})
 	})

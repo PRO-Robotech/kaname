@@ -332,7 +332,13 @@ func (p *BindingStageParticipant) once(ctx context.Context, id domain.AccessBind
 	// The completed snapshot includes the SQL owner's verification of the full
 	// program. A global sweep with an empty program has no rows to apply. Local
 	// mirror programs can still initialize policy epochs during writer admission.
-	if mode == bindingStageSweep && stage.global && stage.sequence != nil && !stage.hasCommands && !stage.sequence.registrationDeltaReady {
+	// A claim for an explicit project also needs a fenced receipt on an
+	// unchanged pass. Recheck its epochs and lease through recordBindingApplication.
+	claim, queued := seed.BindingClaimFromContext(ctx)
+	directProjectClaim := queued && claim.ID == id && stage.binding.Scope == domain.ScopeAccount &&
+		len(stage.binding.Target.Resources) == 1 && stage.binding.Target.Resources[0].Type == domain.ScopeTypeProjectDotted
+	if mode == bindingStageSweep && stage.global && stage.sequence != nil && !stage.hasCommands &&
+		!stage.sequence.registrationDeltaReady && !directProjectClaim {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
@@ -571,6 +577,10 @@ func (p *BindingStageParticipant) once(ctx context.Context, id domain.AccessBind
 	timing.released()
 	if timing != nil {
 		timing.sample.EmptyAccount = emptyAccount
+		if directProjectClaim && stage.sequence.projectCensus != "" {
+			timing.sample.ProjectCensus = stage.sequence.projectCensus
+			timing.sample.ProjectCoordinates = len(stage.sequence.coordinates)
+		}
 	}
 	if recorder != nil {
 		recorder.ObserveBindingMaterialization(stage.objects, stage.tuples)

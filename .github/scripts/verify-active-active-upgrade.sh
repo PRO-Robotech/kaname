@@ -8,8 +8,10 @@ repo=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd)
 source "$repo/operator/test/kind/previous-image.sh"
 
 verify_active_active_upgrade() {
-  local log=$1 manifest=$2 observations report_prefix ancestor_report main_report ancestor_prefix main_prefix
+  local log=$1 manifest=$2 size observations report_prefix ancestor_report main_report ancestor_prefix main_prefix projection_prefix
+  local pg_minor projection_entries target_entries mode offset clean_report
   local -a reports
+  size=$(wc -l <<< "$manifest") || return
   verify_invitation_suffix /dev/stdin <<< "$manifest" || return
   awk -F '\t' '
     NF!=2 || $1 !~ /^100(644|755) blob [0-9a-f]+$/ || length($1)!=52 ||
@@ -25,7 +27,9 @@ verify_active_active_upgrade() {
     NR==210 && $2!="20261228044332_provider_replacement_order.sql" {exit 1}
     NR==211 && $2!="20261228044335_binding_empty_account.sql" {exit 1}
     NR==212 && $2!="20261228044338_binding_project_projection.sql" {exit 1}
-    END {if (NR!=212) exit 1}
+    NR==213 && ($1!="100644 blob e8e3503c5fe428708f589242ece58962325306fb" ||
+                $2!="20261229001342_binding_target_project.sql") {exit 1}
+    END {if (NR!=212 && NR!=213) exit 1}
   ' <<< "$manifest" || return
 
   # Generated with migration_manifest . <baseline-revision> | sha256sum.
@@ -36,16 +40,39 @@ verify_active_active_upgrade() {
   main_prefix=$(head -n 166 <<< "$manifest" | sha256sum) || return
   [[ ${main_prefix%% *} == 4047027525046e51bc97ae5be5f33989d4680b704d09cc28eb853bbad6a6c1e9 ]] || return # a8482f5
 
-  # The reports come from one test run against the same fresh installation.
+  # Each populated history compares against the clean install of its target.
   # Include every report from this source so stale and duplicate lines fail.
   report_prefix='^[[:space:]]*active_active_upgrade_integration_test[.]go:[0-9]+: PostgreSQL '
   observations=$(grep -E -- "$report_prefix" "$log") || return
   mapfile -t reports <<< "$observations"
-  ((${#reports[@]} == 2)) || return
+  if ((size == 212)); then
+    ((${#reports[@]} == 2)) || return
+  else
+    ((${#reports[@]} == 7)) || return
+    projection_prefix=$(head -n 212 <<< "$manifest" | sha256sum) || return
+    [[ ${projection_prefix%% *} == 0410574e5046c13591fe7bfa799ceaf7c4bc5b63b72fe4376b3ad592cc1d1cd8 ]] || return
+  fi
   ancestor_report="${report_prefix}16[.]([0-9]+): S26 from 65c18ba [(]158 installed[)], 54 migrations from 20261223170000 through 20261228044338, ([1-9][0-9]*) final schema entries$"
   [[ ${reports[0]} =~ $ancestor_report ]] || return
-  main_report="${report_prefix}16[.]${BASH_REMATCH[1]}: S26 from a8482f5 [(]166 installed[)], 46 migrations from 20261228044050 through 20261228044338, ${BASH_REMATCH[2]} final schema entries$"
-  [[ ${reports[1]} =~ $main_report ]]
+  pg_minor=${BASH_REMATCH[1]}
+  projection_entries=${BASH_REMATCH[2]}
+  main_report="${report_prefix}16[.]${pg_minor}: S26 from a8482f5 [(]166 installed[)], 46 migrations from 20261228044050 through 20261228044338, ${projection_entries} final schema entries$"
+  [[ ${reports[1]} =~ $main_report ]] || return
+  if ((size == 212)); then
+    return 0
+  fi
+
+  report_prefix="${report_prefix}16[.]${pg_minor}: S26 "
+  target_entries=$((projection_entries + 2))
+  clean_report="${report_prefix}clean 213, 213 migrations through 20261229001342, ${target_entries} final schema entries$"
+  [[ ${reports[2]} =~ $clean_report ]] || return
+  offset=3
+  for mode in staged direct; do
+    ancestor_report="${report_prefix}${mode} 213 from 65c18ba [(]158 installed[)], 55 migrations from 20261223170000 through 20261229001342, ${target_entries} final schema entries$"
+    main_report="${report_prefix}${mode} 213 from a8482f5 [(]166 installed[)], 47 migrations from 20261228044050 through 20261229001342, ${target_entries} final schema entries$"
+    [[ ${reports[offset]} =~ $ancestor_report && ${reports[offset+1]} =~ $main_report ]] || return
+    offset=$((offset + 2))
+  done
 }
 
 if [[ ${BASH_SOURCE[0]} == "$0" ]]; then

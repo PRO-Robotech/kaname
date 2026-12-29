@@ -42,6 +42,7 @@ const (
 	providerReplacementVersion       = 20261228044332
 	bindingEmptyAccountVersion       = 20261228044335
 	bindingProjectProjectionVersion  = 20261228044338
+	bindingTargetProjectVersion      = 20261229001342
 )
 
 // The delivery fence rejects every other backend. Read the baseline and
@@ -149,6 +150,7 @@ type deliveryRollbackStep struct {
 }
 
 var deliveryRollbackSteps = []deliveryRollbackStep{
+	{bindingTargetProjectVersion, "20261229001342_binding_target_project.sql", []string{"operations", "delivery_protocol"}},
 	{bindingProjectProjectionVersion, "20261228044338_binding_project_projection.sql", []string{"operations", "delivery_protocol"}},
 	{bindingEmptyAccountVersion, "20261228044335_binding_empty_account.sql", []string{"operations", "delivery_protocol"}},
 	{providerReplacementVersion, "20261228044332_provider_replacement_order.sql", []string{"operations", "delivery_protocol"}},
@@ -275,7 +277,7 @@ DROP FUNCTION IF EXISTS kaname.bearer_letter_deadline_v1(text,jsonb,text,timesta
 `)
 		}
 		switch step.version {
-		case bindingEmptyAccountVersion, bindingProjectProjectionVersion:
+		case bindingEmptyAccountVersion, bindingProjectProjectionVersion, bindingTargetProjectVersion:
 			// The single migration can wait for admitted writers. In a CLI
 			// rollback we already take AUTH before Goose and debt locks; keep
 			// the CLI's shorter DDL timeout for the entire requested range.
@@ -483,7 +485,8 @@ func (f deliveryRollbackFS) writeDeliveryRollbackPreflight(
 	// Follow that order for the whole group, including the locks taken by preflight.
 	if drainAuthority {
 		writeRollbackAuthority(w)
-	} else if (latest >= bindingProjectProjectionVersion && oldest < bindingProjectProjectionVersion) ||
+	} else if (latest >= bindingTargetProjectVersion && oldest < bindingTargetProjectVersion) ||
+		(latest >= bindingProjectProjectionVersion && oldest < bindingProjectProjectionVersion) ||
 		(latest >= bindingEmptyAccountVersion && oldest < bindingEmptyAccountVersion) ||
 		(latest >= providerReplacementVersion && oldest < providerReplacementVersion) ||
 		(latest >= roleOutputReservationVersion && oldest < roleOutputReservationVersion) ||

@@ -41,6 +41,7 @@ type bindingSequenceCapture struct {
 	inviteConfirmationDeltaReady bool
 	projectionDeltaCapable       bool
 	projectionDeltaReady         bool
+	projectCensus                string
 }
 
 func (s *bindingSequenceCapture) captureCarrier(ctx context.Context) error {
@@ -149,6 +150,7 @@ func (s *bindingSequenceCapture) verifySnapshot(ctx context.Context, accounts []
 				Scan(&rows, &reads, &s.registrationDeltaReady, &s.projectionDeltaReady)
 		})
 	case s.registrationDeltaScoped:
+		s.projectCensus = "scoped_v1"
 		s.registrationDeltaAccounts = slices.Clone(accounts)
 		err = s.queryOptionalBindingDelta(ctx, s.parents.tx, bindingScopedDeltaCapture, func(run pgx.Tx) error {
 			return run.QueryRow(ctx, `SELECT logical_rows,logical_reads,delta_ready
@@ -162,6 +164,7 @@ func (s *bindingSequenceCapture) verifySnapshot(ctx context.Context, accounts []
 				payload, accounts, encoded, budget.RemainingRows(), budget.RemainingReads()).Scan(&rows, &reads, &s.registrationDeltaReady)
 		})
 	default:
+		s.projectCensus = "full_v3"
 		err = s.parents.tx.QueryRow(ctx, `SELECT logical_rows,logical_reads FROM kaname.authority_binding_stage_sequence_capture_v3($1::jsonb,$2::text[],$3::jsonb,$4,$5)`,
 			payload, accounts, encoded, budget.RemainingRows(), budget.RemainingReads()).Scan(&rows, &reads)
 	}

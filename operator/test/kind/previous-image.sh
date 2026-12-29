@@ -103,7 +103,9 @@ verify_invitation_suffix() {
     NR==210 && $2!="20261228044332_provider_replacement_order.sql" {exit 1}
     NR==211 && $2!="20261228044335_binding_empty_account.sql" {exit 1}
     NR==212 && $2!="20261228044338_binding_project_projection.sql" {exit 1}
-    END {if (NR<201 || NR>212) exit 1}
+    NR==213 && ($1!="100644 blob e8e3503c5fe428708f589242ece58962325306fb" ||
+                $2!="20261229001342_binding_target_project.sql") {exit 1}
+    END {if (NR<201 || NR>213) exit 1}
   ' "$1"
 }
 

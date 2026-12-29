@@ -291,6 +291,8 @@ func (b *bindingTimer) finish(err error) {
 	if err != nil {
 		b.sample.SkippedApply = false
 		b.sample.EmptyAccount = false
+		b.sample.ProjectCensus = ""
+		b.sample.ProjectCoordinates = 0
 	}
 	switch state := bindingAttemptState(err); state {
 	case "snapshot", "scope", "clock", "40001", "40P01":

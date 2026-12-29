@@ -10,7 +10,6 @@ import (
 	"time"
 
 	"github.com/PRO-Robotech/kaname/internal/apps/kaname/seed"
-	"github.com/PRO-Robotech/kaname/internal/migrations"
 	kaname "github.com/PRO-Robotech/kaname/internal/repo/kaname"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/stdlib"
@@ -53,11 +52,14 @@ func (tr *projectionRollbackTrace) TraceQueryEnd(ctx context.Context, conn *pgx.
 func TestBindingProjectionRollback(t *testing.T) {
 	const projectionVersion int64 = 20261228044338
 	const emptyAccountVersion int64 = 20261228044335
-	f := newProjectProjectionFixture(t)
+	stage, predecessor := historicalMigrationStage(t, "_binding_project_projection.sql")
+	require.Equal(t, projectionVersion, stage.version)
+	require.Equal(t, emptyAccountVersion, predecessor)
+	f := newProjectProjectionFixture(t, stage)
 	r := f.request(t)
 	db := stdlib.OpenDB(*r.admin.Config().ConnConfig)
 	t.Cleanup(func() { require.NoError(t, db.Close()) })
-	provider := stagedMigrationProvider(t, db, migrations.FS)
+	provider := stagedMigrationProvider(t, db, stage.source)
 	restoreStagedMigrationAtCleanup(t, provider, projectionVersion)
 
 	checkCatalog := func(t *testing.T, installed bool) {
