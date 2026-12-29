@@ -12,7 +12,7 @@ on:
         type: boolean
         default: false
       own_invitation_postgres:
-        description: Run the chart-own invitation checks against PostgreSQL in external-csi
+        description: Run chart-own PostgreSQL tests in external, cnpg-ha and external-csi when both workflows are selected
         type: boolean
         default: false
   workflow_dispatch:
@@ -197,10 +197,46 @@ jobs:
           path: ${{ runner.temp }}/kaname-public/
           if-no-files-found: error
       - name: Delete isolated Kubernetes
+        id: delete-kind
         if: ${{ always() && env.KUBECONFIG != '' }}
         run: operator/test/kind/platform.sh delete "$KANAME_KIND_CLUSTER" "$KUBECONFIG"
       # These Docker tests have their own PostgreSQL. Running them after Kind cleanup
       # keeps their result independent of the infrastructure tests.
+      - name: Set up Go for chart-own PostgreSQL tests
+        id: own-postgres-go
+        if: ${{ !cancelled() && inputs.own_invitation_postgres && (matrix.profile == 'external' || (matrix.profile == 'cnpg-ha' && !inputs.supplemental_p12)) && steps.checkout-source.outcome == 'success' && steps.delete-kind.outcome == 'success' }}
+        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e  # v7
+        with:
+          go-version-file: go.mod
+          cache: false
+      - name: Preload PostgreSQL 16 and Ryuk for chart-own tests
+        id: own-postgres-images
+        if: ${{ !cancelled() && steps.own-postgres-go.outcome == 'success' }}
+        run: |
+          bash .github/scripts/preload-test-images.sh postgres:16-alpine testcontainers/ryuk:0.14.0
+          df -h "$RUNNER_TEMP"
+      - name: восстановление после потери реплики и переключение доставки на PostgreSQL 16
+        id: delivery-transition-pg
+        if: ${{ !cancelled() && steps.own-postgres-images.outcome == 'success' && matrix.profile == 'external' }}
+        timeout-minutes: 10
+        env:
+          KANAME_REQUIRE_INTEGRATION: '1'
+        run: bash .github/scripts/stand-delivery-transition-postgres.sh
+      - name: создание и изменение роли при занятой очереди в PostgreSQL 16
+        id: role-output-pg
+        if: ${{ !cancelled() && steps.own-postgres-images.outcome == 'success' && matrix.profile == 'external' }}
+        timeout-minutes: 10
+        env:
+          KANAME_REQUIRE_INTEGRATION: '1'
+        run: bash .github/scripts/stand-role-output-postgres.sh
+      - name: восстановление операций и подтверждение фиксации в PostgreSQL 16
+        id: operation-recovery-pg
+        if: ${{ !cancelled() && steps.own-postgres-images.outcome == 'success' }}
+        timeout-minutes: 12
+        env:
+          KANAME_REQUIRE_INTEGRATION: '1'
+          KANAME_OPERATION_RECOVERY_HALF: ${{ matrix.profile == 'external' && 'entry' || 'keys' }}
+        run: bash .github/scripts/stand-operation-recovery-postgres.sh
       - name: Set up Go for the invitation PostgreSQL tests
         id: invitation-go
         if: ${{ !cancelled() && inputs.own_invitation_postgres && matrix.profile == 'external-csi' && steps.checkout-source.outcome == 'success' }}

@@ -475,9 +475,9 @@ def test_active_active_keeps_one_build_and_six_kind_scenarios(own_job):
                  "TestNativeForwardWriteBatchPreservesRowwiseMetadataAndBoundsInsertWork",
                  "TestReconcileNativeDelete_PublicExpiry"):
         assert name in locks["run"].split("grants=(", 1)[1].split(")", 1)[0].split()
-    transition = required("fence=(TestDeliveryFenceUpgradeWhileLeased", "entry")
-    assert transition["env"]["KANAME_REQUIRE_INTEGRATION"] == "1"
-    program = transition["run"]
+    required_postgres_step(own_job, "delivery-transition-pg", ENTRY_POSTGRES_FALLBACK, 10)
+    program = postgres_program("delivery-transition-pg")
+    assert program.splitlines()[:2] == ["set -euo pipefail", POSTGRES_SHA_CHECK]
     assert program.split("fence=(", 1)[1].split(")", 1)[0].split() == [
         "TestDeliveryFenceUpgradeWhileLeased", "TestDeliveryFenceLegacyTransportAndPause",
         "TestDeliveryFenceRestoresClaimsAndReceiptsAfterGuardLoss"]
@@ -491,7 +491,6 @@ def test_active_active_keeps_one_build_and_six_kind_scenarios(own_job):
         "TestRecoveryDispatchCommitBoundaryAndSourceWindow", "TestRecoveryDispatchMigrationAndRuntime",
         "TestRecoveryDispatchSurvivesReplicaLoss", "TestRecoveryDispatchCancellationAndIsolation",
         "TestRecoveryDispatchPollCancellation", "TestRecoveryDispatchPollsWithoutWakeup"]
-    assert transition["timeout-minutes"] == 10
     assert program.count("go test -count=1 -timeout=9m -v ./internal/repo/kaname/pg -run ") == 2
     assert program.index('delivery_pid=$!') < program.index('wait "$upgrade_pid"')
     for part in ("-run '^TestActiveActiveUpgradeFromCommonAncestor$' >\"$upgrade\" 2>&1 &",
@@ -1398,16 +1397,47 @@ BINDING_VERIFICATION_CASES = {
 }
 
 
-def required_role_output_step(job):
-    matches = [s for s in job["steps"] if s.get("id") == "role-output-pg"]
+POSTGRES_SCRIPTS = {
+    "delivery-transition-pg": ".github/scripts/stand-delivery-transition-postgres.sh",
+    "role-output-pg": ".github/scripts/stand-role-output-postgres.sh",
+    "operation-recovery-pg": ".github/scripts/stand-operation-recovery-postgres.sh",
+}
+POSTGRES_SHA_CHECK = 'test "$(git rev-parse HEAD)" = "${GITHUB_SHA:?}"'
+ENTRY_POSTGRES_FALLBACK = (
+    "${{ matrix.half == 'entry' && "
+    "!inputs.operator_only && needs.changes.outputs.full != 'true' && "
+    "!contains(fromJSON(needs.changes.outputs.jobs || '[]'), 'operator-kind') }}"
+)
+EXTERNAL_POSTGRES_ROUTE = (
+    "${{ !cancelled() && steps.own-postgres-images.outcome == 'success' && matrix.profile == 'external' }}"
+)
+
+
+def required_postgres_step(job, step_id, guard, minutes):
+    script = POSTGRES_SCRIPTS[step_id]
+    matches = [step for step in job["steps"] if step.get("id") == step_id or script in step.get("run", "")]
     assert len(matches) == 1
-    step = matches[0]
-    assert step.get("if") == "matrix.half == 'entry'"
+    [step] = matches
+    assert step["id"] == step_id and step["if"] == guard
     assert not step.get("continue-on-error")
+    assert step["timeout-minutes"] == minutes
     assert step["env"].get("KANAME_REQUIRE_INTEGRATION") == "1"
-    assert step["run"].strip().splitlines() == [
+    assert step["run"] == f"bash {script}"
+    return step
+
+
+def postgres_program(step_id):
+    header, program = (ROOT / POSTGRES_SCRIPTS[step_id]).read_text().split("\n\n", 1)
+    assert header.splitlines() == [
+        "#!/usr/bin/env bash", "# Copyright (c) PRO-Robotech", "# SPDX-License-Identifier: AGPL-3.0-or-later",
+    ]
+    return program
+
+
+def require_role_output_program(program):
+    assert program.strip().splitlines() == [
         "set -euo pipefail", "umask 077",
-        'test "$(git rev-parse HEAD)" = "$GITHUB_SHA"',
+        POSTGRES_SHA_CHECK,
         "python3 -B -m unittest discover -s tests/newman/scripts -p role_output_cases_test.py",
         "pattern=$(python3 -B tests/newman/scripts/role_output_cases.py --pattern)",
         'test -n "$pattern"',
@@ -1415,7 +1445,6 @@ def required_role_output_step(job):
         '  python3 -B tests/newman/scripts/role_output_cases.py --expected-sha "$GITHUB_SHA" '
         '--checkout-sha "$(git rev-parse HEAD)"',
     ]
-    return step
 
 
 def test_operation_upgrade_uses_the_actual_207_release():
@@ -1491,7 +1520,8 @@ def test_real_project_readers_and_prior_schema_are_distinct():
 
 
 def test_role_outputs_use_real_images_in_existing_jobs(own_job):
-    required_role_output_step(own_job)
+    required_postgres_step(own_job, "role-output-pg", ENTRY_POSTGRES_FALLBACK, 10)
+    require_role_output_program(postgres_program("role-output-pg"))
     workflows = ROOT / ".github/workflows"
     images = yaml.safe_load((workflows / "kaname-operator-images.yml").read_text())
     steps = images["jobs"]["build"]["steps"]
@@ -1519,11 +1549,10 @@ def test_role_outputs_use_real_images_in_existing_jobs(own_job):
     ]
 
 
-@pytest.mark.parametrize("change", ["missing", "disabled", "continued", "wrong-half", "wrong-sha",
-                                    "no-go", "wrong-filter", "no-report", "no-pipefail", "short"])
+@pytest.mark.parametrize("change", ["missing", "disabled", "continued", "wrong-half", "short", "inline"])
 def test_role_outputs_reject_partial_ci(own_job, change):
     job = deepcopy(own_job)
-    step = required_role_output_step(job)
+    step = required_postgres_step(job, "role-output-pg", ENTRY_POSTGRES_FALLBACK, 10)
     if change == "missing":
         job["steps"].remove(step)
     elif change == "disabled":
@@ -1535,16 +1564,23 @@ def test_role_outputs_reject_partial_ci(own_job, change):
     elif change == "short":
         step["env"].pop("KANAME_REQUIRE_INTEGRATION")
     else:
-        old, new = {
-            "wrong-sha": ("$GITHUB_SHA", "a" * 40),
-            "no-go": ("go test", "echo go test"),
-            "wrong-filter": ('-run "$pattern"', "-run '^TestAbsent$'"),
-            "no-report": ("  python3 -B tests/newman/scripts/role_output_cases.py", "  cat"),
-            "no-pipefail": ("set -euo pipefail", "true"),
-        }[change]
-        step["run"] = step["run"].replace(old, new)
+        step["run"] = postgres_program("role-output-pg")
     with pytest.raises(AssertionError):
-        required_role_output_step(job)
+        required_postgres_step(job, "role-output-pg", ENTRY_POSTGRES_FALLBACK, 10)
+
+
+@pytest.mark.parametrize("old,new", [
+    ("${GITHUB_SHA:?}", "a" * 40),
+    ("go test", "echo go test"),
+    ('-run "$pattern"', "-run '^TestAbsent$'"),
+    ("  python3 -B tests/newman/scripts/role_output_cases.py", "  cat"),
+    ("set -euo pipefail", "true"),
+])
+def test_role_output_program_rejects_removed_checks(old, new):
+    program = postgres_program("role-output-pg")
+    assert old in program
+    with pytest.raises(AssertionError):
+        require_role_output_program(program.replace(old, new))
 
 
 INVITATION_SCRIPT = ".github/scripts/stand-invitation-postgres.sh"
@@ -1645,6 +1681,90 @@ def required_invitation_routes(newman, operator):
     assert all(not step.get("continue-on-error") for step in (checkout, go, images))
     assert steps.index(cleanup) < steps.index(go) < steps.index(images) < steps.index(receiver)
     return fallback, receiver, go, images
+
+
+def required_redistributed_postgres_routes(newman, operator):
+    own = newman["jobs"]["chart-own"]
+    kind = operator["jobs"]["kubernetes"]
+    steps = kind["steps"]
+    assert kind["strategy"]["matrix"] == {"profile": ["cnpg", "cnpg-ha", "external", "external-csi"]}
+    assert [row["half"] for row in own["strategy"]["matrix"]["include"]] == ["entry", "keys"]
+
+    [cleanup] = [step for step in steps if step.get("id") == "delete-kind"]
+    assert cleanup["if"] == "${{ always() && env.KUBECONFIG != '' }}"
+    assert cleanup["run"] == 'operator/test/kind/platform.sh delete "$KANAME_KIND_CLUSTER" "$KUBECONFIG"'
+    required_invitation_routes(newman, operator)
+    [go] = [step for step in steps if step.get("id") == "own-postgres-go"]
+    assert go["if"] == (
+        "${{ !cancelled() && inputs.own_invitation_postgres && "
+        "(matrix.profile == 'external' || (matrix.profile == 'cnpg-ha' && !inputs.supplemental_p12)) && "
+        "steps.checkout-source.outcome == 'success' && steps.delete-kind.outcome == 'success' }}"
+    )
+    assert go["uses"].startswith("actions/setup-go@")
+    assert go["with"] == {"go-version-file": "go.mod", "cache": False}
+    [images] = [step for step in steps if step.get("id") == "own-postgres-images"]
+    assert images["if"] == "${{ !cancelled() && steps.own-postgres-go.outcome == 'success' }}"
+    assert images["run"].splitlines() == [
+        "bash .github/scripts/preload-test-images.sh postgres:16-alpine testcontainers/ryuk:0.14.0",
+        'df -h "$RUNNER_TEMP"',
+    ]
+    assert steps.index(cleanup) < steps.index(go) < steps.index(images)
+    assert all(not step.get("continue-on-error") for step in (cleanup, go, images))
+
+    routes = {"delete-kind": cleanup, "own-postgres-go": go, "own-postgres-images": images}
+    for step_id in ("delivery-transition-pg", "role-output-pg"):
+        fallback = required_postgres_step(own, step_id, ENTRY_POSTGRES_FALLBACK, 10)
+        receiver = required_postgres_step(kind, step_id, EXTERNAL_POSTGRES_ROUTE, 10)
+        assert fallback["name"] == receiver["name"]
+        assert steps.index(images) < steps.index(receiver)
+        routes[f"{step_id}-fallback"] = fallback
+        routes[f"{step_id}-receiver"] = receiver
+    return routes
+
+
+def test_redistributed_postgres_use_existing_jobs_and_cleanup(invitation_workflows):
+    required_redistributed_postgres_routes(*invitation_workflows)
+
+
+@pytest.mark.parametrize("target,field,value", [
+    ("delivery-transition-pg-fallback", "if", "matrix.half == 'entry'"),
+    ("delivery-transition-pg-receiver", "if", EXTERNAL_POSTGRES_ROUTE.replace("'external'", "'cnpg-ha'")),
+    ("role-output-pg-fallback", "if", ENTRY_POSTGRES_FALLBACK.replace(
+        "!inputs.operator_only && ", "",
+    )),
+    ("role-output-pg-receiver", "continue-on-error", True),
+    ("own-postgres-go", "if", "${{ !cancelled() }}"),
+    ("own-postgres-go", "if", "${{ !cancelled() && !inputs.supplemental_p12 }}"),
+    ("own-postgres-go", "with", {"go-version-file": "operator/go.mod", "cache": False}),
+    ("own-postgres-images", "run", "docker pull postgres:16-alpine"),
+    ("own-postgres-images", "if", None),
+    ("delete-kind", "run", "true"),
+])
+def test_redistributed_postgres_reject_partial_routes(invitation_workflows, target, field, value):
+    newman, operator = deepcopy(invitation_workflows)
+    routes = required_redistributed_postgres_routes(newman, operator)
+    routes[target][field] = value
+    with pytest.raises(AssertionError):
+        required_redistributed_postgres_routes(newman, operator)
+
+
+@pytest.mark.parametrize("step_id", POSTGRES_SCRIPTS)
+@pytest.mark.parametrize("sha", [None, "", "1" * 40])
+def test_redistributed_postgres_reject_wrong_revision_before_running(tmp_path, step_id, sha):
+    git = tmp_path / "git"
+    git.write_text("#!/bin/sh\nprintf '%s\\n' " + "2" * 40 + "\n")
+    git.chmod(0o700)
+    for name in ("go", "python3"):
+        sentinel = tmp_path / name
+        sentinel.write_text('#!/bin/sh\ntouch "$RUNNER_TEMP/ran"\nexit 1\n')
+        sentinel.chmod(0o700)
+    env = dict(os.environ, RUNNER_TEMP=str(tmp_path),
+               PATH=f"{tmp_path}{os.pathsep}{os.environ['PATH']}")
+    env.pop("GITHUB_SHA", None)
+    if sha is not None:
+        env["GITHUB_SHA"] = sha
+    result = subprocess.run(["bash", POSTGRES_SCRIPTS[step_id]], cwd=ROOT, env=env, capture_output=True, timeout=10)
+    assert result.returncode == 1 and not (tmp_path / "ran").exists()
 
 
 def required_invitation_program(program):
