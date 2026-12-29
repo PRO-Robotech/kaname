@@ -20,7 +20,7 @@ import (
 //
 // Иерархия YAML:
 //
-//	logger:        { level }
+//	logger:        { level, binding-timing }
 //	api-server:    { endpoint, internal-endpoint, graceful-shutdown }
 //	repository:    { postgres }
 //	authn:         { mode, domain, hooks, jwks, dpop } # режим, домен, обработчики, ключи JWKS и привязка DPoP
@@ -113,6 +113,9 @@ type AuthZConfig struct {
 type LoggerConfig struct {
 	// Level — одно из FATAL|ERROR|WARN|INFO|DEBUG.
 	Level string `mapstructure:"level"`
+	// BindingTiming включает наблюдение за временем AccessBinding.Create в serve.
+	// По умолчанию выключено.
+	BindingTiming bool `mapstructure:"binding-timing"`
 }
 
 // SubscriptionConfig — посадка потока изменений ресурсов.

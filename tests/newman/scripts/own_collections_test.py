@@ -1464,6 +1464,13 @@ def required_invitation_routes(newman, operator):
         f"${{{{ {dispatch} || {full} || {selected.format('chart-own')} }}}}"
     )
     events = operator.get("on", operator.get(True))
+    assert caller["with"]["supplemental_p12"] == "${{ inputs.operator_only == true && inputs.aa11_experiment != '' }}"
+    experiment = events["workflow_call"]["inputs"]["supplemental_p12"]
+    assert experiment["type"] == "boolean" and experiment["default"] is False
+    assert operator["concurrency"] == {
+        "group": "kaname-operator-e2e-${{ github.ref }}${{ inputs.supplemental_p12 && format('-p12-{0}', github.run_id) || '' }}",
+        "cancel-in-progress": True,
+    }
     call_input = events["workflow_call"]["inputs"]["own_invitation_postgres"]
     assert call_input["type"] == "boolean" and call_input["default"] is False
     assert not events["workflow_dispatch"]

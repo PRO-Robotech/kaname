@@ -5,6 +5,7 @@ package controller
 
 import (
 	"fmt"
+	"maps"
 	"net"
 	"path"
 	"slices"
@@ -162,9 +163,13 @@ func (w workloadPlan) config() (*corev1.ConfigMap, error) {
 	if w.i.Spec.AuthorityProtocol.Mode == AuthorityProtocolFull {
 		authorityProtocol["full-semantics"] = true
 	}
+	logger := map[string]any{"level": "INFO"}
+	if w.i.Spec.Diagnostics.BindingTiming {
+		logger["binding-timing"] = true
+	}
 	config := map[string]any{
 		"authority-protocol": authorityProtocol,
-		"logger":             map[string]any{"level": "INFO"},
+		"logger":             logger,
 		"own-ceilings": map[string]any{
 			"accounts-per-identity": 5, "credentials-per-user": 12,
 			"credentials-per-service-account": 24, "access-keys-per-user": 3,
@@ -430,9 +435,22 @@ func (w workloadPlan) deployment(config *corev1.ConfigMap) *appsv1.Deployment {
 		}
 	}
 	revision := shortHash(pod, config.Data, w.tls.Revision, w.i.Spec.RestartToken)
+	initializerRevision := revision
+	if w.i.Spec.Diagnostics.BindingTiming {
+		// Only the serving container reads binding timing. Preserve the exact
+		// initializer stamp used to resume an interrupted database bootstrap.
+		// The generated YAML sorts binding-timing first under logger.
+		const bindingTiming = "\nlogger:\n  binding-timing: true\n"
+		configYAML := config.Data["config.yaml"]
+		if strings.Contains(configYAML, bindingTiming) {
+			initializerData := maps.Clone(config.Data)
+			initializerData["config.yaml"] = strings.Replace(configYAML, bindingTiming, "\nlogger:\n", 1)
+			initializerRevision = shortHash(pod, initializerData, w.tls.Revision, w.i.Spec.RestartToken)
+		}
+	}
 	annotations := map[string]string{
 		revisionAnnotation:            revision,
-		initializerRevisionAnnotation: revision,
+		initializerRevisionAnnotation: initializerRevision,
 		"prometheus.io/scrape":        "true",
 		"prometheus.io/port":          strconv.Itoa(int(metricsListener.port)),
 		"prometheus.io/path":          "/metrics",

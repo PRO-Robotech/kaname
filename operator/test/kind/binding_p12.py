@@ -18,6 +18,8 @@ import sys
 import tempfile
 import time
 
+from binding_p12_capture import TimingCapture
+from binding_p12_timing import verify_timings
 from binding_probe_fixture import cleanup_p12, prepare_p12, refresh_p12
 from binding_probe_stats import NS
 
@@ -87,29 +89,9 @@ def operator_image(site, revision):
 
 # Only the identity fingerprint and fixed fields survive the private query.
 # Do not use the cached exec endpoint to infer which server CNPG currently routes to.
-PRIMARY = """
-BEGIN READ ONLY;
-SELECT json_build_object(
-    'server', current_setting('server_version_num')::int,
-    'writable', NOT pg_is_in_recovery() AND current_setting('default_transaction_read_only')='off',
-    'postmaster', pg_postmaster_start_time(), 'timeline', (pg_control_checkpoint()).timeline_id,
-    'instance', (SELECT instance_id FROM kaname.operation_execution_instance),
-    'ledger', (SELECT json_agg(version_id ORDER BY id)
-               FROM public.goose_db_version WHERE is_applied AND version_id <> 0),
-    'max', current_setting('max_connections')::int,
-    'ordinary', current_setting('max_connections')::int
-         - current_setting('superuser_reserved_connections')::int - current_setting('reserved_connections')::int,
-    'fsync', current_setting('fsync'), 'sync', current_setting('synchronous_commit'),
-    'full_pages', current_setting('full_page_writes'),
-    'mode', json_build_array(c.required_contract, c.staged_contract),
-    'model', json_build_array(i.model_id, i.catalog_id, i.projector_version))
-FROM ONLY kaname.authority_semantic_identity i
-CROSS JOIN ONLY kaname.authority_writer_contract c
-CROSS JOIN ONLY kaname.authority_writer_protocol p
-WHERE i.singleton AND c.singleton AND p.singleton AND i.phase='active' AND p.enforcement='strict'
-  AND i.protocol_version=1 AND p.protocol_version=1;
-COMMIT;
-"""
+PRIMARY = ("BEGIN READ ONLY;\n" +
+           Path(__file__).with_name("pg-binding-p12-primary.sql").read_text(encoding="utf-8") +
+           "COMMIT;\n")
 
 
 # The control must run on the unchanged 213 prefix. The next revision may
@@ -125,6 +107,10 @@ def release_ledger():
 
 
 def primary(site, mode):
+    return primary_observation(site, mode)[0]
+
+
+def primary_observation(site, mode):
     cluster = json.loads(site.k("get", "cluster.postgresql.cnpg.io/kaname-pg", "-o", "json"))
     name = cluster["status"]["currentPrimary"]
     require(cluster["spec"]["instances"] == cluster["status"]["readyInstances"] == 1
@@ -139,10 +125,20 @@ def primary(site, mode):
             and record["ledger"] == numbers and len(record["model"]) == 3 and all(record["model"])
             and all(record[key] for key in ("postmaster", "timeline", "instance"))
             and all(record[key] == "on" for key in ("fsync", "sync", "full_pages")), "database_contract")
-    return {"identity": fingerprint((cluster["metadata"]["uid"], name, uid, record)),
+    # Bracket each window by exact MVCC versions. A Gen1 entry checks the
+    # required writer but permits a staged transition. Even a transition
+    # 1/1 -> 1/2 -> 1/1 invalidates this observation. No extra SQL runs in
+    # either measured transaction.
+    record = dict(record)
+    versions = record.pop("versions", None)
+    require(record["contract_valid"] is True and type(versions) is list and len(versions) == 4
+            and all(isinstance(value, str) and re.fullmatch(r"[1-9][0-9]*/[0-9]+/\([0-9]+,[1-9][0-9]*\)", value)
+                    for value in versions), "authority_snapshot")
+    public = {"identity": fingerprint((cluster["metadata"]["uid"], name, uid, record)),
             "model": fingerprint(record["model"]), "version": numbers[-1], "migrations": len(numbers),
             "migration_digest": files_digest, **{k: record[k] for k in
-            ("max", "ordinary", "mode", "server", "fsync", "sync", "full_pages")}}
+               ("max", "ordinary", "mode", "server", "fsync", "sync", "full_pages")}}
+    return public, (tuple(record["model"]), fingerprint(versions))
 
 
 class Topology:
@@ -164,6 +160,7 @@ class Topology:
         obj = self.site.resource()
         spec = dict(obj["spec"])
         require(obj["metadata"]["uid"] == self.site.uid and spec["authorityProtocol"]["mode"] == self.plan.mode
+                and spec.get("diagnostics", {}).get("bindingTiming") is True
                 and spec["maxReplicas"] == 5 and spec.pop("replicas") == count
                 and obj["status"]["databaseEndpoint"] == "kaname-pg-rw.kaname.svc:5432"
                 and spec["postgres"]["tls"]["sslMode"] == "verify-full"
@@ -176,8 +173,10 @@ class Topology:
         count = len(self.pods)
         require(self.site.ready(count) == self.pods and self.site.ready_revision == self.initial
                 and self.spec == self.verify_spec(count), "topology")
-        require(primary(self.site, self.plan.mode) == self.db, "primary_changed")
+        db, snapshot = primary_observation(self.site, self.plan.mode)
+        require(db == self.db, "primary_changed")
         require(operator_image(self.site, self.revision) == self.operator, "operator_changed")
+        return snapshot
 
     def peers(self, forwarding, first=None):
         ordered = sorted(self.pods.items(), key=lambda item: (item[0] != first, item[0]))
@@ -255,6 +254,43 @@ def public_seed(probe, topo, forwarding):
                             "oauthRedirectUri": ceremony.REDIRECT}, ports, topo.pki)
 
 
+def backend_evidence(evidence, rows, bindings, operations, states, mode, before, after):
+    """Join confirmed commits only inside one unchanged authority snapshot.
+
+    Driver and observer see the same effect. A slow ACK does not imply a late
+    COMMIT. Keep both independent brackets even when their intersection narrows
+    a threshold, and never substitute the driver for a missing primary sample.
+    """
+    proof = verify_timings(evidence.records, rows, bindings, operations, mode=mode,
+                           identity=before[0], clock_verified=evidence.clock_verified)
+    proof.update(capture_complete=evidence.complete, capture_reason=evidence.reason,
+                 authority_stable=before == after, clock_verified=evidence.clock_verified)
+    proof["complete"] = (proof["complete"] and evidence.complete and before == after
+                         and len(states) == len(rows))
+    if not proof["complete"]:
+        return proof, states
+    joined = []
+    for slot, row, state in zip(proof["slots"], rows, states):
+        start = row["start"]
+        if not state.get("same_subject") or "binding" not in state or "subject" not in state:
+            proof["complete"] = False
+            slot["intersection"] = "missing_primary"
+            continue
+        lo = max(start, state["binding"][0], state["subject"][0])
+        hi = min(state["binding"][1], state["subject"][1])
+        slot["primary_bounds_ns_from_post"] = [lo - start, hi - start]
+        send, ack = slot["commit_bounds_ns_from_post"]
+        lo, hi = max(lo, start + send), min(hi, start + ack)
+        if lo > hi or any(state[key][1] < lo for key in ("object", "ledger") if key in state):
+            proof["complete"] = False
+            slot["intersection"] = "conflict"
+            continue
+        slot["intersection"] = "consistent"
+        slot["joined_bounds_ns_from_post"] = [lo - start, hi - start]
+        joined.append(dict(state, binding=(lo, hi), subject=(lo, hi)))
+    return proof, joined if proof["complete"] else states
+
+
 class Series:
     def __init__(self, topo):
         self.topo, self.plan, self.report = topo, topo.plan, topo.report
@@ -291,7 +327,7 @@ class Series:
 
     def capture(self, phase, peers, size, rate, seconds, repetition=0):
         topo, probe = self.topo, self.probe
-        topo.verify()
+        authority_before = topo.verify()
         index = self.next_index
         self.next_index += size
         entries = self.entries[index:self.next_index]
@@ -308,7 +344,8 @@ class Series:
         require(step["debt_start"]["complete"], "initial_debt")
         receipts, operations = [], []
         step["resource_pods"] = [fingerprint(topo.pods[name]) for name in sorted(topo.pods)]
-        with probe.ProbeResources(topo.site, topo.pods) as counters:
+        with (probe.ProbeResources(topo.site, topo.pods) as counters,
+              TimingCapture(topo.site, peers, max_records=size) as evidence):
             with probe.Monitor(topo.site, entries, long_series=True) as monitor:
                 self.unsettled.update(range(index, index + size))
                 start, rows = probe.run_http(
@@ -333,10 +370,12 @@ class Series:
             matched = (receipts == observed.binding_ids and all(
                 bool(identifier) == ("receipt" in row) for identifier, row in zip(receipts, rows)))
             routed = all(row.get("route") == i % len(fronts) for i, row in enumerate(rows))
-            step.update(probe.measure_step(
-                rate=rate, window_start_ns=start, rows=rows, states=observed.states,
-                replicas=len(fronts), offered=size, monitor_ok=not monitor.error and matched and routed,
-                strict_p12=True, window_ns=seconds * NS))
+            # Keep the independent primary/HTTP sample if a later diagnostic
+            # or identity check cannot be completed.
+            params = dict(rate=rate, window_start_ns=start, rows=rows, replicas=len(fronts),
+                          offered=size, monitor_ok=not monitor.error and matched and routed,
+                          strict_p12=True, window_ns=seconds * NS)
+            step.update(probe.measure_step(states=observed.states, **params))
             if matched and not monitor.error and not self.unsettled:
                 step["debt_end"] = drain_check(topo.site, entries, receipts, deadline=deadline,
                                                operation_ids=operations,
@@ -347,7 +386,19 @@ class Series:
             step.update(receipt_ids_match=matched, monitor_samples=observed.count,
                         max_query_ms=observed.max_query_ns / 1e6,
                         resources=counters.finish(start, end, deadline=time.monotonic() + 20, binding_ids=ids))
-        topo.verify()
+            # The log snapshot has its own deadline outside the original
+            # primary drain budget. Followers continue throughout the check.
+            evidence.finish(operations, deadline=time.monotonic() + 15)
+        authority_after = topo.verify()
+        proof, joined = backend_evidence(evidence, rows, receipts, operations, observed.states,
+                                         self.plan.mode, authority_before, authority_after)
+        step["backend"] = proof
+        if proof["complete"] and params["monitor_ok"] and "p12" in step:
+            measured = probe.measure_step(states=joined, **params)
+            require("p12" in measured, "joined_intervals")
+            measured["p12"]["commit_evidence"] = "primary_intersect_driver"
+            step.update(measured)
+        require(authority_before == authority_after, "authority_changed")
         require(not monitor.error and matched and routed and step["resources"]["topology"] == "stable",
                 "observation")
         # Retain an incomplete or over-budget sample. Always run both planned
@@ -409,6 +460,42 @@ def wait_for(directory, phase, deadline):
 CRITERIA = ("commit", "project_get", "own_v_get", "materialization", "joint")
 
 
+def confirmed_refusals(step):
+    """Prove a failed window without manufacturing a commit for a refusal.
+
+    A synchronous refusal has no operation. A terminal refusal has a
+    confirmed operation but no binding. In either case require a matching
+    negative census on the primary, a complete schedule, and independent
+    backend evidence for every successful neighbour. Never infer success.
+    """
+    backend = step.get("backend", {})
+    p12, debt = step.get("p12", {}), step.get("debt_end", {})
+    requests = p12.get("requests", [])
+    census, slots = debt.get("rows", []), backend.get("slots", [])
+    if (step["status"] != "failed" or not backend.get("authority_stable") or not backend.get("clock_verified")
+            or backend.get("capture_reason") not in ("complete", "operation_coverage")
+            or not debt.get("complete") or debt.get("unaccounted_operations") != 0
+            or not requests or not (len(requests) == len(slots) == len(census) == step["size"])
+            or any(item["status"] != "failed" for item in p12["criteria"].values())):
+        return False
+    refused = 0
+    for index, (request, state, slot) in enumerate(zip(requests, census, slots)):
+        if (request["ordinal"] != index or slot["ordinal"] != index or state["ordinal"] != index
+                or request["submission"] != "on_time" or "start" not in request):
+            return False
+        errors = request["errors"]
+        if (state["outcome"] == "no_admission" and slot["outcome"] == "rejected"
+                and request.get("rejected") is True and errors.get("post") in ("http_client", "http_conflict")):
+            refused += 1
+        elif (state["outcome"] == "refused_without_effect" and slot["outcome"] == "unconfirmed"
+              and request.get("settled") is True and "receipt" not in request
+              and errors.get("receipt") in ("operation_rejected", "operation_failed", "operation_conflict")):
+            refused += 1
+        elif state["outcome"] != "completed" or slot["outcome"] != "verified" or errors:
+            return False
+    return refused > 0
+
+
 def coverage(series, report):
     """Keep proven outcomes for each threshold even when another straddles.
 
@@ -427,6 +514,7 @@ def coverage(series, report):
         criteria = p12.get("criteria", {})
         valid = (step["status"] in ("passed", "failed", "indeterminate")
                  and set(criteria) == set(CRITERIA) and step["status"] == criteria["joint"]["status"]
+                 and (step.get("backend", {}).get("complete") is True or confirmed_refusals(step))
                  and step["resources"]["status"] == "observed"
                  and step["debt_start"]["complete"] and step["debt_end"]["complete"]
                  and step["receipt_ids_match"] and step["monitor_ok"] and p12["schedule"]["complete"])

@@ -124,8 +124,15 @@ type CreateAccessBindingUseCase struct {
 	keys shared.RegisteredKeys
 	// delegated — делегированный путь права выдавать (kaname#986, Р2); nil —
 	// путь выключен (отказ, а не всеразрешение).
-	delegated *DelegatedGrantPath
-	logger    *slog.Logger
+	delegated     *DelegatedGrantPath
+	logger        *slog.Logger
+	bindingTiming bool
+}
+
+// EnableBindingTiming is configured once at startup. Selection is never
+// controlled by a header or a field of the public request.
+func (h *Handler) EnableBindingTiming() {
+	h.create.bindingTiming = true
 }
 
 func NewCreateAccessBindingUseCase(r Repo, opsRepo operations.Repo, cat catalog.Source) *CreateAccessBindingUseCase {
@@ -258,6 +265,20 @@ func (u *CreateAccessBindingUseCase) Execute(ctx context.Context, b domain.Acces
 	if err := b.Validate(); err != nil {
 		return nil, shared.MapValidationErr(err)
 	}
+	var timing *kanamerepo.BindingTiming
+	dispatched := false
+	if u.bindingTiming && u.logger != nil && u.logger.Enabled(ctx, slog.LevelInfo) &&
+		u.decisions != nil && len(b.AccessLabels) == 0 {
+		timing = &kanamerepo.BindingTiming{BindingSHA256: kanamerepo.BindingEvidenceDigest("binding", string(b.ID))}
+		ctx = kanamerepo.WithBindingTiming(ctx, timing)
+		// Only this goroutine owns the record until dispatch. A synchronous
+		// refusal must not masquerade as a worker execution.
+		defer func() {
+			if !dispatched {
+				u.logger.InfoContext(ctx, "binding create timing", "timing", timing)
+			}
+		}()
+	}
 	if len(b.AccessLabels) != 0 && u.decisions == nil && u.enrolled == nil {
 		return nil, status.Error(codes.FailedPrecondition, "Protected access binding creation requires an enrolled writer")
 	}
@@ -373,6 +394,9 @@ func (u *CreateAccessBindingUseCase) Execute(ctx context.Context, b domain.Acces
 	if err != nil {
 		return nil, err
 	}
+	if timing != nil {
+		timing.OperationSHA256 = kanamerepo.BindingEvidenceDigest("operation", op.ID)
+	}
 	parent := domain.ResourceRef{Type: domain.ScopeTypeToDotted(string(b.ResourceType)), ID: b.ResourceID}
 	attachOperation, err := shared.AdmitResourceCreation(shared.WithOperationParent(ctx, parent), u.opsRepo, op)
 	if err != nil {
@@ -389,7 +413,20 @@ func (u *CreateAccessBindingUseCase) Execute(ctx context.Context, b domain.Acces
 	// creator may briefly race the materialization and is handled by the client's
 	// bounded retry (design-review: eventual-consistency model).
 	principal := operations.PrincipalFromContext(ctx)
+	if timing != nil {
+		// Dispatch may terminate without invoking the callback (for example,
+		// if no worker can accept the claim). Preserve the admitted command
+		// separately. A value snapshot cannot acquire a later claim, worker
+		// timestamp or additional attempt. Completed checks are immutable.
+		u.logger.InfoContext(ctx, "binding admission timing", "timing", *timing)
+	}
+	dispatched = true
 	shared.RunOperation(ctx, u.opsRepo, op.ID, func(ctx context.Context) (res *anypb.Any, derr error) {
+		if timing != nil {
+			timing.WorkerNS = kanamerepo.BindingClockNS()
+			ctx = kanamerepo.WithBindingTiming(ctx, timing)
+			defer u.logger.InfoContext(ctx, "binding create timing", "timing", timing)
+		}
 		ctx = attachOperation(ctx)
 		ctx = operations.WithPrincipal(ctx, principal)
 		// The operations worker masks any non-gRPC-status error (including a
@@ -647,6 +684,12 @@ func (u *CreateAccessBindingUseCase) writeCreatedBinding(ctx context.Context, w 
 	}
 	if err != nil {
 		return bindingCreationResult{}, mapBindingCreateWriteError(ctx, capability, "emit-reconcile-event", err)
+	}
+	if timing := kanamerepo.BindingDecisionTimingFromContext(ctx); timing != nil {
+		// Only record successful per-subject audit and the original, durable
+		// event on this writer. Neither one by itself establishes COMMIT.
+		timing.Audit = len(b.Subjects) > 0
+		timing.Outbox = result.eventID > 0
 	}
 	return result, nil
 }

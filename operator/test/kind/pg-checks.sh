@@ -35,15 +35,28 @@ pg_admin() {
     env PGOPTIONS='-c statement_timeout=15000' psql -XqAtw -v ON_ERROR_STOP=1 -U postgres -d kaname -c "$sql"
 }
 
+pg_binding_primary_process() {
+  kn --request-timeout=10s get "pod/$1" -o json |
+    jq -ce --arg owner "$2" '
+      select(.metadata.deletionTimestamp==null and
+        any(.metadata.ownerReferences[]?; .uid==$owner and .kind=="Cluster" and .controller==true)) |
+      .metadata.uid as $uid |
+      [.status.containerStatuses[] | select(.name=="postgres" and .ready)] |
+      select(length==1) | .[0] | [$uid,.containerID,.state.running.startedAt,.restartCount] |
+      select(all(.[:3][]; type=="string" and length>0) and (.[3]|type)=="number")'
+}
+
 pg_verify_binding_authority() {
-  local uid=$1 writer=$2 cluster primary creation contract=1 full_check=TRUE result
+  local uid=$1 writer=$2 cluster_info primary creation contract=1 full_check=TRUE result primary_before cluster_id primary_after
   [[ $uid =~ ^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$ && $writer =~ ^[0-9a-f]{64}$ ]] || return 1
-  cluster=$(kn --request-timeout=10s get clusters.postgresql.cnpg.io/kaname-pg -o json) || return
-  primary=$(jq -er '.status.currentPrimary | strings | select(test("^kaname-pg-[0-9]+$"))' <<< "$cluster") || return
+  cluster_info=$(kn --request-timeout=10s get clusters.postgresql.cnpg.io/kaname-pg -o json) || return
+  primary=$(jq -er '.status.currentPrimary | strings | select(test("^kaname-pg-[0-9]+$"))' <<< "$cluster_info") || return
+  cluster_id=$(jq -er '.metadata.uid | strings | select(length>0)' <<< "$cluster_info") || return
+  primary_before=$(pg_binding_primary_process "$primary" "$cluster_id") || return
   creation=$(jq -er '
     .metadata.uid as $uid |
     .metadata.annotations["install.kaname.cloud/postgres-creation"] |
-    select(startswith($uid+"/")) | split("/") | select(length==2) | .[1]' <<< "$cluster") || return
+    select(startswith($uid+"/")) | split("/") | select(length==2) | .[1]' <<< "$cluster_info") || return
   [[ $creation =~ ^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$ ]] || return 1
   if [[ $binding_authority_mode = FULL ]]; then
     contract=2
@@ -72,6 +85,8 @@ pg_verify_binding_authority() {
         AND ($full_check))
     AND NOT EXISTS (SELECT FROM ONLY kaname.publication_model_revision);" "$primary") || return
   [[ $result = t ]] || { echo 'provenance: clean authority database contract or origin' >&2; return 1; }
+  primary_after=$(pg_binding_primary_process "$primary" "$cluster_id") || return
+  [[ $primary_before = "$primary_after" ]] || return 1
   [[ $(kn --request-timeout=10s get clusters.postgresql.cnpg.io/kaname-pg -o 'jsonpath={.status.currentPrimary}') = "$primary" ]]
 }
 

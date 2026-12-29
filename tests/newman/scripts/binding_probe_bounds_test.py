@@ -1,0 +1,267 @@
+# Copyright (c) PRO-Robotech
+# SPDX-License-Identifier: AGPL-3.0-or-later
+
+"""P12 boundaries can be replayed without a product deployment."""
+
+from dataclasses import asdict
+from importlib import import_module
+import json
+from pathlib import Path
+import sys
+from types import SimpleNamespace
+import unittest
+from unittest.mock import patch
+
+KIND = Path(__file__).resolve().parents[3] / "operator/test/kind"
+with patch.object(sys, "path", [str(KIND), *sys.path]):
+    p12 = import_module("binding_p12")
+    bounds = import_module("binding_p12_bounds")
+
+
+def sample(phase, repeat, size, changes, *, schedule=True, failed_rows=0):
+    criteria = {}
+    for name in p12.CRITERIA:
+        status = changes.get(name, "passed")
+        counts = {"within": size if status == "passed" else size - 1,
+                  "over": int(status == "failed" and not failed_rows),
+                  "straddles": int(status == "indeterminate"), "missing": 0}
+        criteria[name] = {"status": status, "thresholds_ms": {bounds.THRESHOLD[name]: counts}}
+    return {
+        "phase": phase,
+        "repeat": repeat,
+        "status": criteria["joint"]["status"],
+        "resources": {"status": "observed"},
+        "monitor_ok": True,
+        "backend": {"complete": True},
+        "debt_start": {"complete": True},
+        "debt_end": {"complete": True},
+        "receipt_ids_match": True,
+        "outcomes": {"failed_rows": failed_rows},
+        "first_request_from_send_ms": {"binding": [45, 78]},
+        "p12": {"schedule": {"complete": schedule, "counts": {
+            "on_time": size if schedule else size - 1, "late": int(not schedule),
+        }}, "criteria": criteria},
+    }
+
+
+def record(rate, *repeats, series="short", rep=0, eligible=True, late=0, settled=False, cold=None):
+    plan = p12.Plan.parse(f"Gen1/ArmNames/3/{series}/{rate}/{rep}")
+    steps = [sample("first", 0, 1, cold or {}), sample("replacement", 0, 1, {})]
+    for position, ((number, _, size), outcomes) in enumerate(zip(plan.windows, repeats), 1):
+        steps.append(sample("window", number, size, outcomes, schedule=position != late,
+                            failed_rows=int(settled and position == 1)))
+    run = SimpleNamespace(plan=plan, ids=[1] * plan.total, unsettled=set(), next_index=plan.total)
+    report = {"plan": asdict(plan), "revoked": plan.total, "without_grant": 0,
+              "measurements": steps}
+    report["status"] = "observed" if p12.complete(run, report) else "incomplete"
+    return {"plan": plan, "report": report, "eligible": eligible}
+
+
+def short(rate, **changes):
+    return record(rate, changes, changes)
+
+
+def long(rate, repetition, **changes):
+    return record(rate, changes, series="long", rep=repetition)
+
+
+class BoundsTests(unittest.TestCase):
+    def required(self, result, rate, *, series="short", repetition=0, retry=False):
+        self.assertEqual(result["next"], {"series": series, "rate": rate, "repetition": repetition, "retry": retry})
+
+    def test_original_order_and_independent_stops(self):
+        experiments = []
+        self.required(bounds.summarize_bounds(experiments), .25)
+        experiments.append(short(.25))
+        self.required(bounds.summarize_bounds(experiments), 1)
+        experiments.append(short(1, commit="failed", joint="failed"))
+        result = bounds.summarize_bounds(experiments)
+        self.required(result, 2)
+        self.assertEqual(result["short"]["joint"]["first_failed_rps"], 1)
+        self.assertEqual(result["short"]["commit"]["last_passed_rps"], .25)
+        experiments.append(short(2, project_get="failed", materialization="failed", joint="failed"))
+        self.required(bounds.summarize_bounds(experiments), 4)
+        experiments.append(short(4, own_v_get="failed", materialization="failed", joint="failed"))
+        result = bounds.summarize_bounds(experiments)
+        self.required(result, .25, series="long", repetition=1)
+        for key, expected in (("commit", (.25, 1)), ("project_get", (1, 2)), ("own_v_get", (2, 4)),
+                              ("materialization", (1, 2)), ("joint", (.25, 1))):
+            limit = result["short"][key]
+            self.assertEqual((limit["last_passed_rps"], limit["first_failed_rps"]), expected)
+            self.assertEqual(limit["status"], "bracketed")
+        self.assertEqual(result["steady"]["own_v_get"]["confirmation"]["first_failed_rps"], "missing")
+        json.dumps(result, allow_nan=False)
+
+    def test_incomplete_stage_keeps_full_failure_and_original_bad_submission(self):
+        failed = {name: "failed" for name in p12.CRITERIA}
+        incomplete = record(.25, failed, failed, late=2, settled=True)
+        result = bounds.summarize_bounds([incomplete])
+        self.required(result, .25, retry=True)
+        for limit in result["short"].values():
+            self.assertIsNone(limit["first_failed_rps"])
+            self.assertEqual(limit["observed_first_failed_rps"], .25)
+            self.assertEqual(limit["first_unresolved_rps"], .25)
+        first, second = result["attempts"][0]["windows"]
+        self.assertEqual(first["outcomes"]["failed_rows"], 1)
+        self.assertEqual(second["schedule"]["late"], 1)
+        self.assertEqual(second["criteria"]["commit"],
+                         {"outcome": "invalid", "observed": "failed",
+                          "counts": {"within": 9, "over": 1, "straddles": 0, "missing": 0}})
+        result = bounds.summarize_bounds([incomplete, short(.25)])
+        self.required(result, .25, series="long", repetition=1)
+        for limit in result["short"].values():
+            self.assertEqual(limit["first_failed_rps"], .25)
+            self.assertIsNone(limit["last_passed_rps"])
+            self.assertEqual(limit["status"], "no_passing_rate")
+
+    def test_criterion_coverage_applies_per_window_even_in_incomplete_report(self):
+        changes = dict(own_v_get="indeterminate", materialization="indeterminate", joint="indeterminate")
+        mixed = record(.25, changes, {})
+        self.assertEqual(mixed["report"]["status"], "incomplete")
+        result = bounds.summarize_bounds([mixed, short(1)])
+        self.required(result, .25, retry=True)
+        self.assertEqual(result["short"]["commit"]["last_passed_rps"], .25)
+        self.assertEqual(result["short"]["commit"]["rates"][-1], {"rate": 1, "outcome": "passed"})
+        self.assertEqual(result["short"]["own_v_get"]["first_unresolved_rps"], .25)
+
+    def test_empty_or_ineligible_reports_cannot_prove_a_limit(self):
+        result = bounds.summarize_bounds([short(4)])
+        self.required(result, .25)
+        self.assertIsNone(result["short"]["commit"]["last_passed_rps"])
+        changes = dict(commit="failed", joint="failed")
+        bad = record(.25, changes, changes, eligible=False)
+        partial = record(.25, changes)
+        del partial["report"]["criterion_coverage"]
+        result = bounds.summarize_bounds([bad, partial])
+        self.required(result, .25, retry=True)
+        self.assertIsNone(result["short"]["commit"]["observed_first_failed_rps"])
+        self.assertEqual(result["attempts"][1]["windows"][0]["criteria"]["commit"]["observed"], "failed")
+        self.assertEqual(result["attempts"][1]["windows"][1]["criteria"]["commit"]["outcome"], "missing")
+
+    def test_cold_failure_is_observed_separately(self):
+        measured = record(.25, {}, {}, cold=dict(commit="failed", joint="failed"))
+        result = bounds.summarize_bounds([measured])
+        self.required(result, 1)
+        first, = result["cold"]["first"]
+        replacement, = result["cold"]["replacement"]
+        self.assertEqual(first["criteria"]["commit"]["outcome"], "failed")
+        self.assertEqual(first["first_request_from_send_ms"]["binding"], [45, 78])
+        self.assertEqual(replacement["criteria"]["commit"]["outcome"], "passed")
+        self.assertEqual(result["short"]["commit"]["last_passed_rps"], .25)
+
+    def test_steady_boundary_requires_two_distinct_complete_numbered_repeats(self):
+        failed = dict.fromkeys(p12.CRITERIA, "failed")
+        experiments = [short(.25), short(1, **failed)]
+        experiments.extend([long(.25, 1), long(.25, 2), long(1, 1, **failed)])
+        result = bounds.summarize_bounds(experiments)
+        self.required(result, 1, series="long", repetition=2)
+        self.assertIsNone(result["steady"]["commit"]["first_failed_rps"])
+        self.assertEqual(result["steady"]["commit"]["observed_first_failed_rps"], 1)
+        self.assertEqual(result["steady"]["commit"]["last_passed_rps"], .25)
+        experiments.append(record(1, {}, series="long", rep=2, late=1))
+        result = bounds.summarize_bounds(experiments)
+        self.required(result, 1, series="long", repetition=2, retry=True)
+        experiments.append(long(1, 2))
+        result = bounds.summarize_bounds(experiments)
+        self.assertIsNone(result["next"])
+        for limit in result["steady"].values():
+            self.assertEqual(limit["rates"][-1]["repetitions"], ["failed", "passed"])
+            self.assertEqual(limit["status"], "bracketed")
+            self.assertEqual(limit["first_failed_rps"], 1)
+            self.assertEqual(limit["confirmation"], {"last_passed_rps": "confirmed", "first_failed_rps": "confirmed"})
+
+    def test_steady_disagreement_keeps_both_exact_observations(self):
+        failed = dict.fromkeys(p12.CRITERIA, "failed")
+        experiments = [short(.25), short(1, **failed)]
+        for rep in (1, 2):
+            experiments.extend((long(.25, rep, **failed), long(1, rep)))
+        result = bounds.summarize_bounds(experiments)
+        self.assertIsNone(result["next"])
+        self.assertEqual(result["steady"]["joint"]["status"], "non_monotonic")
+        self.assertEqual(result["steady"]["joint"]["first_failed_rps"], .25)
+        self.assertEqual(result["steady"]["joint"]["confirmation"],
+                         {"last_passed_rps": "different", "first_failed_rps": "different"})
+
+    def test_steady_search_rises_to_the_grid_ceiling_after_short_failure_passes(self):
+        failed = dict.fromkeys(p12.CRITERIA, "failed")
+        experiments = [short(.25), short(1, **failed)]
+        for rate in bounds.RATES:
+            result = bounds.summarize_bounds(experiments)
+            self.required(result, rate, series="long", repetition=1)
+            self.assertEqual(result["steady"]["joint"]["status"], "pending")
+            experiments.append(long(rate, 1))
+            self.required(bounds.summarize_bounds(experiments), rate, series="long", repetition=2)
+            experiments.append(long(rate, 2))
+
+        result = bounds.summarize_bounds(experiments)
+        self.assertIsNone(result["next"])
+        self.assertEqual(result["steady"]["joint"]["status"], "unbounded")
+        self.assertEqual(result["steady"]["joint"]["last_passed_rps"], 32)
+        self.assertIsNone(result["steady"]["joint"]["first_failed_rps"])
+        self.assertEqual(result["steady"]["joint"]["confirmation"]["first_failed_rps"], "different")
+
+    def test_steady_search_does_not_use_a_higher_failure_across_a_gap(self):
+        commit_failed = dict(commit="failed", joint="failed")
+        failed = dict.fromkeys(p12.CRITERIA, "failed")
+        experiments = [short(.25), *(short(rate, **commit_failed) for rate in (1, 2, 4)), short(8, **failed)]
+        for rep in (1, 2):
+            experiments.extend((long(.25, rep), long(1, rep), long(4, rep, **commit_failed)))
+
+        result = bounds.summarize_bounds(experiments)
+        self.required(result, 2, series="long", repetition=1)
+        commit = result["steady"]["commit"]
+        self.assertEqual(commit["status"], "pending")
+        self.assertEqual(commit["first_unresolved_rps"], 2)
+        self.assertEqual(commit["observed_first_failed_rps"], 4)
+        self.assertIn({"rate": 2, "outcome": "missing", "repetitions": ["missing", "missing"],
+                       "observed_failure": False}, commit["rates"])
+
+        experiments.extend((long(2, 1), record(2, {}, series="long", rep=2, late=1)))
+        self.required(bounds.summarize_bounds(experiments), 2, series="long", repetition=2, retry=True)
+        experiments.append(long(2, 2))
+        result = bounds.summarize_bounds(experiments)
+        self.required(result, 8, series="long", repetition=1)
+        commit = result["steady"]["commit"]
+        self.assertEqual(commit["status"], "bracketed")
+        self.assertEqual((commit["last_passed_rps"], commit["first_failed_rps"]), (2, 4))
+        self.assertIsNone(commit["first_unresolved_rps"])
+
+    def test_steady_search_moves_down_until_it_finds_an_adjacent_pass(self):
+        failed = dict.fromkeys(p12.CRITERIA, "failed")
+        experiments = [*(short(rate) for rate in (.25, 1, 2, 4)), short(8, **failed)]
+        for rate in (4, 8, 2):
+            self.required(bounds.summarize_bounds(experiments), rate, series="long", repetition=1)
+            experiments.extend(long(rate, rep, **failed) for rep in (1, 2))
+
+        result = bounds.summarize_bounds(experiments)
+        self.required(result, 1, series="long", repetition=1)
+        self.assertEqual(result["steady"]["materialization"]["status"], "pending")
+        self.assertIsNone(result["steady"]["materialization"]["last_passed_rps"])
+
+        result_with_pass = bounds.summarize_bounds([*experiments, long(1, 1), long(1, 2)])
+        self.assertIsNone(result_with_pass["next"])
+        materialization = result_with_pass["steady"]["materialization"]
+        self.assertEqual(materialization["status"], "bracketed")
+        self.assertEqual((materialization["last_passed_rps"], materialization["first_failed_rps"]), (1, 2))
+
+        experiments.extend(long(1, rep, **failed) for rep in (1, 2))
+        result = bounds.summarize_bounds(experiments)
+        self.required(result, .25, series="long", repetition=1)
+        self.assertEqual(result["steady"]["materialization"]["status"], "pending")
+        experiments.extend(long(.25, rep, **failed) for rep in (1, 2))
+        result = bounds.summarize_bounds(experiments)
+        self.assertIsNone(result["next"])
+        self.assertEqual(result["steady"]["materialization"]["status"], "no_passing_rate")
+        self.assertEqual(result["steady"]["materialization"]["first_failed_rps"], .25)
+
+    def test_last_tested_pass_only_supports_lower_bound(self):
+        result = bounds.summarize_bounds([short(rate) for rate in bounds.RATES])
+        self.required(result, 32, series="long", repetition=1)
+        for limit in result["short"].values():
+            self.assertEqual(limit["status"], "unbounded")
+            self.assertEqual(limit["last_passed_rps"], 32)
+            self.assertIsNone(limit["first_failed_rps"])
+
+
+if __name__ == "__main__":
+    unittest.main()

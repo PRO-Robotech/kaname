@@ -74,7 +74,8 @@ func runtimeCheckRefreshRevision(base, handled string) string {
 
 func (s *installationRun) planRuntimeCheckRefresh(ctx context.Context, desired *appsv1.Deployment, base, role string) error {
 	template := desired.Spec.Template.Annotations
-	if s.i.Spec.Postgres.Provider != "CloudNativePG" || base == "" || template[revisionAnnotation] != base {
+	initializerRevision := template[initializerRevisionAnnotation]
+	if s.i.Spec.Postgres.Provider != "CloudNativePG" || base == "" || initializerRevision == "" || template[revisionAnnotation] != base {
 		// A delivery approval is tied to its exact Deployment generation
 		// and Pod cohort. Leave delivery's own revisions to planDelivery.
 		return nil
@@ -88,7 +89,7 @@ func (s *installationRun) planRuntimeCheckRefresh(ctx context.Context, desired *
 		return nil
 	}
 	annotations := current.Spec.Template.Annotations
-	if annotations[initializerRevisionAnnotation] != base || annotations[deliveryBaseAnnotation] != "" {
+	if annotations[initializerRevisionAnnotation] != initializerRevision || annotations[deliveryBaseAnnotation] != "" {
 		return nil
 	}
 	recorded := annotations[runtimeCheckRefreshAnnotation]

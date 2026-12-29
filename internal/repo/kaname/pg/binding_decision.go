@@ -124,6 +124,13 @@ func (p *GrantPolicyWriters) bindingDecisionOnce(ctx context.Context, actor doma
 	captured *domain.GrantDelegationID, metadata *kaname.BindingMetadataDecision, checkOnly bool, tuples func(domain.AccessBinding, domain.Role) []ab.RelationTuple,
 	apply func(context.Context, kaname.SemanticAuthorityWriter, domain.AccessBinding, domain.Role) error,
 	enrolled *enrolledBindingCreateAttempt, previous error) (decisionErr error) {
+	var timing *kaname.BindingDecisionTiming
+	if create && captured == nil && metadata == nil && enrolled == nil && len(proposed.AccessLabels) == 0 {
+		ctx, timing = kaname.BeginBindingDecisionTiming(ctx, checkOnly)
+		if timing != nil {
+			defer endBindingDecisionTiming(timing)
+		}
+	}
 	stage := "acquire-connection"
 	if failure := kaname.BindingCreateFailureFromContext(ctx); failure != nil {
 		*failure = kaname.BindingCreateFailure{}
@@ -142,6 +149,9 @@ func (p *GrantPolicyWriters) bindingDecisionOnce(ctx context.Context, actor doma
 	if err != nil {
 		return mapErr(err, "", "")
 	}
+	if timing != nil {
+		timing.PoolReadyNS = kaname.BindingClockNS()
+	}
 	defer conn.Release()
 
 	var reserved *reservedPolicyDiscovery
@@ -156,6 +166,9 @@ func (p *GrantPolicyWriters) bindingDecisionOnce(ctx context.Context, actor doma
 		}
 	}
 	stage = "open-discovery"
+	if timing != nil {
+		timing.RRStartNS = kaname.BindingClockNS()
+	}
 	snapshot, err := conn.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
 	if err != nil {
 		return mapErr(err, "", "")
@@ -371,15 +384,22 @@ func (p *GrantPolicyWriters) bindingDecisionOnce(ctx context.Context, actor doma
 	}
 	plan.reservedDiscovery = reserved
 	stage = "commit-discovery"
+	begin := conn.BeginTx
+	if timing != nil {
+		begin = measureBindingDecisionRC(timing, snapshot.Conn(), begin)
+	}
 	if err = snapshot.Commit(ctx); err != nil {
 		return err
+	}
+	if timing != nil {
+		timing.RRDoneNS = kaname.BindingClockNS()
 	}
 	stage = "open-writer"
 	var w *authorityWriteTx
 	if enrolled != nil {
 		w, err = enrolled.enter(ctx, conn.Conn(), plan, actor, b.ID, checkOnly)
 	} else {
-		w, err = p.repo.coordinatedAuthorityWriterWithBegin(ctx, plan.intent(p.bundle), "decision", conn.BeginTx, plan)
+		w, err = p.repo.coordinatedAuthorityWriterWithBegin(ctx, plan.intent(p.bundle), "decision", begin, plan)
 	}
 	if err != nil {
 		return err
@@ -513,12 +533,18 @@ func (p *GrantPolicyWriters) bindingDecisionOnce(ctx context.Context, actor doma
 		return err
 	}
 	stage = "finalize-sequence"
+	if timing != nil {
+		timing.ProtectedNS = kaname.BindingClockNS()
+	}
 	finalize := `SELECT kaname.authority_binding_sequence_finalize_v3()`
 	if enrolled != nil {
 		finalize = `SELECT kaname.authority_binding_gen1_create_phase_v1('finalize',NULL,0,0)`
 	}
 	if _, err = w.tx.Exec(ctx, finalize); err != nil {
 		return err
+	}
+	if timing != nil {
+		timing.FinalizedNS = kaname.BindingClockNS()
 	}
 	// Повторный read под защитой возвращает актуальное состояние, а не proposal
 	// как основание полномочий. OLD grant fields у metadata Update неизменяемы.
@@ -579,6 +605,9 @@ func (p *GrantPolicyWriters) bindingDecisionOnce(ctx context.Context, actor doma
 		callback = &protectedBindingMetadataTx{semanticAuthorityWriteTx: semantic, tx: w.tx, budget: w.producerBudget,
 			actor: actor, staged: protectedUpdate}
 	}
+	if timing != nil {
+		timing.ApplyStartNS = kaname.BindingClockNS()
+	}
 	if enrolled != nil {
 		err = enrolled.apply(ctx, w.tx, callback, b, role, actor, checkOnly)
 	} else {
@@ -590,8 +619,15 @@ func (p *GrantPolicyWriters) bindingDecisionOnce(ctx context.Context, actor doma
 		}
 		return err
 	}
+	if timing != nil {
+		timing.AppliedNS = kaname.BindingClockNS()
+	}
 	if err = ctx.Err(); err != nil {
 		return err
+	}
+	if timing != nil && checkOnly {
+		timing.SendNS = kaname.BindingClockNS()
+		defer confirmBindingDecisionEnd(timing, &decisionErr, w.tx)
 	}
 	// Проверочный callback никогда не фиксирует транзакцию: даже побочный
 	// журнал, не являющийся domain write, не может пережить этот режим.
@@ -606,10 +642,21 @@ func (p *GrantPolicyWriters) bindingDecisionOnce(ctx context.Context, actor doma
 	if err = shared.RecordOperationEffect(ctx, w); err != nil {
 		return err
 	}
+	if timing != nil {
+		effectNS := kaname.BindingClockNS()
+		if _, ok := shared.OperationExecutionFromContext(ctx); ok {
+			timing.EffectNS = effectNS
+			timing.Effect = true
+		}
+	}
 	if enrolled != nil {
 		enrolled.commitStarted = true
 	}
 	stage = "commit-write"
+	if timing != nil {
+		timing.SendNS = kaname.BindingClockNS()
+		defer confirmBindingDecisionEnd(timing, &decisionErr, w.tx)
+	}
 	return w.Commit(ctx)
 }
 

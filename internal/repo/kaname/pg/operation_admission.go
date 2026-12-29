@@ -163,8 +163,15 @@ func (r *OperationRepo) create(ctx context.Context, op operations.Operation, p o
 	if err := admitOperation(ctx, tx, args, op.ID); err != nil {
 		return err
 	}
+	timing := kanamerepo.BindingTimingFromContext(ctx)
+	if timing != nil {
+		timing.AdmissionSendNS = kanamerepo.BindingClockNS()
+	}
 	if err = tx.Commit(ctx); err != nil {
 		return mapErr(err, "Operation.Commit", op.ID)
+	}
+	if timing != nil {
+		timing.AdmissionEndNS = kanamerepo.BindingClockNS()
 	}
 	return nil
 }

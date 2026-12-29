@@ -137,6 +137,10 @@ func (r *Repository) enterAuthority(ctx context.Context, tx pgx.Tx, in kaname.Au
 		return nil, kaname.ErrSemanticIdentityUnavailable
 	}
 	identity := in.Bundle.Identity()
+	var timing *kaname.BindingDecisionTiming
+	if in.Kind == kaname.AuthorityBinding && purpose == "decision" {
+		timing = kaname.BindingDecisionTimingFromContext(ctx)
+	}
 	var at time.Time
 	var population *policyPopulationToken
 	if len(policy) > 1 || (len(policy) == 1 && policy[0] == nil) {
@@ -154,8 +158,10 @@ func (r *Repository) enterAuthority(ctx context.Context, tx pgx.Tx, in kaname.Au
 			return nil, err
 		}
 		query := `SELECT kaname.authority_protocol_enter_full_v2($1,$2::text[],$3::jsonb,$4,$5,$6,$7,$8,$9::jsonb)`
+		entry := "authority_protocol_enter_full_v2"
 		if r.fullContract != nil {
 			query = `SELECT kaname.authority_protocol_enter_full_v3($1,$2::text[],$3::jsonb,$4,$5,$6,$7,$8,$9::jsonb)`
+			entry = "authority_protocol_enter_full_v3"
 		}
 		reservation := plan.reservedDiscovery
 		useFullEntry := in.Kind == kaname.AuthorityResource || in.Kind == kaname.AuthorityGroup
@@ -187,7 +193,14 @@ func (r *Repository) enterAuthority(ctx context.Context, tx pgx.Tx, in kaname.Au
 				}
 			}
 		}
-		if reservation != nil && !useFullEntry {
+		useReservation := reservation != nil && !useFullEntry
+		if useReservation {
+			entry = "authority_policy_reserved_enter_v1"
+		}
+		if timing != nil {
+			timing.AuthorityStartNS = kaname.BindingClockNS()
+		}
+		if useReservation {
 			err = tx.QueryRow(ctx, `SELECT kaname.authority_policy_reserved_enter_v1($1::jsonb,$2::text,$3::text,$4::text,$5::text,$6::jsonb)`,
 				owners, string(in.Kind), identity.ModelID, identity.CatalogID, identity.ProjectorVersion, encoded).Scan(&at)
 		} else {
@@ -195,6 +208,12 @@ func (r *Repository) enterAuthority(ctx context.Context, tx pgx.Tx, in kaname.Au
 		}
 		if err != nil {
 			return nil, err
+		}
+		if timing != nil {
+			timing.AuthorityDoneNS = kaname.BindingClockNS()
+			timing.Authority = true
+			timing.Entry = entry
+			timing.IdentitySHA256 = kaname.BindingIdentityDigest(identity.ModelID, identity.CatalogID, identity.ProjectorVersion)
 		}
 	} else {
 		query := `SELECT kaname.authority_protocol_enter_typed_v2($1,$2::text[],$3::jsonb,$4,$5,$6,$7,$8)`
@@ -211,6 +230,9 @@ func (r *Repository) enterAuthority(ctx context.Context, tx pgx.Tx, in kaname.Au
 	if r.fullContract != nil {
 		if err := r.fullContract.profile.ConfirmPublication(ctx, tx); err != nil {
 			return nil, err
+		}
+		if timing != nil {
+			timing.PublicationVerified = true
 		}
 	}
 	if err := ctx.Err(); err != nil {

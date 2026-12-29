@@ -299,16 +299,16 @@ printf '%s\n' "Product provenance checks passed for the $profile profile"
   unset KANAME_BINDING_AUTHORITY_MODE
   printf '%064d\n' 0 > "$fixture_dir/bootstrap-public.sha256"
   legacy=$(bash "$fixtures/product.sh" manifest)
-  jq -e '.spec | has("authorityProtocol") | not' <<< "$legacy" >/dev/null
+  jq -e '.spec | (has("authorityProtocol") or has("diagnostics")) | not' <<< "$legacy" >/dev/null
   for mode in Gen1 FULL; do
     fresh=$(KANAME_BINDING_AUTHORITY_MODE="$mode" bash "$fixtures/product.sh" manifest)
     jq -e --arg mode "$mode" '
-      .spec.authorityProtocol.mode==$mode and
+      .spec.authorityProtocol.mode==$mode and .spec.diagnostics=={"bindingTiming":true} and
       .spec.replicas==1 and .spec.maxReplicas==5 and
       .spec.postgres.cloudNativePG.cluster.instances==1 and
       .spec.postgres.cloudNativePG.cluster.postgresql.maxConnections==128 and
       .spec.postgres.tls.sslMode=="verify-full"' <<< "$fresh" >/dev/null
-    jq -e --argjson legacy "$legacy" 'del(.spec.authorityProtocol)==$legacy' <<< "$fresh" >/dev/null
+    jq -e --argjson legacy "$legacy" 'del(.spec.authorityProtocol,.spec.diagnostics)==$legacy' <<< "$fresh" >/dev/null
   done
   for mode in '' full gen1 invalid; do
     if KANAME_BINDING_AUTHORITY_MODE="$mode" bash "$fixtures/product.sh" manifest > "$stdout" 2> "$stderr"; then
@@ -321,6 +321,13 @@ printf '%s\n' "Product provenance checks passed for the $profile profile"
     fail 'A clean authority profile was accepted outside own binding load'
   fi
 
+  # Match product.sh's readonly globals. A local variable with either
+  # name fails in Bash even before reaching kubectl or psql.
+  readonly config="$KUBECONFIG" cluster="$KANAME_KIND_CLUSTER"
+  readonly fixture_uid=00000000-0000-4000-8000-000000000001
+  readonly fixture_origin=00000000-0000-4000-8000-000000000002
+  # shellcheck source=/dev/null
+  source <(sed -n '/^pg_binding_primary_process() {$/,/^}$/p; /^pg_verify_binding_authority() {$/,/^}$/p' "$fixtures/pg-checks.sh")
   # shellcheck source=/dev/null
   source <(sed -n '/^binding_profile_pods() {$/,/^}$/p; /^assert_binding_authority_profile() {$/,/^}$/p' "$fixtures/product.sh")
   operator_image=$KANAME_OPERATOR_IMAGE
@@ -332,6 +339,7 @@ printf '%s\n' "Product provenance checks passed for the $profile profile"
       init_env='[{"name":"KANAME_INITIALIZER_AUTHORITY_MODE","value":"FULL"}]'
       serving_config=$'authority-protocol:\n  full-semantics: true\n  participation: participant\nauthn: {}'
     fi
+    serving_config+=$'\nlogger:\n  binding-timing: true\n  level: INFO'
     launcher_log="Preparing Kaname $binding_authority_mode authority"$'\nPostgreSQL initialization complete'
     deployment=$(jq -cn --arg operator "$operator_image" --arg writer "$fixture_writer" --argjson init "$init_env" '
       {spec:{template:{spec:{enableServiceLinks:false,
@@ -358,14 +366,52 @@ printf '%s\n' "Product provenance checks passed for the $profile profile"
             status:{containerStatuses:[{name:"operator",ready:true,imageID:"fixture-operator"}]}}]}' ;;
         '--request-timeout=15s exec kaname-api-test -c kaname -- cat /etc/kaname/config.yaml') printf '%s\n' "$serving_config" ;;
         '--request-timeout=15s logs kaname-api-test -c initialize-db') printf '%s\n' "$launcher_log" ;;
+        '--request-timeout=10s get pod/kaname-pg-1 -o json')
+          pod_uid=initial
+          if [[ -n ${replace_primary-} && -e $fixture_dir/primary-seen ]]; then pod_uid=replacement; fi
+          touch "$fixture_dir/primary-seen"
+          jq -cn --arg uid "$pod_uid" --arg owner "$fixture_uid" '
+            {metadata:{uid:$uid,ownerReferences:[{uid:$owner,kind:"Cluster",controller:true}]},
+             status:{containerStatuses:[{name:"postgres",ready:true,containerID:"container-1",
+               state:{running:{startedAt:"start"}},restartCount:0}]}}' ;;
+        '--request-timeout=10s get clusters.postgresql.cnpg.io/kaname-pg -o json')
+          jq -cn --arg uid "$fixture_uid" --arg origin "$fixture_origin" '
+            {metadata:{uid:$uid,annotations:{"install.kaname.cloud/postgres-creation":($uid+"/"+$origin)}},
+             status:{currentPrimary:"kaname-pg-1"}}' ;;
+        '--request-timeout=10s get clusters.postgresql.cnpg.io/kaname-pg -o jsonpath={.status.currentPrimary}')
+          printf '%s\n' "${fixture_primary:-kaname-pg-1}" ;;
         *) fail 'Unexpected command in authority provenance fixture' ;;
       esac
     }
     # shellcheck disable=SC2329 # Called by the sourced provenance assertions.
-    pg_verify_binding_authority() { [[ $1 == fixture-uid && $2 == "$fixture_writer" ]]; }
-    assert_binding_authority_profile "$installation" "$deployment" "$pods" fixture-uid >/dev/null
+    pg_admin() {
+      local required=1
+      if [[ $binding_authority_mode == FULL ]]; then required=2; fi
+      [[ $config == "$KUBECONFIG" && $cluster == "$KANAME_KIND_CLUSTER" && $2 == kaname-pg-1 &&
+        $1 == *"c.installation_uid='$fixture_uid'"* && $1 == *"d.operation_attachment='$fixture_writer'"* &&
+        $1 == *"c.provisioning_id='$fixture_origin'"* &&
+        $1 == *"c.required_contract=$required AND c.staged_contract=$required"* ]] || return 1
+      printf '%s\n' t
+    }
+    assert_binding_authority_profile "$installation" "$deployment" "$pods" "$fixture_uid" >/dev/null
+    (
+      fixture_dir=$(mktemp -d "$fixture_dir/rotation.XXXXXXXX")
+      if replace_primary=yes assert_binding_authority_profile "$installation" "$deployment" "$pods" "$fixture_uid" > "$stdout" 2> "$stderr"; then
+        fail 'Accepted a replacement primary under an unchanged name'
+      fi
+    )
+    if fixture_primary=kaname-pg-2 assert_binding_authority_profile "$installation" "$deployment" "$pods" "$fixture_uid" > "$stdout" 2> "$stderr"; then
+      fail 'A changed primary qualified as the original authority installation'
+    fi
+    (
+      serving_config=${serving_config/binding-timing: true/binding-timing: false}
+      if assert_binding_authority_profile "$installation" "$deployment" "$pods" "$fixture_uid" > "$stdout" 2> "$stderr"; then
+        fail 'Accepted a serving configuration without the declared timing diagnostics'
+      fi
+      [[ $(cat "$stderr") == 'provenance: binding timing of serving container' ]]
+    )
     changed=$(jq -c '.items[0].status.initContainerStatuses[0].imageID="another-operator-image"' <<< "$pods")
-    if assert_binding_authority_profile "$installation" "$deployment" "$changed" fixture-uid > "$stdout" 2> "$stderr"; then
+    if assert_binding_authority_profile "$installation" "$deployment" "$changed" "$fixture_uid" > "$stdout" 2> "$stderr"; then
       fail 'Accepted a launcher image different from the ready operator'
     fi
     [[ $(cat "$stderr") == 'provenance: launcher image differs from the ready operator' ]]
@@ -375,16 +421,20 @@ printf '%s\n' "Product provenance checks passed for the $profile profile"
     if binding_profile_pods "$deployment" "$changed" >/dev/null 2>&1; then fail 'Accepted missing or duplicate mode contract'; fi
     changed=$(jq -c '.items[0].spec.containers[0].env += [{name:"KANAME_AUTHORITY_PROTOCOL__FULL_SEMANTICS",value:"true"}]' <<< "$pods")
     if binding_profile_pods "$deployment" "$changed" >/dev/null 2>&1; then fail 'Accepted a serve mode override'; fi
+    for override in KANAME_LOGGER__LEVEL KANAME_LOGGER__BINDING_TIMING; do
+      changed=$(jq -c --arg name "$override" '.items[0].spec.containers[0].env += [{name:$name,value:"false"}]' <<< "$pods")
+      if binding_profile_pods "$deployment" "$changed" >/dev/null 2>&1; then fail 'Accepted a serve logger override'; fi
+    done
     (
       launcher_log='PostgreSQL initialization complete'
-      if assert_binding_authority_profile "$installation" "$deployment" "$pods" fixture-uid > "$stdout" 2> "$stderr"; then
+      if assert_binding_authority_profile "$installation" "$deployment" "$pods" "$fixture_uid" > "$stdout" 2> "$stderr"; then
         fail 'Accepted missing launcher preparation evidence'
       fi
       [[ $(cat "$stderr") == 'provenance: confirmed authority preparation in launcher' ]]
     )
     (
       serving_config=$'authority-protocol:\n  participation: follower'
-      if assert_binding_authority_profile "$installation" "$deployment" "$pods" fixture-uid > "$stdout" 2> "$stderr"; then
+      if assert_binding_authority_profile "$installation" "$deployment" "$pods" "$fixture_uid" > "$stdout" 2> "$stderr"; then
         fail 'Accepted differing serve profile'
       fi
       [[ $(cat "$stderr") == 'provenance: authority protocol of serving container' ]]

@@ -34,6 +34,19 @@ type operationExecution struct {
 	id        string
 	token     pgtype.UUID
 	authority atomic.Pointer[operationExecutionAuthority]
+	timing    *kaname.BindingTiming
+}
+
+// ObserveBindingClaim attaches once before dispatch. A failed or lost
+// claim response is not a confirmed starting time for this worker.
+func (e *operationExecution) ObserveBindingClaim(t *kaname.BindingTiming) {
+	e.timing = t
+}
+
+func (e *operationExecution) claimed() {
+	if e.timing != nil {
+		e.timing.ClaimNS = kaname.BindingClockNS()
+	}
 }
 
 var _ shared.OperationExecutor = (*OperationRepo)(nil)
@@ -122,6 +135,9 @@ func (e *operationExecution) ClaimForExecution(ctx context.Context, id string) (
     RETURNING a.execution_instance,a.execution_epoch`
 	if authority := e.authority.Load(); authority != nil {
 		tag, err := e.owner.pool.Exec(ctx, claim, id, e.token, authority.instance, authority.epoch)
+		if err == nil && tag.RowsAffected() == 1 {
+			e.claimed()
+		}
 		return tag.RowsAffected() == 1, err
 	}
 
@@ -151,6 +167,7 @@ func (e *operationExecution) ClaimForExecution(ctx context.Context, id string) (
 	if err = tx.Commit(ctx); err != nil {
 		return false, err
 	}
+	e.claimed()
 	return true, nil
 }
 

@@ -118,7 +118,8 @@ class Primary:
         self.value = {"writable": True, "server": 160016, "max": 128, "ordinary": 122, "mode": [1, 1],
                       "ledger": p12.release_ledger()[0], "model": ["model", "catalog", "projector"],
                       "postmaster": "started", "timeline": 1, "instance": "instance", "fsync": "on",
-                      "sync": "on", "full_pages": "on"}
+                      "sync": "on", "full_pages": "on", "contract_valid": True,
+                      "versions": [f"{i+1}/125/(0,1)" for i in range(4)]}
 
     def k(self, verb, name, *_):
         if name.startswith("pod/"):
@@ -147,6 +148,14 @@ class PrimaryTests(unittest.TestCase):
                      ("ledger", site.value["ledger"][1:]), ("ledger", site.value["ledger"] * 2)):
             with self.subTest(field=k), patch.dict(site.value, {k: v}), self.assertRaises(p12.InvalidRun):
                 p12.primary(site, "Gen1")
+        database, before = p12.primary_observation(site, "Gen1")
+        site.value["versions"][2] = "3/145/(0,3)"
+        fresh, after = p12.primary_observation(site, "Gen1")
+        self.assertEqual(database, fresh)
+        self.assertNotEqual(before, after)
+        for field, value in (("versions", [None] * 4), ("contract_valid", False), ("versions", ["3/145/(0,3)"])):
+            with patch.dict(site.value, {field: value}), self.assertRaises(p12.InvalidRun):
+                p12.primary(site, "Gen1")
         site.value["timeline"] += 1
         self.assertNotEqual(expected, p12.primary(site, "Gen1"))
         site.server = "kaname-pg-2"
@@ -161,6 +170,60 @@ class PrimaryTests(unittest.TestCase):
         self.assertEqual(p12.primary(site, "FULL")["mode"], [2, 2])
         with self.assertRaises(p12.InvalidRun):
             p12.primary(site, "Gen1")
+
+class CommitBracketTests(unittest.TestCase):
+    def setUp(self):
+        self.snap = (("model", "catalog", "projector"), "versions")
+        self.source = SimpleNamespace(records=[], clock_verified=True, complete=True, reason="complete")
+        self.row = {"start": 100}
+        self.slot = {"commit_bounds_ns_from_post": [50, 90]}
+        self.primary = {"binding": (143, 178), "subject": (140, 186), "same_subject": True,
+                        "ledger": (185, 220), "object": (195, 201)}
+
+    def observe(self, after=None, verified=True):
+        sample = {"complete": verified, "slots": [deepcopy(self.slot)]}
+        with patch.object(p12, "verify_timings", return_value=sample) as verify:
+            result = p12.backend_evidence(self.source, [self.row], ["binding"], ["op"], [self.primary],
+                                          "Gen1", self.snap, self.snap if after is None else after)
+        verify.assert_called_once_with([], [self.row], ["binding"], ["op"], mode="Gen1",
+                                       identity=self.snap[0], clock_verified=self.source.clock_verified)
+        return result
+
+    def test_late_ack_with_earlier_visibility_keeps_both_bounds(self):
+        proof, [state] = self.observe()
+        self.assertTrue(proof["complete"])
+        self.assertEqual(proof["slots"][0]["primary_bounds_ns_from_post"], [43, 78])
+        self.assertEqual(proof["slots"][0]["commit_bounds_ns_from_post"], [50, 90])
+        self.assertEqual(proof["slots"][0]["joined_bounds_ns_from_post"], [50, 78])
+        self.assertEqual(state["binding"], state["subject"])
+        self.assertEqual(state["binding"], (150, 178))
+        self.assertEqual(self.primary["binding"], (143, 178))
+        self.assertEqual(state["ledger"], self.primary["ledger"])
+        self.slot["commit_bounds_ns_from_post"] = [41, 65]
+        self.assertEqual(self.observe()[1][0]["binding"], (143, 165))
+
+    def test_inconsistent_observation_preserves_independent_measurement(self):
+        for changes in ({"binding": (192, 200)}, {"subject": (110, 149)}, {"ledger": (110, 149)},
+                        {"object": (120, 147)}, {"same_subject": False}):
+            with self.subTest(changes=changes), patch.dict(self.primary, changes):
+                proof, [raw] = self.observe()
+                self.assertFalse(proof["complete"])
+                self.assertEqual(raw, self.primary)
+
+    def test_authority_transition_clock_failure_or_missing_trace_never_narrows(self):
+        for after in ((self.snap[0], "replacement"), (("new", "catalog", "projector"), self.snap[1])):
+            proof, [raw] = self.observe(after)
+            self.assertFalse(proof["complete"])
+            self.assertFalse(proof["authority_stable"])
+            self.assertEqual(raw, self.primary)
+        self.assertFalse(self.observe(verified=False)[0]["complete"])
+        self.source.complete = self.source.clock_verified = False
+        self.source.reason = "clock_unverified"
+        proof, [raw] = self.observe()
+        self.assertFalse(proof["complete"])
+        self.assertEqual(proof["capture_reason"], "clock_unverified")
+        self.assertEqual(raw, self.primary)
+
 
 class ExperimentTests(unittest.TestCase):
     def test_cold_replacement_and_repeat_coverage(self):
@@ -200,15 +263,15 @@ class ExperimentTests(unittest.TestCase):
             series.reserve("window", entries, 15)
             renew.assert_called_once_with(series.front, entries, min_token_seconds=255)
 
-    def test_confirmed_rejection_is_a_completed_failed_observation(self):
+    def test_failed_threshold_counts_only_with_complete_evidence(self):
         plan = p12.Plan.parse("Gen1/ArmAnchor/1/short/0.25/0")
-        step = {"status": "failed", "resources": {"status": "observed"}, "monitor_ok": True,
+        step = {"status": "failed", "resources": {"status": "observed"}, "monitor_ok": True, "backend": {"complete": True},
                 "debt_start": {"complete": True}, "debt_end": {"complete": True},
                 "receipt_ids_match": True,
                 "p12": {"schedule": {"complete": True}, "criteria": {
                     name: {"status": "failed"} for name in p12.CRITERIA}}}
-        series = SimpleNamespace(plan=plan, unsettled=set(), next_index=22, ids=[1] * 21 + [None])
-        report = {"revoked": 21, "without_grant": 1, "measurements": [deepcopy(step) for _ in range(4)]}
+        series = SimpleNamespace(plan=plan, unsettled=set(), next_index=22, ids=[1] * 22)
+        report = {"revoked": 22, "without_grant": 0, "measurements": [deepcopy(step) for _ in range(4)]}
         self.assertTrue(p12.complete(series, report))
         mixed = deepcopy(report)
         for key in ("materialization", "project_get"):
@@ -218,16 +281,45 @@ class ExperimentTests(unittest.TestCase):
         self.assertTrue(mixed["criterion_coverage"]["commit"]["complete"])
         self.assertFalse(mixed["criterion_coverage"]["materialization"]["complete"])
         self.assertEqual(mixed["criterion_coverage"]["commit"]["outcomes"], ["failed"] * 4)
-        for wrong in ({"revoked": 20}, {"without_grant": 0}, {"measurements": report["measurements"][:3]}):
+        for wrong in ({"revoked": 21}, {"without_grant": 1}, {"measurements": report["measurements"][:3]}):
             self.assertFalse(p12.complete(series, {**report, **wrong}))
         for wrong in ({"status": "indeterminate"}, {"resources": {"status": "partial"}},
                       {"debt_start": {"complete": False}}, {"debt_end": {"complete": False}},
-                      {"monitor_ok": False}, {"receipt_ids_match": False}):
+                      {"monitor_ok": False}, {"receipt_ids_match": False}, {"backend": {"complete": False}}):
             changed = deepcopy(report)
             changed["measurements"][2].update(wrong)
             self.assertFalse(p12.complete(series, changed))
         series.unsettled.add(21)
         self.assertFalse(p12.complete(series, report))
+
+    def test_refusals_require_the_negative_primary_census_and_verified_neighbours(self):
+        step = {"status": "failed", "resources": {"status": "observed"}, "size": 3, "monitor_ok": True,
+                "backend": {"complete": False, "authority_stable": True, "clock_verified": True,
+                            "capture_reason": "complete", "slots": [
+                                {"ordinal": i, "outcome": outcome}
+                                for i, outcome in enumerate(("rejected", "unconfirmed", "verified"))]},
+                "debt_start": {"complete": True}, "debt_end": {"complete": True, "unaccounted_operations": 0,
+                    "rows": [{"ordinal": i, "outcome": name} for i, name in enumerate(
+                        ("no_admission", "refused_without_effect", "completed"))]},
+                "receipt_ids_match": True,
+                "p12": {"schedule": {"complete": True}, "criteria": {
+                    name: {"status": "failed"} for name in p12.CRITERIA}, "requests": [
+                        dict(start=11, ordinal=0, submission="on_time", rejected=True, errors={"post": "http_client"}),
+                        dict(start=22, ordinal=1, submission="on_time", settled=True,
+                             errors={"receipt": "operation_conflict"}),
+                        dict(start=33, ordinal=2, submission="on_time", settled=True, receipt=50, errors={})]}}
+        self.assertTrue(p12.confirmed_refusals(step))
+        for target, change in ((step["backend"], {"clock_verified": False}),
+                               (step["backend"], {"capture_reason": "log_coverage"}),
+                               (step["backend"]["slots"][2], {"outcome": "missing_record"}),
+                               (step["p12"]["requests"][0], {"submission": "late"}),
+                               (step["p12"]["requests"][1], {"errors": {"receipt": "timeout"}}),
+                               (step["debt_end"], {"unaccounted_operations": 1}),
+                               (step["debt_end"]["rows"][1], {"ordinal": 2}),
+                               (step["debt_end"]["rows"][0], {"outcome": "unexpected_effect"}),
+                               (step["p12"]["criteria"]["commit"], {"status": "passed"})):
+            with patch.dict(target, change):
+                self.assertFalse(p12.confirmed_refusals(step))
 
     def test_spurious_scale_or_changed_identity_cannot_qualify(self):
         for sizes, expected in (((1, 3, 5, 1), True), ((1, 5, 1), False), ((1, 3, 5), False)):

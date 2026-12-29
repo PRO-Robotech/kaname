@@ -221,7 +221,8 @@ installation() {
         postgres:($postgres + {database:"kaname",tls:{sslMode:"verify-full"}}),
         tls:installation_tls($profile)}} |
     if $capacity != null then .spec.maxReplicas = $capacity else . end |
-    if $mode != "" then .spec.authorityProtocol = {mode:$mode} else . end |
+    if $mode != "" then .spec.authorityProtocol = {mode:$mode} |
+      .spec.diagnostics = {bindingTiming:true} else . end |
     if $pin != "" then
       .spec.access.clientTokenBodyCeiling = 16384 |
       .spec.access.bootstrapMint = {
@@ -349,7 +350,7 @@ binding_profile_pods() {
       ($apps[0].command==["/run/kaname/tools/kaname-launch","serve","/usr/local/bin/kaname","serve"]) and
       ($apps[0] | env("KANAME_CONFIG_PATH"))==[{name:"KANAME_CONFIG_PATH",value:"/etc/kaname/config.yaml"}] and
       .enableServiceLinks==false and all((.containers[]?, .initContainers[]?); (.envFrom // [])==[] and
-        all(.env[]?; (.name | startswith("KANAME_AUTHORITY_PROTOCOL")) | not) and
+        all(.env[]?; (.name | startswith("KANAME_AUTHORITY_PROTOCOL") or startswith("KANAME_LOGGER")) | not) and
         (.name=="initialize-db" or (env("KANAME_INITIALIZER_AUTHORITY_MODE") | length)==0));
     .spec.template.spec as $template |
     ($template.initContainers[2] | writer) as $binding |
@@ -367,9 +368,10 @@ binding_profile_pods() {
 }
 
 assert_binding_authority_profile() {
-  local installation=$1 deployment=$2 pods=$3 uid=$4 binding pod expected config launcher operator_id
+  local installation=$1 deployment=$2 pods=$3 uid=$4 binding pod expected served_block launcher operator_id
   jq -e --arg mode "$binding_authority_mode" '
-    .spec.authorityProtocol.mode==$mode and .spec.replicas==1 and .spec.maxReplicas==5 and
+    .spec.authorityProtocol.mode==$mode and .spec.diagnostics.bindingTiming==true and
+    .spec.replicas==1 and .spec.maxReplicas==5 and
     .spec.postgres.provider=="CloudNativePG" and .spec.postgres.database=="kaname" and
     .spec.postgres.cloudNativePG.cluster.instances==1 and
     .spec.postgres.cloudNativePG.cluster.postgresql.maxConnections==128 and
@@ -398,10 +400,15 @@ assert_binding_authority_profile() {
     expected=$'  full-semantics: true\n'"$expected"
   fi
   pod=$(jq -er '.items | select(length==1) | .[0].metadata.name | strings | select(length>0)' <<< "$pods") || return
-  config=$(kn --request-timeout=15s exec "$pod" -c kaname -- cat /etc/kaname/config.yaml |
+  served_block=$(kn --request-timeout=15s exec "$pod" -c kaname -- cat /etc/kaname/config.yaml |
     awk '/^authority-protocol:$/ {blocks++; active=1; next}
       /^[^ ]/ {active=0} active {print} END {if (blocks != 1) exit 1}') || return
-  [[ $config = "$expected" ]] || { echo 'provenance: authority protocol of serving container' >&2; return 1; }
+  [[ $served_block = "$expected" ]] || { echo 'provenance: authority protocol of serving container' >&2; return 1; }
+  served_block=$(kn --request-timeout=15s exec "$pod" -c kaname -- cat /etc/kaname/config.yaml |
+    awk '/^logger:$/ {blocks++; active=1; next}
+      /^[^ ]/ {active=0} active {print} END {if (blocks != 1) exit 1}') || return
+  [[ $served_block = $'  binding-timing: true\n  level: INFO' ]] ||
+    { echo 'provenance: binding timing of serving container' >&2; return 1; }
   launcher=$(kn --request-timeout=15s logs "$pod" -c initialize-db |
     awk '/^Preparing Kaname .* authority$/ || /^PostgreSQL initialization complete$/') || return
   [[ $launcher = "Preparing Kaname $binding_authority_mode authority"$'\nPostgreSQL initialization complete' ]] ||

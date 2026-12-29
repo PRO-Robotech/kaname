@@ -101,6 +101,14 @@ spec:
                       type: string
                       enum: [Gen1, FULL]
                       default: Gen1
+                diagnostics:
+                  type: object
+                  properties:
+                    bindingTiming:
+                      description: >-
+                        Enable timing observations for AccessBinding.Create in Gen1 and FULL through logger.binding-timing.
+                        Omission and false disable the observations. Changing the effective value rolls the API Deployment.
+                      type: boolean
                 exposure:
                   type: object
                   default: {}

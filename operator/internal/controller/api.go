@@ -30,12 +30,17 @@ type InstallationSpec struct {
 	Replicas          int32                         `json:"replicas,omitempty"`
 	MaxReplicas       int32                         `json:"maxReplicas,omitempty"`
 	AuthorityProtocol AuthorityProtocolSpec         `json:"authorityProtocol,omitzero"`
+	Diagnostics       DiagnosticsSpec               `json:"diagnostics,omitzero"`
 	Exposure          ExposureSpec                  `json:"exposure,omitempty"`
 	Access            AccessSpec                    `json:"access"`
 	Mail              MailSpec                      `json:"mail"`
 	Postgres          PostgresSpec                  `json:"postgres"`
 	TLS               TLSSpec                       `json:"tls"`
 	RestartToken      string                        `json:"restartToken,omitempty"`
+}
+
+type DiagnosticsSpec struct {
+	BindingTiming bool `json:"bindingTiming,omitempty"`
 }
 
 type AuthorityProtocolSpec struct {

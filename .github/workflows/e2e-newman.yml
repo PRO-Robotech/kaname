@@ -4385,6 +4385,7 @@ jobs:
     uses: ./.github/workflows/kaname-operator-e2e.yml
     with:
       images_ready: true
+      supplemental_p12: ${{ inputs.operator_only == true && inputs.aa11_experiment != '' }}
       own_invitation_postgres: ${{ inputs.operator_only || needs.changes.outputs.full == 'true' || contains(fromJSON(needs.changes.outputs.jobs || '[]'), 'chart-own') }}
 
   # ── ВЕРДИКТ СТВОЛА ──────────────────────────────────────────────────────────

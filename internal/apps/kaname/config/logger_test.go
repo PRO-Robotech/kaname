@@ -11,6 +11,28 @@ import (
 	"github.com/PRO-Robotech/kaname/internal/apps/kaname/config"
 )
 
+func TestLoadBindingTiming(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		yaml string
+		want bool
+	}{
+		{"omitted", "logger:\n  level: INFO\n", false},
+		{"disabled", "logger:\n  binding-timing: false\n  level: INFO\n", false},
+		{"enabled", "logger:\n  binding-timing: true\n  level: INFO\n", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg, err := config.Load(writeConfig(t, tc.yaml))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if cfg.Logger.BindingTiming != tc.want || cfg.Logger.Level != "INFO" {
+				t.Fatalf("logger settings = %+v, want level INFO and binding timing %t", cfg.Logger, tc.want)
+			}
+		})
+	}
+}
+
 // TestLoggerConfig_SlogLevel — the configured logger.level string maps to the
 // right slog.Level. This is the wiring that revives the previously-dead
 // logger.level config (the corelib logger hardcoded LevelInfo).

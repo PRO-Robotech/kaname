@@ -1090,6 +1090,9 @@ func runServe(cfg config.Config, optional ...installationServeDependencies) erro
 	if err := svcs.wireAccessKeyRegistration(ctx, kanameRepo, fullStartup, roleWriters, rolePool, stagedCredentialBundle); err != nil {
 		return startupFailureAt(fmt.Errorf("access key registration admission: %w", err))
 	}
+	if cfg.Logger.BindingTiming {
+		svcs.accessBindingHandler.EnableBindingTiming()
+	}
 
 	// Серверы gRPC. Перехватчик PrincipalExtract читает
 	// заголовки метаданных x-kacho-principal-*, которые перехватчик личности api-gateway

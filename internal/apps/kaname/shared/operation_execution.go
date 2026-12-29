@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/PRO-Robotech/corelib/operations"
+	kanamerepo "github.com/PRO-Robotech/kaname/internal/repo/kaname"
 	"github.com/PRO-Robotech/kaname/internal/transaction"
 	rpcstatus "google.golang.org/genproto/googleapis/rpc/status"
 	"google.golang.org/grpc/codes"
@@ -293,6 +294,15 @@ func RunOperation(ctx context.Context, repo operations.Repo, id string, work fun
 	}
 	if provider, ok := backend.(OperationExecutor); ok {
 		e := provider.NewOperationExecution(id)
+		// The lease is claimed on a detached context. Pass only its private
+		// timing record to the exact attempt, never the caller context.
+		if timing := kanamerepo.BindingTimingFromContext(ctx); timing != nil {
+			if observed, ok := e.(interface {
+				ObserveBindingClaim(*kanamerepo.BindingTiming)
+			}); ok {
+				observed.ObserveBindingClaim(timing)
+			}
+		}
 		if atomic {
 			e = &atomicCompletion{OperationExecution: e, completion: repo}
 		}

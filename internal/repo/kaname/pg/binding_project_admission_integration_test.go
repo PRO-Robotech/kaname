@@ -5,6 +5,7 @@ package pg_test
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"log/slog"
 	"os"
@@ -29,6 +30,7 @@ import (
 	"github.com/PRO-Robotech/kaname/internal/authzmodel"
 	"github.com/PRO-Robotech/kaname/internal/domain"
 	"github.com/PRO-Robotech/kaname/internal/edgecredential"
+	kaname "github.com/PRO-Robotech/kaname/internal/repo/kaname"
 	kanamepg "github.com/PRO-Robotech/kaname/internal/repo/kaname/pg"
 	"github.com/PRO-Robotech/kaname/internal/repo/kaname/pg/personmarks"
 	"github.com/PRO-Robotech/kaname/internal/repo/kaname/pg/relverdict"
@@ -88,6 +90,11 @@ func runBindingProjectAdmission(t *testing.T, samples int) {
 	} {
 		t.Run(profile.name, func(t *testing.T) {
 			fixture := newBindingProjectAdmission(t, profile.contract)
+			before := fixture.primarySnapshot(t, profile.contract)
+			defer func() {
+				after := fixture.primarySnapshot(t, profile.contract)
+				require.True(t, before == after, "AUTH row versions unchanged across the entire trial")
+			}()
 			for _, arm := range []struct {
 				name, selector string
 			}{
@@ -106,7 +113,141 @@ func runBindingProjectAdmission(t *testing.T, samples int) {
 	}
 }
 
+// Use the same read-only observation and contract validation as the direct
+// primary observer in Kind. Never copy the identity or row versions into logs.
+func (f bindingProjectAdmission) primarySnapshot(t *testing.T, contract int) [4]string {
+	t.Helper()
+	query, err := os.ReadFile("../../../../operator/test/kind/pg-binding-p12-primary.sql")
+	require.NoError(t, err)
+	tx, err := f.rig.admin.BeginTx(f.rig.ctx, pgx.TxOptions{AccessMode: pgx.ReadOnly})
+	require.NoError(t, err)
+	defer tx.Rollback(context.Background())
+	var observed struct {
+		Server        int
+		Writable      bool
+		Mode          []int
+		ContractValid bool `json:"contract_valid"`
+		Versions      []string
+		Model         []string
+		Ledger        []int64
+	}
+	bindingProjectAdmissionOK(t, "observe primary profile", tx.QueryRow(f.rig.ctx, string(query)).Scan(&observed))
+	bindingProjectAdmissionOK(t, "close primary observation", tx.Commit(f.rig.ctx))
+	require.True(t, observed.Writable && observed.Server/10000 == 16 && observed.ContractValid)
+	require.Equal(t, []int{contract, contract}, observed.Mode)
+	require.Len(t, observed.Ledger, 213)
+	require.EqualValues(t, bindingProjectRoute213, observed.Ledger[len(observed.Ledger)-1])
+	id := f.rig.bundle.Identity()
+	require.True(t, len(observed.Model) == 3 && observed.Model[0] == id.ModelID && observed.Model[1] == id.CatalogID && observed.Model[2] == id.ProjectorVersion)
+	require.Len(t, observed.Versions, 4)
+	for _, v := range observed.Versions {
+		require.Regexp(t, `^[1-9][0-9]*/[0-9]+/\([0-9]+,[1-9][0-9]*\)$`, v)
+	}
+	return [4]string(observed.Versions)
+}
+
+type bindingProjectTimingSink struct {
+	slog.Handler
+	records chan []byte
+}
+
+func (s bindingProjectTimingSink) Enabled(_ context.Context, level slog.Level) bool {
+	return level >= slog.LevelInfo
+}
+
+func (s bindingProjectTimingSink) Handle(_ context.Context, r slog.Record) error {
+	if r.Message == "binding admission timing" || r.Message == "binding create timing" {
+		r.Attrs(func(a slog.Attr) bool {
+			if a.Key == "timing" {
+				data, _ := json.Marshal(a.Value.Any())
+				select {
+				case s.records <- data:
+				default:
+				}
+			}
+			return true
+		})
+	}
+	return nil
+}
+
+func (f bindingProjectAdmission) verifyBackendTiming(t *testing.T, entry, binding, operation string) {
+	t.Helper()
+	var admitted, sample kaname.BindingTiming
+	select {
+	case record := <-f.records:
+		bindingProjectAdmissionOK(t, "decode admission before dispatch", json.Unmarshal(record, &admitted))
+		for _, id := range []string{f.rig.role, binding, operation, f.author, f.account, string(f.recipient), f.project} {
+			require.False(t, strings.Contains(string(record), id), "raw identifiers do not belong in admission evidence")
+		}
+	default:
+		t.Fatal("missing independent timing of the admitted command")
+	}
+	select {
+	case record := <-f.records:
+		bindingProjectAdmissionOK(t, "decode command timings", json.Unmarshal(record, &sample))
+		for _, id := range []string{f.rig.role, binding, operation, f.author, f.account, string(f.recipient), f.project} {
+			require.False(t, strings.Contains(string(record), id), "raw identifiers do not belong in timing evidence")
+		}
+	default:
+		t.Fatal("the successful binding worker did not report its timing")
+	}
+	require.Empty(t, f.records)
+	require.False(t, sample.Truncated)
+	require.NotEmpty(t, admitted.Attempts)
+	require.True(t, len(admitted.Attempts) < len(sample.Attempts))
+	require.True(t, admitted.ClaimNS == 0 && admitted.WorkerNS == 0 && !admitted.Truncated &&
+		admitted.AdmissionSendNS > 0 && admitted.AdmissionSendNS == sample.AdmissionSendNS &&
+		admitted.AdmissionEndNS == sample.AdmissionEndNS && admitted.OperationSHA256 == sample.OperationSHA256 &&
+		admitted.BindingSHA256 == sample.BindingSHA256, "the dispatch carries its own admission")
+	for index, a := range admitted.Attempts {
+		require.True(t, a != nil && a.CheckOnly && sample.Attempts[index] != nil && *a == *sample.Attempts[index],
+			"worker has the exact frozen admission attempt")
+	}
+	require.True(t, admitted.Attempts[len(admitted.Attempts)-1].Rollback, "confirmed admission check rollback")
+	require.True(t, sample.BindingSHA256 == kaname.BindingEvidenceDigest("binding", binding) &&
+		sample.OperationSHA256 == kaname.BindingEvidenceDigest("operation", operation), "the worker reports this operation and binding")
+	profile := f.rig.bundle.Identity()
+	want := kaname.BindingIdentityDigest(profile.ModelID, profile.CatalogID, profile.ProjectorVersion)
+	require.GreaterOrEqual(t, len(sample.Attempts), 2)
+	var checked, committed bool
+	var previous int64
+	for i, a := range sample.Attempts {
+		require.NotNil(t, a)
+		require.False(t, committed || a.CheckOnly && checked)
+		require.True(t, previous <= a.StartNS && a.StartNS <= a.EndNS)
+		previous = a.EndNS
+		if !a.Rollback && !a.Commit {
+			continue
+		}
+		require.True(t, a.SameBackend, "one session for RR and RC")
+		require.True(t, a.LoginVerified && a.LoginSHA256 == kaname.BindingEvidenceDigest("login", f.rig.role),
+			"actual login for the signed decision")
+		require.True(t, a.Authority && a.IdentitySHA256 == want && a.Entry == entry, "actual authority entry and identity")
+		require.Equal(t, entry == "authority_protocol_enter_full_v3", a.PublicationVerified)
+		if a.CheckOnly {
+			require.True(t, a.Rollback && !a.Commit && !a.Effect && !a.Audit && !a.Outbox && a.EffectNS == 0)
+			require.True(t, a.EndNS <= sample.AdmissionSendNS && sample.AdmissionSendNS <= sample.AdmissionEndNS &&
+				sample.AdmissionEndNS <= sample.ClaimNS && sample.ClaimNS <= sample.WorkerNS, "admit then claim then dispatch")
+			checked = true
+		} else {
+			require.True(t, checked && sample.WorkerNS <= a.StartNS && i == len(sample.Attempts)-1)
+			require.True(t, a.Commit && !a.Rollback && a.Effect && a.Audit && a.Outbox,
+				"confirmation, audit and original outbox belong to the same operation effect")
+			require.True(t, a.AppliedNS <= a.EffectNS && a.EffectNS <= a.SendNS)
+			committed = true
+		}
+		marks := []int64{a.StartNS, a.PoolReadyNS, a.RRStartNS, a.RRDoneNS, a.RCStartNS,
+			a.AuthorityStartNS, a.AuthorityDoneNS, a.ProtectedNS, a.FinalizedNS, a.ApplyStartNS, a.AppliedNS, a.SendNS, a.EndNS}
+		for j := 1; j < len(marks); j++ {
+			require.LessOrEqual(t, marks[j-1], marks[j], "phase %d follows phase %d", j, j-1)
+		}
+	}
+	require.True(t, checked && committed, "need separate admission rollback and effect commit")
+}
+
 type bindingProjectAdmission struct {
+	records          chan []byte
 	rig              protocolRig
 	owner, reader    context.Context
 	author           string
@@ -249,20 +390,24 @@ func newBindingProjectAdmission(t *testing.T, contract int) bindingProjectAdmiss
 	bindingProjectAdmissionOK(t, "install staged binding reconciler", engine.WithStagedBindingReconciler(stages))
 	bindingProjectAdmissionOK(t, "install staged object reconciler", engine.WithObjectReconciler(objects))
 
+	sink := bindingProjectTimingSink{slog.DiscardHandler, make(chan []byte, 4)}
 	create := bindingapp.NewCreateAccessBindingUseCase(r.repo, ops, source).
 		WithBindingDecisions(bindingProjectAdmissionDecisions{writers}).
-		WithRegisteredKeys(kanamepg.NewRegisteredKeys(pool)).WithRelationStore(door, logger).
+		WithRegisteredKeys(kanamepg.NewRegisteredKeys(pool)).WithRelationStore(door, slog.New(sink)).
 		WithReconciler(bindingProjectAdmissionForward{engine})
 	revoke := bindingapp.NewRevokeAccessBindingUseCase(r.repo, ops).
 		WithRelationStore(door, logger).WithBindingWithdrawal(stages)
 	plans, err := authzmodel.New(r.bundle.ModelSource())
 	bindingProjectAdmissionOK(t, "load project read model", err)
 	primary := kanamepg.NewPrimaryAccountDecisions(pool, plans)
+	handler := bindingapp.NewHandler(create, nil, nil, nil, nil, nil, nil).WithRevoke(revoke)
+	handler.EnableBindingTiming()
 	return bindingProjectAdmission{
-		rig: r, owner: ownerCtx, reader: readerCtx, account: string(account), project: project,
+		records: sink.records,
+		rig:     r, owner: ownerCtx, reader: readerCtx, account: string(account), project: project,
 		author:    string(owner.View.User.ID),
 		recipient: reader.View.User.ID, roles: roles, ops: ops, trace: trace,
-		handler:  bindingapp.NewHandler(create, nil, nil, nil, nil, nil, nil).WithRevoke(revoke),
+		handler:  handler,
 		projects: projectapp.NewGetProjectUseCase(primary.PublicViews(r.repo)).WithRelationStore(primary),
 	}
 }
@@ -438,6 +583,7 @@ func (f bindingProjectAdmission) exercise(t *testing.T, arm, entry string, first
 	}
 	f.trace.active.Store(nil)
 	require.True(t, passes.id == created.GetId(), "reconciliation belongs to the created binding")
+	f.verifyBackendTiming(t, entry, created.GetId(), op.GetId())
 	visibility := <-projectRead
 	bindingProjectAdmissionOK(t, "reader has Project.Get after grant", visibility.err)
 	require.True(t, visibility.project == project, "returned project matches the grant")

@@ -7,6 +7,10 @@ on:
         description: The caller has already produced and uploaded the images for this SHA
         type: boolean
         default: false
+      supplemental_p12:
+        description: Isolate this P12 dispatch from ordinary operator acceptance and other experiments
+        type: boolean
+        default: false
       own_invitation_postgres:
         description: Run the chart-own invitation checks against PostgreSQL in external-csi
         type: boolean
@@ -17,7 +21,9 @@ permissions:
   contents: read
 
 concurrency:
-  group: kaname-operator-e2e-${{ github.ref }}
+  # A reusable workflow has its own concurrency group. Keep the four
+  # operator profiles of each dispatch attached to the originating run.
+  group: kaname-operator-e2e-${{ github.ref }}${{ inputs.supplemental_p12 && format('-p12-{0}', github.run_id) || '' }}
   cancel-in-progress: true
 
 env:
