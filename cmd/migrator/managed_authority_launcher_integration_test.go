@@ -11,4 +11,5 @@ func TestManagedAuthorityRealLauncherPostgreSQL(t *testing.T) {
 	dsn := startManagedUpPostgreSQL(t)
 	root, binary, marker := buildManagedUpLauncherTestFixture(t)
 	runManagedUpLauncherTest(t, root, binary, marker, dsn, "TestManagedAuthorityWithRealMigrator")
+	runManagedUpLauncherTest(t, root, binary, marker, dsn, "TestManagedUpProvisionedFullAuthority")
 }

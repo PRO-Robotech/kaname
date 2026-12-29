@@ -73,7 +73,10 @@ ENTRY = {
                 "exclusive_initializer_waits_for_parent_and_child_fails_closed",
             )),
         ),
-        "TestManagedAuthorityRealLauncherPostgreSQL": ("TestManagedAuthorityWithRealMigrator",),
+        "TestManagedAuthorityInitializationProfiles": (),
+        "TestManagedAuthorityRealLauncherPostgreSQL": (
+            "TestManagedAuthorityWithRealMigrator", "TestManagedUpProvisionedFullAuthority",
+        ),
         "TestManagedUpRealLauncherPostgreSQL": (
             "TestManagedUpWithRealMigrator", "TestManagedUpProvisionedOperationBootstrap",
             "TestManagedUpProvisionedOperationBootstrapTail", "TestManagedUpProvisionedOperationBootstrapTailFrom210",
@@ -92,6 +95,9 @@ ENTRY = {
     # Each half runs two packages at a time. Run legacy upgrade fixtures
     # alongside the launcher, separate from live transfers and current writers.
     PG_PACKAGE: {
+        "TestManagedFullAuthorityTransitions": (),
+        "TestManagedFullAuthorityKeepsActiveGen1": (),
+        "TestModuleSeedApprovalReplaysUnpublishedFullUnderSharedAuthority": (),
         "TestOperationExecutionMigrationRoundTrip": ("fresh-and-populated",),
         "TestOperationLegacyRecoveryOracle": """
             block-reports-success-for-active-user disable-reports-success-for-enabled-service-account

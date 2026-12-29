@@ -206,7 +206,11 @@ func initialize(ctx context.Context, roleFile string) error {
 	}
 
 	err = withInitializationLock(ctx, lock, bootstrap, ownerDSN, func(ctx context.Context, handoff *managedAuthorityHandoff) error {
-		fmt.Println("Preparing Kaname Gen1 authority")
+		if bootstrap.authorityMode == authorityModeFull {
+			fmt.Println("Preparing Kaname FULL authority")
+		} else {
+			fmt.Println("Preparing Kaname Gen1 authority")
+		}
 		return prepareAuthorityAfterImport(ctx, ownerDSN, executorDSN, runtimeRole, executor.User, handoff, bootstrap.verifyAuthority)
 	})
 	if err == nil {
@@ -241,6 +245,9 @@ func withInitializationLock(ctx context.Context, lock *pgx.Conn, bootstrap *oper
 			return err
 		}
 		grantConnection = managedAuthorityOwner{Conn: lock, handoff: authority, parent: true}
+		if bootstrap.authorityMode == authorityModeFull {
+			bootstrap.fullHandoff = authority
+		}
 	}
 	if err := grantVersionReader(ctx, grantConnection, bootstrap.runtime.User); err != nil {
 		return err

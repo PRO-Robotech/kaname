@@ -125,13 +125,19 @@ func exerciseManagedUpLauncher(t *testing.T, root, binary, marker, dsn, test str
 	args := []string{"test"}
 	switch test {
 	case "TestManagedUpProvisionedOperationBootstrapTail", "TestManagedUpProvisionedOperationBootstrapTailFrom210",
-		"TestManagedUpProvisionedOperationBootstrapTailFrom211":
+		"TestManagedUpProvisionedOperationBootstrapTailFrom211", "TestManagedUpProvisionedFullAuthority":
 		terminationLog := filepath.Join(t.TempDir(), "termination-log")
 		overlay := managedUpLauncherPathOverlay(t, operatorDir, binary, marker, terminationLog)
 		args = append(args, "-overlay", overlay)
 		env = append(env, "KANAME_MANAGED_UP_TEST_TERMINATION_LOG="+terminationLog)
 	}
-	args = append(args, "-tags=operator_managed_up_pg", "./cmd/kaname-launch", "-run", "^"+test+"$", "-count=1", "-timeout=100s", "-v")
+	limit := "-timeout=100s"
+	if test == "TestManagedUpProvisionedFullAuthority" {
+		// Two separate installs of all migrations, plus concurrent
+		// replacements, within the existing operation recovery step.
+		limit = "-timeout=180s"
+	}
+	args = append(args, "-tags=operator_managed_up_pg", "./cmd/kaname-launch", "-run", "^"+test+"$", "-count=1", limit, "-v")
 	operator := exec.CommandContext(t.Context(), "go", args...)
 	operator.Dir, operator.Env = operatorDir, env
 	output, err := operator.CombinedOutput()
@@ -156,6 +162,18 @@ func exerciseManagedUpLauncher(t *testing.T, root, binary, marker, dsn, test str
 	}
 	var scenarios []string
 	switch test {
+	case "TestManagedUpProvisionedFullAuthority":
+		scenarios = []string{
+			"reject-foreign-origin-before-migration", "reject-gen1-before-catalog-preparation",
+			"lost-ack-after-bootstrap", "lost-ack-after-stage-full", "lost-ack-after-activate-full",
+			"lost-ack-after-credential-writers", "lost-ack-after-user-unblock",
+			"lost-ack-after-group-and-account-creation", "lost-ack-after-user-metadata",
+			"lost-ack-after-service-account-writers", "fresh-full-launcher",
+			"lost-ack-after-module-seed-executor", "lost-ack-after-module-seed-approval",
+			"three-initializers-consume-one-origin", "reject-installed-full-as-gen1",
+			"disable-and-reenable-bootstrap-mint", "shared-authority-during-full-replay",
+			"reject-conflicting-bootstrap-verifier",
+		}
 	case "TestManagedUpProvisionedOperationBootstrapTail":
 		const (
 			continued = "continues_from_both_committed_prefixes"

@@ -36,6 +36,7 @@ const (
 	databaseCheckName             = "db-check"
 	databaseCheckPath             = "/run/kaname/db-check"
 	databaseInitName              = "initialize-db"
+	initializerAuthorityModeEnv   = "KANAME_INITIALIZER_AUTHORITY_MODE"
 	authReadyPath                 = "/run/kaname/authn-ready"
 	migrationVolume               = "migration-database"
 	workloadLabel                 = "install.kaname.cloud/workload"
@@ -157,8 +158,12 @@ func (w workloadPlan) config() (*corev1.ConfigMap, error) {
 			"signing-key-env": bootstrapSigningKeyEnv, "allowed-client-sans": mint.AllowedClientSANs,
 		}
 	}
+	authorityProtocol := map[string]any{"participation": "participant"}
+	if w.i.Spec.AuthorityProtocol.Mode == AuthorityProtocolFull {
+		authorityProtocol["full-semantics"] = true
+	}
 	config := map[string]any{
-		"authority-protocol": map[string]any{"participation": "participant"},
+		"authority-protocol": authorityProtocol,
 		"logger":             map[string]any{"level": "INFO"},
 		"own-ceilings": map[string]any{
 			"accounts-per-identity": 5, "credentials-per-user": 12,
@@ -298,13 +303,17 @@ func (w workloadPlan) deployment(config *corev1.ConfigMap) *appsv1.Deployment {
 	check.VolumeMounts = append(check.VolumeMounts, corev1.VolumeMount{Name: databaseCheckName, MountPath: databaseCheckPath})
 
 	initialize := w.workloadContainer(databaseInitName, migrationVolume, "initialize")
+	writerBinding := w.database.writerBinding(w.i)
 	initialize.Env = append(initialize.Env,
 		corev1.EnvVar{Name: "KANAME_INSTALLATION_UID", Value: string(w.i.UID)},
-		corev1.EnvVar{Name: initialization.WriterBindingEnv, Value: w.database.writerBinding(w.i)},
+		corev1.EnvVar{Name: initialization.WriterBindingEnv, Value: writerBinding},
 		corev1.EnvVar{Name: "KANAME_INITIALIZER_REVISION", ValueFrom: &corev1.EnvVarSource{
 			FieldRef: &corev1.ObjectFieldSelector{FieldPath: "metadata.annotations['" + initializerRevisionAnnotation + "']"},
 		}},
 	)
+	if w.i.Spec.AuthorityProtocol.Mode == AuthorityProtocolFull {
+		initialize.Env = append(initialize.Env, corev1.EnvVar{Name: initializerAuthorityModeEnv, Value: string(AuthorityProtocolFull)})
+	}
 	if w.database.CreationID != "" {
 		initialize.Env = append(initialize.Env, corev1.EnvVar{Name: initialization.CreationIDEnv, Value: w.database.CreationID})
 	}
@@ -321,7 +330,7 @@ func (w workloadPlan) deployment(config *corev1.ConfigMap) *appsv1.Deployment {
 	// A rolling update must prove the same writer in init and in the
 	// long-lived readiness probe, including the read-only handoff phase.
 	container.Env = append(container.Env, podUID,
-		corev1.EnvVar{Name: initialization.WriterBindingEnv, Value: w.database.writerBinding(w.i)})
+		corev1.EnvVar{Name: initialization.WriterBindingEnv, Value: writerBinding})
 	if secret := w.authn.Secret; secret != nil && ptr.Deref(secret.Optional, false) {
 		// Kubelet must be able to start db-check before the first key rings
 		// exist. Only the non-secret marker is projected into the migrator.

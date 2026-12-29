@@ -12,18 +12,27 @@ import (
 
 	"github.com/PRO-Robotech/kaname/internal/apps/kaname/moduleseed"
 	"github.com/PRO-Robotech/kaname/internal/catalog"
+	"github.com/PRO-Robotech/kaname/internal/repo/kaname/pg/initializationtx"
 	"github.com/jackc/pgx/v5"
 )
 
 // replayEmptyImageSeedApproval only reads an approval for the installed
-// unpublished Gen1 image. A miss goes through the original staging transaction
-// after all locks here have been released.
+// unpublished image in Gen1 or FULL. A miss goes through the original staging
+// transaction after all locks here have been released.
 func (r *Repository) replayEmptyImageSeedApproval(ctx context.Context, plan *moduleseed.SignedPlan,
 	revision *int64, target ModuleSeedApprovalTarget,
 ) (string, error) {
 	ctx, cancel := context.WithTimeout(ctx, authorityLifecycleDeadline)
 	defer cancel()
-	tx, err := r.master.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted, AccessMode: pgx.ReadWrite})
+	options := pgx.TxOptions{IsoLevel: pgx.ReadCommitted, AccessMode: pgx.ReadWrite}
+	var tx pgx.Tx
+	var err error
+	if target.WriterContract == 2 {
+		// A managed FULL initializer must validate its handoff in this transaction.
+		tx, err = initializationtx.Begin(ctx, r.master.BeginTx, options)
+	} else {
+		tx, err = r.master.BeginTx(ctx, options)
+	}
 	if err != nil {
 		return "", err
 	}
@@ -75,7 +84,7 @@ LOCK TABLE ONLY kaname.catalog_module, ONLY kaname.catalog_resource, ONLY kaname
 	}
 	var approvalID string
 	if err := tx.QueryRow(ctx, emptyImageSeedApprovalSQL, revision, plan.DocumentDigest(),
-		plan.RawDigest(), plan.EffectDigest(), target.ModelID, target.CatalogID, target.ProjectorVersion,
+		plan.RawDigest(), plan.EffectDigest(), target.ModelID, target.CatalogID, target.ProjectorVersion, target.WriterContract,
 	).Scan(&approvalID); err != nil {
 		return "", err
 	}
@@ -149,7 +158,7 @@ JOIN ONLY kaname.catalog_module m ON m.module=a.module AND m.live
 JOIN pg_class ledger ON ledger.oid=a.tableoid
 JOIN pg_namespace n ON n.oid=ledger.relnamespace
 CROSS JOIN expected_guards g
-WHERE a.module='iam' AND a.selection='image-own' AND a.writer_contract=1
+WHERE a.module='iam' AND a.selection='image-own' AND a.writer_contract=$8
  AND a.document_revision IS NOT DISTINCT FROM $1::bigint AND a.document_digest=$2 AND a.raw_digest=$3
  AND a.effect_digest=$4 AND a.actions='[]'::jsonb AND a.role_witness='{}'::jsonb
  AND a.declared_role_sources IS NULL AND a.action_wire IS NULL
@@ -226,7 +235,7 @@ WHERE a.module='iam' AND a.selection='image-own' AND a.writer_contract=1
  ) THEN
     $4='sha256:'||encode(sha256(convert_to('kaname/module-seed/effect/v1','UTF8')||
         decode('00','hex')||convert_to('iam','UTF8')||decode('00','hex')||convert_to('[]','UTF8')),'hex')
-    AND kaname._authority_module_seed_execute_profile_v1(1,$5,$6,$7,0,'') IS TRUE
+    AND kaname._authority_module_seed_execute_profile_v1($8,$5,$6,$7,0,'') IS TRUE
     AND kaname._authority_module_seed_actions_valid_v1(a.actions) IS TRUE
     AND kaname._authority_module_seed_role_snapshot_v1('iam',a.actions,$5,$6,$7,'image-own','{}')=a.role_witness
  ELSE false END`

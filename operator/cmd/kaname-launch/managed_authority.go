@@ -24,10 +24,14 @@ type managedAuthorityLogin struct {
 // primary that admitted this initialization. The DSNs still use normal TLS
 // hostname validation. PostgreSQL proves which target the connection reached.
 type managedAuthorityHandoff struct {
-	Up       managedUpHandoff      `json:"up"`
-	Owner    string                `json:"owner"`
-	Runtime  managedAuthorityLogin `json:"runtime"`
-	Executor managedAuthorityLogin `json:"executor"`
+	Up            managedUpHandoff      `json:"up"`
+	Owner         string                `json:"owner"`
+	Runtime       managedAuthorityLogin `json:"runtime"`
+	Executor      managedAuthorityLogin `json:"executor"`
+	AuthorityMode string                `json:"authorityMode,omitempty"`
+
+	fullOriginConsumed bool
+	fullApprovalID     string
 }
 
 func (h managedAuthorityHandoff) owner() managedAuthorityLogin {
@@ -37,8 +41,9 @@ func (h managedAuthorityHandoff) owner() managedAuthorityLogin {
 func prepareManagedAuthority(ctx context.Context, lock *pgx.Conn, b *operationBootstrap, up managedUpHandoff) (*managedAuthorityHandoff, error) {
 	handoff := &managedAuthorityHandoff{
 		Up: up, Owner: b.owner.User,
-		Runtime:  managedAuthorityLogin{Name: b.runtime.User, OID: b.runtime.Target.RoleOID},
-		Executor: managedAuthorityLogin{Name: b.executor.User, OID: b.executor.Target.RoleOID},
+		Runtime:       managedAuthorityLogin{Name: b.runtime.User, OID: b.runtime.Target.RoleOID},
+		Executor:      managedAuthorityLogin{Name: b.executor.User, OID: b.executor.Target.RoleOID},
+		AuthorityMode: b.authorityMode, fullOriginConsumed: b.fullOriginConsumed,
 	}
 	if !up.Reserved {
 		// An importer may already hold AUTH and be waiting for Up to finish.

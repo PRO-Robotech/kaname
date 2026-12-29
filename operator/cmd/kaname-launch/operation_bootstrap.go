@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"os"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -32,11 +33,18 @@ type operationBootstrap struct {
 	runtimeCheckStale        bool
 	reserved                 bool
 	verified                 *authorityCompletion
+	authorityMode            string
+	fullOriginConsumed       bool
+	fullHandoff              *managedAuthorityHandoff
 }
 
 func newOperationBootstrap(owner, runtime, executor databaseEvidence, versions []int64) (*operationBootstrap, error) {
+	mode, err := initializerAuthorityMode(os.LookupEnv(initializerAuthorityModeEnv))
+	if err != nil {
+		return nil, err
+	}
 	b := &operationBootstrap{
-		owner: owner, runtime: runtime, executor: executor,
+		owner: owner, runtime: runtime, executor: executor, authorityMode: mode,
 		uid: os.Getenv("KANAME_INSTALLATION_UID"), versions: versions,
 	}
 	managedCNPG := os.Getenv("KANAME_INITIALIZER_CNPG") == "true"
@@ -61,6 +69,12 @@ func newOperationBootstrap(owner, runtime, executor databaseEvidence, versions [
 		// provisioning event while allowing a replacement Pod to resume it.
 		b.revision = fmt.Sprintf("%x", sha256.Sum256([]byte(fmt.Sprintf("%q/%q/%q/%d/%d/%d/%v",
 			b.uid, revision, b.provisioningID, owner.Target.RoleOID, runtime.Target.RoleOID, executor.Target.RoleOID, versions))))
+		if mode == authorityModeFull {
+			b.revision = fullInitializerPrefix + b.revision
+		}
+	}
+	if mode == authorityModeFull && (b.revision == "" || b.provisioningID == "") {
+		return nil, errFullAuthorityOrigin
 	}
 	return b, nil
 }
@@ -107,6 +121,9 @@ func (b *operationBootstrap) start(ctx context.Context, lock *pgx.Conn, operatio
 			return errMissingOperationRelease
 		}
 		if !provisioned {
+			if b.authorityMode == authorityModeFull {
+				return errFullAuthorityOrigin
+			}
 			if b.runtimeCheckStale {
 				if !operationWriterVerified && !b.canRefreshUnprovisionedRestart() {
 					return errManagedUpPrimary
@@ -123,6 +140,9 @@ func (b *operationBootstrap) start(ctx context.Context, lock *pgx.Conn, operatio
 			return err
 		}
 		if !valid {
+			if b.authorityMode == authorityModeFull {
+				return errFullAuthorityOrigin
+			}
 			if b.runtimeCheckStale {
 				return errOperationBootstrapChanged
 			}
@@ -136,6 +156,22 @@ func (b *operationBootstrap) start(ctx context.Context, lock *pgx.Conn, operatio
 			FROM ONLY kaname_bootstrap.creation c WHERE c.singleton FOR UPDATE NOWAIT`).
 			Scan(&b.origin, &phase, &uid, &revision, &provisioningID, &ledgerProof, &unbound); err != nil {
 			return err
+		}
+		if err := b.checkAuthorityOrigin(phase, uid, revision, provisioningID); err != nil {
+			return err
+		}
+		if phase == "consumed" && b.authorityMode == authorityModeFull {
+			if !operationWriterVerified {
+				return errFullAuthorityOrigin
+			}
+			state, err := readFullAuthorityStage(ctx, tx)
+			if err != nil {
+				return err
+			}
+			if state != fullAuthorityActive {
+				return errFullAuthorityState
+			}
+			b.fullOriginConsumed = true
 		}
 		if phase == "retired" || phase == "consumed" {
 			if b.runtimeCheckStale {
@@ -181,6 +217,9 @@ func (b *operationBootstrap) start(ctx context.Context, lock *pgx.Conn, operatio
 			return requestRefresh(tx, false)
 		}
 		if !resume {
+			if b.authorityMode == authorityModeFull {
+				return errFullAuthorityOrigin
+			}
 			_, err := tx.Exec(ctx, `UPDATE ONLY kaname_bootstrap.creation
 				SET phase='retired', operation_instance=NULL, operation_epoch=NULL WHERE singleton`)
 			return err
@@ -204,10 +243,40 @@ func (b *operationBootstrap) start(ctx context.Context, lock *pgx.Conn, operatio
 		return &initialization.RuntimeCheckStale{ID: b.runtimeCheckRefreshID()}
 	}
 	if err != nil && !errors.Is(err, errMissingOperationRelease) && !errors.Is(err, errOperationBootstrapChanged) &&
-		!errors.Is(err, errManagedUpPrimary) {
+		!errors.Is(err, errManagedUpPrimary) && !errors.Is(err, errFullAuthorityOrigin) && !errors.Is(err, errFullAuthorityState) {
 		return authorityDatabaseError("check the provisioned database origin", err)
 	}
 	return err
+}
+
+// The existing owner-only initializer value can distinguish FULL from the
+// legacy untagged revision even before the first migration commits. A
+// consumed origin retains the choice across revisions of the same installation.
+func (b *operationBootstrap) checkAuthorityOrigin(phase, uid, revision, provisioningID string) error {
+	if b.authorityMode != authorityModeFull {
+		if strings.HasPrefix(revision, fullInitializerPrefix) {
+			return errFullAuthorityOrigin
+		}
+		return nil
+	}
+	if b.uid == "" || b.uid != uid || b.provisioningID == "" || b.provisioningID != provisioningID {
+		return errFullAuthorityOrigin
+	}
+	switch phase {
+	case "created":
+		if revision == "" {
+			return nil
+		}
+	case "started", "migrated":
+		if revision == b.revision && isFullInitializerRevision(revision) {
+			return nil
+		}
+	case "consumed":
+		if isFullInitializerRevision(revision) {
+			return nil
+		}
+	}
+	return errFullAuthorityOrigin
 }
 
 const authorityBaselineVersion int64 = 20261130153500
@@ -386,12 +455,21 @@ var errMissingOperationRelease = errors.New("the Kaname image does not support t
 var errOperationBootstrapChanged = errors.New("provisioned database or enrollment changed before operation activation")
 
 func (b *operationBootstrap) authority(ctx context.Context, db authorityCompletionReader) (*authorityCompletion, error) {
-	c, err := readAuthorityCompletion(ctx, db, b.runtime.User, b.executor.User, os.Getenv(bootstrapVerifierSHAEnv))
+	var c *authorityCompletion
+	var err error
+	if b.authorityMode == authorityModeFull {
+		if b.fullHandoff == nil || b.fullHandoff.fullApprovalID == "" {
+			return nil, errFullAuthorityState
+		}
+		c, err = readFullAuthorityCompletion(ctx, db, b.runtime.User, b.executor.User, os.Getenv(bootstrapVerifierSHAEnv), b.fullHandoff.fullApprovalID)
+	} else {
+		c, err = readAuthorityCompletion(ctx, db, b.runtime.User, b.executor.User, os.Getenv(bootstrapVerifierSHAEnv))
+	}
 	if err != nil {
 		return nil, err
 	}
 	if c == nil || c.runtimeOID != b.runtime.Target.RoleOID || c.executorOID != b.executor.Target.RoleOID ||
-		!c.projectEnrolled || !c.roleEnrolled {
+		(b.authorityMode != authorityModeFull && (!c.projectEnrolled || !c.roleEnrolled)) {
 		return nil, errOperationBootstrapChanged
 	}
 	if err := requireOperationEnrollment(ctx, db, c.runtimeOID, c.executorOID); err != nil {
@@ -401,7 +479,7 @@ func (b *operationBootstrap) authority(ctx context.Context, db authorityCompleti
 }
 
 func (b *operationBootstrap) verifyAuthority(ctx context.Context, owner authorityCompletionReader, writer *pgx.Conn) error {
-	if !b.reserved {
+	if !b.reserved && b.authorityMode != authorityModeFull {
 		return nil
 	}
 	ctx, cancel := context.WithTimeout(ctx, 25*time.Second)
@@ -419,6 +497,16 @@ func (b *operationBootstrap) verifyAuthority(ctx context.Context, owner authorit
 	c, err := b.authority(ctx, owner)
 	if err != nil {
 		return err
+	}
+	if b.authorityMode == authorityModeFull {
+		if err := verifyRole(writer, b.executor, roleWriterDatabaseRole); err != nil {
+			return err
+		}
+		if err := c.verifyFullExecutor(ctx, writer, b.runtime.User, b.executor.User); err != nil {
+			return err
+		}
+		b.verified = c
+		return nil
 	}
 	ready, err := c.executorReady(ctx, writer, b.runtime.User, b.executor.User)
 	if err != nil {
@@ -452,9 +540,29 @@ func (b *operationBootstrap) finish(ctx context.Context, lock *pgx.Conn) error {
 	}
 	ctx, cancel := context.WithTimeout(ctx, 12*time.Second)
 	defer cancel()
-	err := pgx.BeginFunc(ctx, lock, func(tx pgx.Tx) error {
+	var finish authorityWriteConnection = lock
+	if b.authorityMode == authorityModeFull {
+		if b.fullHandoff == nil {
+			return errFullAuthorityState
+		}
+		finish = managedAuthorityOwner{Conn: lock, handoff: b.fullHandoff, parent: true}
+	}
+	err := pgx.BeginFunc(ctx, finish, func(tx pgx.Tx) error {
 		if _, err := tx.Exec(ctx, `SET LOCAL lock_timeout = '1s'`); err != nil {
 			return err
+		}
+		if b.authorityMode == authorityModeFull {
+			// Lifecycle commands take the exclusive version of this barrier.
+			// The parent already holds INIT and AUTH and cannot use the fresh
+			// owner drain. Protect catalog reads from both writer paths.
+			var held bool
+			if err := tx.QueryRow(ctx, `SELECT pg_catalog.pg_try_advisory_xact_lock_shared(1262569283,0)`).Scan(&held); err != nil || !held {
+				return errFullAuthorityState
+			}
+			if _, err := tx.Exec(ctx, `LOCK TABLE ONLY kaname.catalog_module, ONLY kaname.catalog_resource,
+				ONLY kaname.catalog_verb, ONLY kaname.publication_model_revision IN SHARE MODE NOWAIT`); err != nil {
+				return err
+			}
 		}
 		history, err := operationHistory(ctx, tx)
 		if err != nil {
@@ -498,7 +606,7 @@ func (b *operationBootstrap) finish(ctx context.Context, lock *pgx.Conn) error {
 		}
 		return b.consume(ctx, tx, generation, instance, epoch)
 	})
-	if err != nil && !errors.Is(err, errOperationBootstrapChanged) {
+	if err != nil && !errors.Is(err, errOperationBootstrapChanged) && !errors.Is(err, errFullAuthorityState) {
 		return authorityDatabaseError("activate the provisioned operation protocol", err)
 	}
 	return err

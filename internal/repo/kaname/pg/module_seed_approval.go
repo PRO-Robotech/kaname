@@ -84,7 +84,7 @@ func (r *Repository) StageModuleSeedApproval(ctx context.Context, doc manifest.D
 		revision = &declared
 	}
 	actions := plan.ActionsJSON()
-	if selection == ModuleSeedImageOwn && target.WriterContract == 1 &&
+	if selection == ModuleSeedImageOwn && (target.WriterContract == 1 || target.WriterContract == 2) &&
 		target.PublicationRevision == 0 && target.PublicationDigest == "" && bytes.Equal(actions, []byte("[]")) {
 		approvalID, err := r.replayEmptyImageSeedApproval(ctx, plan, revision, target)
 		if err != nil {

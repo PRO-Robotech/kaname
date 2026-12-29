@@ -25,17 +25,29 @@ type KanameInstallation struct {
 }
 
 type InstallationSpec struct {
-	Image            string                        `json:"image,omitempty"`
-	ImagePullSecrets []corev1.LocalObjectReference `json:"imagePullSecrets,omitempty"`
-	Replicas         int32                         `json:"replicas,omitempty"`
-	MaxReplicas      int32                         `json:"maxReplicas,omitempty"`
-	Exposure         ExposureSpec                  `json:"exposure,omitempty"`
-	Access           AccessSpec                    `json:"access"`
-	Mail             MailSpec                      `json:"mail"`
-	Postgres         PostgresSpec                  `json:"postgres"`
-	TLS              TLSSpec                       `json:"tls"`
-	RestartToken     string                        `json:"restartToken,omitempty"`
+	Image             string                        `json:"image,omitempty"`
+	ImagePullSecrets  []corev1.LocalObjectReference `json:"imagePullSecrets,omitempty"`
+	Replicas          int32                         `json:"replicas,omitempty"`
+	MaxReplicas       int32                         `json:"maxReplicas,omitempty"`
+	AuthorityProtocol AuthorityProtocolSpec         `json:"authorityProtocol,omitzero"`
+	Exposure          ExposureSpec                  `json:"exposure,omitempty"`
+	Access            AccessSpec                    `json:"access"`
+	Mail              MailSpec                      `json:"mail"`
+	Postgres          PostgresSpec                  `json:"postgres"`
+	TLS               TLSSpec                       `json:"tls"`
+	RestartToken      string                        `json:"restartToken,omitempty"`
 }
+
+type AuthorityProtocolSpec struct {
+	Mode AuthorityProtocolMode `json:"mode,omitempty"`
+}
+
+type AuthorityProtocolMode string
+
+const (
+	AuthorityProtocolGen1 AuthorityProtocolMode = "Gen1"
+	AuthorityProtocolFull AuthorityProtocolMode = "FULL"
+)
 
 type ExposureSpec struct {
 	Type        string            `json:"type,omitempty"`

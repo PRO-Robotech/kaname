@@ -117,6 +117,9 @@ func (a authorityPreparation) prepare(ctx context.Context) error {
 	if !directOwner {
 		return errors.New("authority setup requires the migration owner's distinct PostgreSQL login")
 	}
+	if a.handoff != nil && a.handoff.AuthorityMode == authorityModeFull {
+		return a.prepareFull(ctx)
+	}
 	enrollment := []string{"--gen1", "--image-only", "--runtime-role", a.runtimeRole,
 		"--executor-role", a.executorRole, "--executor-dsn-from-env", authorityExecutorDSNEnv}
 	complete, err := readAuthorityCompletion(ctx, a.owner, a.runtimeRole, a.executorRole, a.verifier)
@@ -202,6 +205,7 @@ func (a authorityPreparation) prepare(ctx context.Context) error {
 type authorityCompletion struct {
 	runtimeOID, executorOID       uint32
 	modelID, catalogID, projector string
+	fullApprovalID                string
 	projectEnrolled, roleEnrolled bool
 }
 
@@ -431,7 +435,8 @@ func authorityDatabaseError(action string, err error) error {
 func migratorCommand(ctx context.Context, ownerDSN, executorDSN string, arguments ...string) *exec.Cmd {
 	command := exec.CommandContext(ctx, migratorPath, arguments...)
 	env := slices.DeleteFunc(launchEnvironment(), func(item string) bool {
-		return strings.HasPrefix(item, managedAuthorityEnv+"=")
+		return strings.HasPrefix(item, managedAuthorityEnv+"=") ||
+			strings.HasPrefix(item, initializerAuthorityModeEnv+"=")
 	})
 	command.Env = append(env, "MIGRATOR_DSN="+ownerDSN, authorityExecutorDSNEnv+"="+executorDSN)
 	return command
@@ -441,6 +446,9 @@ func newAuthorityCommand(ctx context.Context, handoff *managedAuthorityHandoff, 
 	command := migratorCommand(ctx, ownerDSN, executorDSN,
 		append([]string{"authority-bundle", action}, arguments...)...)
 	if handoff != nil {
+		if handoff.AuthorityMode != "" && handoff.AuthorityMode != authorityModeFull {
+			return nil, errInitializerAuthorityMode
+		}
 		data, err := json.Marshal(handoff)
 		if err != nil {
 			return nil, errors.New("could not encode the PostgreSQL authority handoff")

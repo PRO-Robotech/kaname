@@ -50,6 +50,38 @@ type managedUpTicket struct {
 	Binding          string
 }
 
+// decodeManagedFields rejects missing, duplicate, mis-cased and null
+// fields. Only explicitly optional fields may be omitted.
+func decodeManagedFields(raw string, keys map[string]any, optional ...string) bool {
+	d := json.NewDecoder(strings.NewReader(raw))
+	if token, err := d.Token(); err != nil || token != json.Delim('{') {
+		return false
+	}
+	for d.More() {
+		token, err := d.Token()
+		key, ok := token.(string)
+		dst, known := keys[key]
+		if err != nil || !ok || !known {
+			return false
+		}
+		delete(keys, key)
+		var value json.RawMessage
+		if err := d.Decode(&value); err != nil || string(value) == "null" || json.Unmarshal(value, dst) != nil {
+			return false
+		}
+	}
+	if token, err := d.Token(); err != nil || token != json.Delim('}') {
+		return false
+	}
+	if _, err := d.Token(); !errors.Is(err, io.EOF) {
+		return false
+	}
+	for _, k := range optional {
+		delete(keys, k)
+	}
+	return len(keys) == 0
+}
+
 func parseManagedUpTicket(raw string) (managedUpTicket, error) {
 	var t managedUpTicket
 	keys := map[string]any{
@@ -57,27 +89,7 @@ func parseManagedUpTicket(raw string) (managedUpTicket, error) {
 		"databaseOID": &t.DatabaseOID, "roleOID": &t.RoleOID, "postmasterMicros": &t.PostmasterMicros,
 		"host": &t.Host, "port": &t.Port, "ledger": &t.Ledger, "binding": &t.Binding,
 	}
-	d := json.NewDecoder(strings.NewReader(raw))
-	if token, err := d.Token(); err != nil || token != json.Delim('{') {
-		return managedUpTicket{}, errManagedUpTicket
-	}
-	for d.More() {
-		token, err := d.Token()
-		key, ok := token.(string)
-		dst, known := keys[key]
-		if err != nil || !ok || !known {
-			return managedUpTicket{}, errManagedUpTicket
-		}
-		delete(keys, key)
-		var value json.RawMessage
-		if err := d.Decode(&value); err != nil || string(value) == "null" || json.Unmarshal(value, dst) != nil {
-			return managedUpTicket{}, errManagedUpTicket
-		}
-	}
-	if token, err := d.Token(); err != nil || token != json.Delim('}') || len(keys) != 0 {
-		return managedUpTicket{}, errManagedUpTicket
-	}
-	if _, err := d.Token(); !errors.Is(err, io.EOF) {
+	if !decodeManagedFields(raw, keys) {
 		return managedUpTicket{}, errManagedUpTicket
 	}
 	if t.ParentPID <= 0 || t.Challenge <= 0 || t.DatabaseOID == 0 || t.RoleOID == 0 ||

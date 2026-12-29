@@ -7,7 +7,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"io"
 	"os"
 	"strings"
 
@@ -23,7 +22,7 @@ const (
 )
 
 var (
-	errManagedAuthorityCommand = errors.New("managed authority handoff requires a supported image-only Gen1 command")
+	errManagedAuthorityCommand = errors.New("managed authority handoff requires a matching image-only command")
 	errManagedAuthorityTicket  = errors.New("invalid managed authority handoff")
 	errManagedAuthorityTarget  = errors.New("managed authority PostgreSQL target or LOGIN differs from the initialization handoff")
 	errManagedAuthorityParent  = errors.New("managed authority parent no longer holds the initialization handoff")
@@ -35,30 +34,40 @@ type managedAuthorityLogin struct {
 	OID  uint32
 }
 
+func (l *managedAuthorityLogin) UnmarshalJSON(raw []byte) error {
+	if !decodeManagedFields(string(raw), map[string]any{"name": &l.Name, "oid": &l.OID}) {
+		return errManagedAuthorityTicket
+	}
+	return nil
+}
+
 type managedAuthorityTicket struct {
+	full     bool
 	up       managedUpTicket
 	owner    managedAuthorityLogin
 	runtime  managedAuthorityLogin
 	executor managedAuthorityLogin
 }
 
+func (t managedAuthorityTicket) FullInitialization() bool { return t.full }
+
 func parseManagedAuthorityTicket(raw string) (managedAuthorityTicket, error) {
 	var request struct {
-		Up       json.RawMessage       `json:"up"`
-		Owner    string                `json:"owner"`
-		Runtime  managedAuthorityLogin `json:"runtime"`
-		Executor managedAuthorityLogin `json:"executor"`
+		Mode     json.RawMessage
+		Up       json.RawMessage
+		Owner    string
+		Runtime  managedAuthorityLogin
+		Executor managedAuthorityLogin
 	}
-	decoder := json.NewDecoder(strings.NewReader(raw))
-	decoder.DisallowUnknownFields()
-	if err := decoder.Decode(&request); err != nil {
-		return managedAuthorityTicket{}, errManagedAuthorityTicket
-	}
-	if _, err := decoder.Token(); !errors.Is(err, io.EOF) {
+	if !decodeManagedFields(raw, map[string]any{
+		"up": &request.Up, "owner": &request.Owner, "runtime": &request.Runtime,
+		"executor": &request.Executor, "authorityMode": &request.Mode,
+	}, "authorityMode") {
 		return managedAuthorityTicket{}, errManagedAuthorityTicket
 	}
 	up, err := parseManagedUpTicket(string(request.Up))
-	if err != nil || !up.Reserved || strings.TrimSpace(request.Owner) == "" ||
+	full := string(request.Mode) == `"FULL"`
+	if err != nil || (request.Mode != nil && !full) || !up.Reserved || strings.TrimSpace(request.Owner) == "" ||
 		strings.TrimSpace(request.Runtime.Name) == "" || strings.TrimSpace(request.Executor.Name) == "" ||
 		request.Runtime.OID == 0 || request.Executor.OID == 0 ||
 		request.Owner == request.Runtime.Name || request.Owner == request.Executor.Name ||
@@ -67,7 +76,7 @@ func parseManagedAuthorityTicket(raw string) (managedAuthorityTicket, error) {
 		return managedAuthorityTicket{}, errManagedAuthorityTicket
 	}
 	return managedAuthorityTicket{
-		up: up, owner: managedAuthorityLogin{Name: request.Owner, OID: up.RoleOID},
+		full: full, up: up, owner: managedAuthorityLogin{Name: request.Owner, OID: up.RoleOID},
 		runtime: request.Runtime, executor: request.Executor,
 	}, nil
 }
@@ -84,9 +93,13 @@ func managedAuthorityPreRun(group *cobra.Command, cmd *cobra.Command, args []str
 	if !managed {
 		return nil
 	}
+	gen1Only, fullOnly := false, false
 	switch cmd.Name() {
-	case "bootstrap", "activate", "verify", applyModuleRolesAction, stageModuleSeedAction,
-		"enroll-credential-writers", "enroll-project-create-gen1", "enroll-role-gen1",
+	case "activate", "verify", applyModuleRolesAction, "enroll-project-create-gen1", "enroll-role-gen1":
+		gen1Only = true
+	case "stage-full", "activate-full", "verify-full":
+		fullOnly = true
+	case "bootstrap", stageModuleSeedAction, "enroll-credential-writers",
 		"enroll-user-unblock", "enroll-service-account-writers", "enroll-module-seed":
 	default:
 		return errManagedAuthorityCommand
@@ -96,12 +109,13 @@ func managedAuthorityPreRun(group *cobra.Command, cmd *cobra.Command, args []str
 		return err
 	}
 	imageOnly, _ := cmd.Flags().GetBool("image-only")
-	if !imageOnly {
+	if !imageOnly || (ticket.full && gen1Only) || (!ticket.full && fullOnly) {
 		return errManagedAuthorityCommand
 	}
 	if cmd.Flags().Lookup("gen1") != nil {
 		gen1, _ := cmd.Flags().GetBool("gen1")
-		if !gen1 {
+		full, _ := cmd.Flags().GetBool("full")
+		if gen1 == full || full != ticket.full {
 			return errManagedAuthorityCommand
 		}
 	}

@@ -86,6 +86,16 @@ class OperationRecoveryCasesTest(unittest.TestCase):
             "TestManagedUpProvisionedOperationBootstrapTailFrom211",
         ))
 
+    def test_managed_profiles_require_both_launchers_and_owner_transitions(self):
+        entry = CHECK["ENTRY"]
+        self.assertCountEqual(entry["cmd/migrator"]["TestManagedAuthorityRealLauncherPostgreSQL"], (
+            "TestManagedAuthorityWithRealMigrator", "TestManagedUpProvisionedFullAuthority",
+        ))
+        self.assertIn("TestManagedAuthorityInitializationProfiles", entry["cmd/migrator"])
+        for name in ("TestManagedFullAuthorityTransitions", "TestManagedFullAuthorityKeepsActiveGen1",
+                     "TestModuleSeedApprovalReplaysUnpublishedFullUnderSharedAuthority"):
+            self.assertIn(name, entry[CHECK["PG_PACKAGE"]])
+
     def test_interleaved_complete_packages_pass(self):
         self.assertEqual(VERIFY(complete_run(), TESTS), 4)
 

@@ -154,6 +154,16 @@ func (s *installationRun) sync(ctx context.Context) (string, string, string, err
 	if !serviceName.MatchString(i.Name) {
 		return "Validate", "InvalidName", "The installation name must be a Service-compatible DNS label of at most 36 characters", nil
 	}
+	switch i.Spec.AuthorityProtocol.Mode {
+	case "", AuthorityProtocolGen1:
+	case AuthorityProtocolFull:
+		pg := i.Spec.Postgres
+		if pg.Provider != "CloudNativePG" || pg.CloudNativePG == nil || pg.CloudNativePG.Cluster == nil || pg.CloudNativePG.ClusterRef != nil {
+			return "Validate", "FullAuthorityRequiresManagedCluster", "FULL requires a new CloudNativePG cluster provisioned by this installation", nil
+		}
+	default:
+		return "Validate", "InvalidAuthorityProtocolMode", "spec.authorityProtocol.mode must be Gen1 or FULL", nil
+	}
 	image := i.Spec.Image
 	if image == "" {
 		image = s.ReleaseImage

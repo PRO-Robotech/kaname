@@ -14,6 +14,7 @@ import (
 )
 
 type Fence interface {
+	FullInitialization() bool
 	Check(context.Context, pgx.Tx) error
 	BeforeCommit(context.Context, pgx.Tx) error
 }
@@ -22,6 +23,13 @@ type fenceKey struct{}
 
 func WithFence(ctx context.Context, fence Fence) context.Context {
 	return context.WithValue(ctx, fenceKey{}, fence)
+}
+
+// FullInitialization adds constraints only while initializing a fresh
+// database through the FULL operator handoff. It never selects a writer.
+func FullInitialization(ctx context.Context) bool {
+	fence, guarded := ctx.Value(fenceKey{}).(Fence)
+	return guarded && fence.FullInitialization()
 }
 
 // Begin checks the exact transaction before returning it to the writer.

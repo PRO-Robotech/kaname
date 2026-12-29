@@ -39,6 +39,11 @@ spec:
           x-kubernetes-validations:
             - rule: "self.metadata.name.matches('^[a-z]([a-z0-9-]{0,34}[a-z0-9])?$')"
               message: metadata.name must be a DNS label of at most 36 characters starting with a letter
+            - rule: >-
+                (has(self.spec) && has(self.spec.authorityProtocol) && has(self.spec.authorityProtocol.mode) ? self.spec.authorityProtocol.mode : 'Gen1') ==
+                (has(oldSelf.spec) && has(oldSelf.spec.authorityProtocol) && has(oldSelf.spec.authorityProtocol.mode) ? oldSelf.spec.authorityProtocol.mode : 'Gen1')
+              message: spec.authorityProtocol.mode is immutable for an installation
+              fieldPath: .spec.authorityProtocol.mode
           properties:
             apiVersion:
               type: string
@@ -87,6 +92,15 @@ spec:
                   type: integer
                   format: int32
                   minimum: 1
+                authorityProtocol:
+                  type: object
+                  default: {mode: Gen1}
+                  properties:
+                    mode:
+                      description: Authority protocol for this installation. The effective mode is immutable.
+                      type: string
+                      enum: [Gen1, FULL]
+                      default: Gen1
                 exposure:
                   type: object
                   default: {}

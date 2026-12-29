@@ -9,6 +9,7 @@ import (
 
 	"github.com/PRO-Robotech/kaname/internal/granteffect"
 	kaname "github.com/PRO-Robotech/kaname/internal/repo/kaname"
+	"github.com/PRO-Robotech/kaname/internal/repo/kaname/pg/initializationtx"
 	"github.com/jackc/pgx/v5"
 )
 
@@ -80,7 +81,11 @@ func (r *Repository) BootstrapMetadataAuthority(ctx context.Context, b *granteff
 		if !genOne {
 			return kaname.ErrSemanticIdentityUnavailable
 		}
-		if !initial {
+		if !initial && initializationtx.FullInitialization(ctx) {
+			if err := requireInitialFullHandoff(ctx, tx, b, 1); err != nil {
+				return err
+			}
+		} else if !initial {
 			var same bool
 			// read_bundle требует совместимую пару phase/enforcement и
 			// согласованные identity/handoff, включая установленное strict.
@@ -125,4 +130,28 @@ func (r *Repository) BootstrapMetadataAuthority(ctx context.Context, b *granteff
 		return nil
 	})
 	return err == nil && created, err
+}
+
+// A managed FULL installation may only advance the exact prepared
+// handoff it bootstrapped, never adopt an active Gen1 database or
+// replace a different source. The caller holds the lifecycle drain.
+func requireInitialFullHandoff(ctx context.Context, tx pgx.Tx, b *granteffect.Bundle, staged int) error {
+	id := b.Identity()
+	var same bool
+	err := tx.QueryRow(ctx, `SELECT EXISTS (
+		SELECT FROM kaname.authority_protocol_read_bundle() r
+		CROSS JOIN ONLY kaname.authority_writer_contract c
+		CROSS JOIN ONLY kaname.authority_semantic_identity a
+		WHERE c.singleton AND c.required_contract=1 AND c.staged_contract=$1
+		  AND a.singleton AND a.phase='prepared'
+		  AND r.model_source=$2 AND r.catalog_json=$3
+		  AND (r.model_id,r.catalog_id,r.projector_version)=($4,$5,$6))`,
+		staged, b.ModelSource(), b.CanonicalCatalog(), id.ModelID, id.CatalogID, id.ProjectorVersion).Scan(&same)
+	if err != nil {
+		return err
+	}
+	if !same {
+		return kaname.ErrSemanticIdentityUnavailable
+	}
+	return nil
 }

@@ -73,6 +73,10 @@ func (p databasePlan) writerBinding(i *KanameInstallation) string {
 	default:
 		return ""
 	}
+	if i.Spec.AuthorityProtocol.Mode == AuthorityProtocolFull {
+		return fullHash("operation-writer/v1", i.UID, i.Spec.Postgres.Provider, p.Host, p.Port, p.Database, lineage, AuthorityProtocolFull)
+	}
+	// Preserve the writer attachment recorded for existing Gen1 installations.
 	return fullHash("operation-writer/v1", i.UID, i.Spec.Postgres.Provider, p.Host, p.Port, p.Database, lineage)
 }
 

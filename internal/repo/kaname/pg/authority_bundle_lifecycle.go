@@ -322,6 +322,15 @@ func (r *Repository) changeFullAuthorityBundle(ctx context.Context, b *granteffe
 		if err := matchSource(ctx, tx); err != nil {
 			return err
 		}
+		if initializationtx.FullInitialization(ctx) {
+			staged := 1
+			if activate {
+				staged = 2
+			}
+			if err := requireInitialFullHandoff(ctx, tx, b, staged); err != nil {
+				return err
+			}
+		}
 		id := b.Identity()
 		if activate {
 			_, err := tx.Exec(ctx, `SELECT kaname.authority_protocol_activate_full_v3($1,$2,$3)`, id.ModelID, id.CatalogID, id.ProjectorVersion)
