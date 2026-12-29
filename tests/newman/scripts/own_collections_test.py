@@ -1764,7 +1764,11 @@ def test_binding_verification_step_requires_real_pass_lines(own_job, tmp_path, v
     if verdict in ("wrong-binary", "wrong-target", "missing-target"):
         assert "C06" in result.stderr
     target, = [group for group in groups if "TestBindingTargetProjectClaim" in group]
-    assert set(target) == TARGET_PROJECT_CASES.keys()
+    assert set(target) == TARGET_PROJECT_CASES.keys() | {
+        "TestBindingVerificationMigrationLiveConsumer",
+        "TestBindingVerificationMigrationRoundTrip",
+        "TestBindingProjectBirthRequiresFreshSnapshot",
+    }
     left, right = sorted((group for group in groups if group is not target),
                          key=lambda cases: "TestBindingVerificationSharedBudget" in cases)
     assert "TestBindingVerificationWitnessUpdateShape" in left
