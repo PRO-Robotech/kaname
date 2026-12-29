@@ -112,7 +112,7 @@ func runManagedUp(ctx context.Context, opts *rootOptions, source fs.FS, raw stri
 	}
 
 	notices := migratorcli.NewNoticeRelay(serviceName, os.Stderr)
-	db, err := openManagedUpDB(dsn, ticket, notices)
+	db, err := openManagedUpDB(ctx, dsn, ticket, notices)
 	if err != nil {
 		return err
 	}

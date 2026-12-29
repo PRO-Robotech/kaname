@@ -152,6 +152,36 @@ func TestManagedUpPostgreSQL(t *testing.T) {
 	}
 	t.Run("handoff", func(t *testing.T) { testManagedUpHandoff(t, newDB) })
 	t.Run("session loss", func(t *testing.T) { testManagedUpSessionLoss(t, newDB) })
+	t.Run("cancel command before driver begin", func(t *testing.T) {
+		dsn := newDB(t)
+		_, ticket := managedUpTestParent(t, dsn, true)
+		command, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		db, err := openManagedUpDB(command, dsn, ticket, migratorcli.NewNoticeRelay(serviceName, io.Discard))
+		require.NoError(t, err)
+		defer db.Close()
+		conn, err := db.Conn(t.Context())
+		require.NoError(t, err)
+		defer conn.Close()
+		require.NoError(t, conn.Raw(func(driver any) error {
+			managed := driver.(*managedUpConn)
+			tx, err := managed.Begin()
+			if err != nil {
+				return err
+			}
+			if err := tx.Rollback(); err != nil {
+				return err
+			}
+			cancel()
+			tx, err = managed.Begin()
+			if tx != nil {
+				_ = tx.Rollback()
+			}
+			require.Nil(t, tx)
+			require.ErrorIs(t, err, context.Canceled)
+			return nil
+		}))
+	})
 	t.Run("real migration chain and installed origin", func(t *testing.T) {
 		dsn := newDB(t)
 		parent, ticket := managedUpTestParent(t, dsn, false)
@@ -341,7 +371,7 @@ SELECT 1;
 
 func openManagedUpTestDB(t *testing.T, dsn string, ticket managedUpTicket) *sql.DB {
 	t.Helper()
-	db, err := openManagedUpDB(dsn, ticket, migratorcli.NewNoticeRelay(serviceName, io.Discard))
+	db, err := openManagedUpDB(t.Context(), dsn, ticket, migratorcli.NewNoticeRelay(serviceName, io.Discard))
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = db.Close() })
 	require.NoError(t, verifyManagedUpConnection(t.Context(), db, ticket))

@@ -28,7 +28,7 @@ var (
 	errManagedUpOutsideTx      = errors.New("managed migration SQL writes require a guarded transaction")
 )
 
-func openManagedUpDB(dsn string, ticket managedUpTicket, notices *migratorcli.NoticeRelay) (*sql.DB, error) {
+func openManagedUpDB(commandCtx context.Context, dsn string, ticket managedUpTicket, notices *migratorcli.NoticeRelay) (*sql.DB, error) {
 	cfg, err := pgx.ParseConfig(dsn)
 	if err != nil {
 		return nil, errors.New("invalid managed migration PostgreSQL connection configuration")
@@ -41,7 +41,7 @@ func openManagedUpDB(dsn string, ticket managedUpTicket, notices *migratorcli.No
 		}
 		return nil
 	}))
-	db := sql.OpenDB(&managedUpConnector{Connector: connector, ticket: ticket})
+	db := sql.OpenDB(&managedUpConnector{Connector: connector, ticket: ticket, commandCtx: commandCtx})
 	db.SetMaxOpenConns(1)
 	db.SetMaxIdleConns(1)
 	return db, nil
@@ -49,8 +49,9 @@ func openManagedUpDB(dsn string, ticket managedUpTicket, notices *migratorcli.No
 
 type managedUpConnector struct {
 	driver.Connector
-	ticket managedUpTicket
-	used   atomic.Bool
+	commandCtx context.Context
+	ticket     managedUpTicket
+	used       atomic.Bool
 }
 
 func (c *managedUpConnector) Connect(ctx context.Context) (driver.Conn, error) {
@@ -63,16 +64,19 @@ func (c *managedUpConnector) Connect(ctx context.Context) (driver.Conn, error) {
 	if err != nil {
 		return nil, errors.New("managed migration PostgreSQL connection failed")
 	}
-	return &managedUpConn{Conn: conn.(*stdlib.Conn), ticket: c.ticket}, nil
+	return &managedUpConn{Conn: conn.(*stdlib.Conn), ticket: c.ticket, commandCtx: c.commandCtx}, nil
 }
 
 type managedUpConn struct {
 	*stdlib.Conn
-	ticket managedUpTicket
+	// This connection belongs to exactly one invocation. The context passed to
+	// Connect can end as soon as the driver returns the session to database/sql.
+	commandCtx context.Context
+	ticket     managedUpTicket
 }
 
 func (c *managedUpConn) Begin() (driver.Tx, error) {
-	return c.BeginTx(context.Background(), driver.TxOptions{})
+	return c.BeginTx(c.commandCtx, driver.TxOptions{})
 }
 
 func (c *managedUpConn) BeginTx(ctx context.Context, opts driver.TxOptions) (driver.Tx, error) {

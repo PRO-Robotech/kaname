@@ -94,12 +94,20 @@ func bindOriginalWriter(ctx context.Context, source fs.FS, dsn, binding, review 
 	if err != nil {
 		return "", errors.New("cannot connect to the original PostgreSQL writer")
 	}
-	defer conn.Close(context.Background())
+	defer func() {
+		cleanup, cancel := context.WithTimeout(context.Background(), time.Second)
+		defer cancel()
+		_ = conn.Close(cleanup)
+	}()
 	tx, err := conn.Begin(ctx)
 	if err != nil {
 		return "", err
 	}
-	defer tx.Rollback(context.Background())
+	defer func() {
+		cleanup, cancel := context.WithTimeout(context.Background(), time.Second)
+		defer cancel()
+		_ = tx.Rollback(cleanup)
+	}()
 
 	if _, err := tx.Exec(ctx, `SET LOCAL search_path=pg_catalog,public,pg_temp;
 		SET LOCAL lock_timeout='1s'; SET LOCAL statement_timeout='10s'`); err != nil {
