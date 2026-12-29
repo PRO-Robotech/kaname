@@ -1,0 +1,173 @@
+schema_version: 1
+kind: acceptance_review
+subject:
+  repository: PRO-Robotech/kaname
+  path: docs/engineering/acceptance/active-active-postgresql.md
+  sha256: 7cfef12cee307ebf88b80e7fe386a757f629585c579246c4f78e6e8c85c48a45
+  revision: 14
+  static_status: DRAFT
+  static_status_note: >-
+    Вердикт относится к требованиям проектируемого шага 214
+    в документе с указанным SHA-256.
+  base_commit: 75c0df2261158f4c9288f5cbbcc0995f0a579e91
+  content_commit: 57b8c464d23044264dc7c1f106069b993f78508d
+  branch: '1282'
+  task: 'kaname#1282'
+  related_tasks: ['kaname#1262']
+  round: 14
+  round_scope: >-
+    Независимая статическая проверка замечаний R13, сохранения
+    прежнего контракта и проверяемости требований до разработки 214.
+  predecessor_record: >-
+    docs/changes/kn-1282/reviews/acceptance/ad59b1c09101a1e6f00ff3b2a65e2ecd7a70729131a0744412892926f36920c9.yaml
+  predecessor_commit: 75c0df2261158f4c9288f5cbbcc0995f0a579e91
+  predecessor_content_commit: ad58e7ecd881159df77eb3f048f10838cc3f12d8
+  predecessor_record_commit: 75c0df2261158f4c9288f5cbbcc0995f0a579e91
+  predecessor_record_sha256: a08e35caa3b6c051b5df9b7a1b9bffa17fe2490230f4a543debdcc35bca79dbb
+  fingerprint_predicate: >-
+    Рабочее дерево чисто. content_commit имеет единственного родителя
+    base_commit и меняет только subject.path. Рабочий документ
+    побайтно совпал с blob content_commit и дал subject.sha256.
+    base_commit имеет единственного родителя predecessor_content_commit
+    и только добавляет неизменённую запись R13. Документ в base_commit
+    и predecessor_content_commit дал SHA-256 ad59b1c09101a1e6f00ff3b2a65e2ecd7a70729131a0744412892926f36920c9.
+    Запись R13 в base_commit, content_commit и первоначальном вердикте
+    совпала побайтно.
+  measurement_revisions: >-
+    Сверены content_commit, base_commit, predecessor_content_commit
+    и прежняя одобренная редакция R11 на
+    80494362e7eb91261a6e71e0545149f08ac9ce66. На content_commit
+    сохранена последняя миграция шага 213
+    20261229001342_binding_target_project.sql с blob
+    e8e3503c5fe428708f589242ece58962325306fb.
+
+verdict: APPROVED
+verdict_note: >-
+  Требования R14 к проектируемому шагу 214 согласованы и готовы к реализации.
+  R13-B1, R13-B2, R13-N1 и R13-N2 закрыты в проверенном документе.
+publication_mode: >-
+  Новая локальная append-only запись для точного отпечатка R14.
+  Внешнее событие имеет статус not_performed.
+reviewer_role: acceptance-reviewer
+reviewer: независимый агент Codex
+reviewed_at: '2026-12-29T06:15:09+03:00'
+
+blocking: []
+
+closed_from_previous:
+  - id: R13-B1
+    result: closed
+    evidence: >-
+      active-active-postgresql.md:1008–1029 сохраняет штатный AA-12
+      на итоговом SHA и выделяет опыты П12 в повторные изолированные
+      запуски прежнего chart-own / keys. Действующие пределы 145 минут
+      для задания и 20 минут для binding_creation подтверждены в
+      .github/workflows/e2e-newman.yml:1648–1667, 3652–3657.
+      По active-active-postgresql.md:1033–1057 один короткий опыт даёт
+      два повтора одной ступени одной комбинации, максимум 80 секунд
+      чистого окна на исходной сетке. Один длинный запуск даёт один
+      полный 300-секундный повтор со вторым повтором в своём запуске.
+      Строки 1059–1070 требуют машинной верификации плана, полноты,
+      исходов, фактических SHA и параметров установки.
+  - id: R13-B2
+    result: closed
+    evidence: >-
+      active-active-postgresql.md:612–642 задаёт после предметных
+      резервов два точных отдельных FOR UPDATE NOWAIT в транзакции
+      эффекта перед INSERT, сначала operations, затем
+      operation_admissions. Занятость любой строки влечёт 55P03
+      и полный ROLLBACK. Вложенный FOR UPDATE OF o,a при рождении
+      повторяет захват уже удерживаемой пары. Сохранены проверки
+      рождения и поздний RecordOperationEffect. Строки 803–813
+      требуют раздельно занять каждую строку, подтвердить отказ до
+      рождения, полный откат до снятия удержания и освобождение
+      предметных ключей и свободной строки для третьей сессии.
+      Положительный контроль подтверждает обе блокировки до INSERT
+      и единственное рождение в общем XID.
+  - id: R13-N1
+    result: closed
+    evidence: >-
+      active-active-postgresql.md:923–960 фиксирует режим установки,
+      штатную инициализацию, отдельные LOGIN, тот же режим во всей
+      управляемой передаче и финальном подтверждении с парой
+      контрактов. Старая передача без режима означает Gen1.
+      Противоречие режима или происхождения в любую сторону
+      отклоняется до первой записи в каталог. Заданы повторы
+      после потери сессии в нескольких фазах подготовки.
+  - id: R13-N2
+    result: closed
+    evidence: >-
+      active-active-postgresql.md:433–439 отличает предварительные
+      ключи очереди регистрации от её предметных источников после
+      AUTH. Команда 214 сохраняет порядок существующей регистрации
+      по 20261228044302_registration_order.sql:29–42. Предусмотрен
+      контроль дубля и продвижения независимой регистрации при
+      ожидающем глобальном писателе.
+
+non_blocking: []
+
+checks:
+  - id: revision_and_regression
+    result: pass
+    evidence: >-
+      agent.md, active-active-goal.md, active-active.md, workflow AA-12
+      и дерево миграций совпадают с R13. П1–П6, порядок зачёта и
+      исторические S01–S29 сохранены от R11. Обычные семь заданий,
+      оба Newman, два P8 по 28 и исходное окно 900 секунд сохраняются.
+  - id: independent_decisions_and_lifetime
+    result: specified
+    evidence: >-
+      Active-active-postgresql.md:314–456 и 881–906 задаёт узкий
+      профиль, отдельные RR и RC в приёме и исполнении, первый
+      ROLLBACK, проверку D1 владельцем и повтор после ожидания.
+      Матрица задаёт 403 до допуска, PERMISSION_DENIED(7) без
+      эффекта после утраты единственного права и положительный
+      старый путь при независимом оставшемся основании. Срок
+      результата и срок его источника проверяются раздельно по D5.
+  - id: effect_concurrency_and_lro
+    result: specified
+    evidence: >-
+      Active-active-postgresql.md:417–568, 612–656 и 727–813
+      требуют независимого COMMIT непересекающихся выдач, проверки
+      конфликтов и общих ограждений, единых точных учётов policy,
+      binding и SIEM. Верхний XID связывает привязку, субъектов,
+      member, вклад, аудит, outbox и запись эффекта. Контроль
+      раздельных COMMIT обязан быть отклонён. Допуск, claim и
+      ACK наблюдаются отдельно. Сохранены обе гонки Cancel,
+      право и срок попытки, единственный эффект, потеря подтверждения,
+      восстановление срока, квитанции и продолжение очередей.
+  - id: gen1_full_and_aa11
+    result: specified
+    evidence: >-
+      Active-active-postgresql.md:908–1006 и 1073–1177 требуют
+      фактический HTTP POST и обе проверки в штатных продуктах
+      Gen1 и FULL, подтверждённые LOGIN, маршрут, модель и контракты.
+      Для каждой фактической отправки требуется доказать COMMIT
+      до 80 мс, чтение получателя и его вклад до 200 мс.
+      На 1, 3 и 5 репликах нужны прошедшая и доказанно нарушившая
+      ступени для раздельных и совместного результата, подтверждённые
+      длинными окнами. Предел одного pod и общего primary,
+      вклад pod, долг и причинные контроли показаны отдельно.
+  - id: compatibility_and_recovery
+    result: specified
+    evidence: >-
+      Active-active-postgresql.md:659–724, 764–779 и 814–827
+      сохраняют прежние штатные клиенты, права, ABI, историю и
+      восстановление. Требуются реальный Down перед SQL-входом и
+      между RR и RC, 213 → 214 → 213 → 214 на заполненной базе,
+      повтор Up, внешний перенос и проверка чистой установки.
+      Проверка сохраняет незавершённые LRO, outbox, поколения,
+      CDC, сроки, аудит, P8 и квитанции при замене pod и откате.
+  - id: implementation_execution
+    result: not_executed
+    evidence: >-
+      Проверены требования и штатные источники. Открыты реализация
+      214, отдельное ревью IAM и БД, синтетические проверки PostgreSQL
+      и установки, реальные продуктовые серии 213 и 214 со сроками
+      и границами RPS, восстановление и переходы, все AA-01…AA-12
+      и полный регресс kaname#1262 на итоговом SHA.
+
+event_body: acceptance-reviewer · APPROVED · 7cfef12cee307ebf88b80e7fe386a757f629585c579246c4f78e6e8c85c48a45
+event:
+  status: not_performed
+  published: false
