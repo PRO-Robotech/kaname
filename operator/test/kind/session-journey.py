@@ -6,6 +6,7 @@
 import base64
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
+from datetime import datetime, timezone
 import hashlib
 import json
 import re
@@ -29,6 +30,9 @@ TOKEN = "/iam/v1/token"
 AUTHORIZE = "/iam/v1/authorize"
 ME = "/iam/v1/me"
 JWKS = "/.well-known/kaname/jwks.json"
+SERVICE_ACCOUNTS = "/iam/v1/serviceAccounts"
+CREATE_SERVICE_ACCOUNT = "create service account"
+REVOKE_MACHINE_KEY = "revoke machine grant key"
 ISSUER = "https://kaname.example.test"
 FEDERATED_GRANT = "urn:ietf:params:oauth:grant-type:jwt-bearer"
 VERDICT_CACHE_S = 30
@@ -522,7 +526,7 @@ def check_machine_grant(b, c, d, admin, path, service, key_id, proof):
     independent = machine_access(machine_exchange(d, "fresh proof for the same key succeeds", proof()), service, key_id)
     machine_identity(d, "fresh machine token admitted before key revocation", independent, service)
 
-    b.operation("revoke machine grant key", "DELETE", path + "/keys/" + key_id, admin, None)
+    b.operation(REVOKE_MACHINE_KEY, "DELETE", path + "/keys/" + key_id, admin, None)
     access_denied(c, "machine token denied on first warmed peer after key revocation", ME, access)
     access_denied(d, "machine token denied on second warmed peer after key revocation", ME, access)
     access_denied(d, "fresh machine token denied after key revocation", ME, independent)
@@ -532,13 +536,16 @@ def check_machine_grant(b, c, d, admin, path, service, key_id, proof):
     require(status == 200 and not listing.get("keys") and not listing.get("nextPageToken"), "The revoked key remained visible")
 
 
-def check_client_assertion(b, c, d, admin, account):
-    created = b.operation("create service account", "POST", "/iam/v1/serviceAccounts", admin,
-                          {"accountId": account, "name": "aa08-" + secrets.token_hex(6)})
+def check_client_assertion(b, c, d, admin, account, report_create_attempts=None):
+    started = datetime.now(timezone.utc)
+    created = b.operation(CREATE_SERVICE_ACCOUNT, "POST", SERVICE_ACCOUNTS, admin,
+                          {"accountId": account, "name": "aa08-" + secrets.token_hex(6)},
+                          on_conflict=(None if report_create_attempts is None
+                                       else lambda: report_create_attempts((b, c, d), started)))
     service = created.get("id")
     require(isinstance(service, str) and re.fullmatch(r"sva[a-z0-9]{17}", service),
             "Service account creation did not identify the service account")
-    path = "/iam/v1/serviceAccounts/" + service
+    path = SERVICE_ACCOUNTS + "/" + service
     status, row = c.front.json("GET", path, admin)
     c.record("service account visible in owned account", status)
     require(status == 200 and row.get("id") == service and row.get("accountId") == account,
@@ -609,7 +616,8 @@ def check_federated_assertion(b, c, d, admin, service, path):
     check_machine_grant(b, c, d, admin, path, service, key_id, proof)
 
 
-def run(pods, env, mailbox, delete, replace, retire, phase, check_access, prepare_recovery):
+def run(pods, env, mailbox, delete, replace, retire, phase, check_access, prepare_recovery,
+        report_create_attempts):
     a, b, c = pods
     email = f"aa08-{secrets.token_hex(8)}@kaname.example.test"
     password = secrets.token_urlsafe(32)
@@ -687,7 +695,7 @@ def run(pods, env, mailbox, delete, replace, retire, phase, check_access, prepar
     phase("selected_session_end")
     check_targeted_end(b, c, d, env, raised, admin, target, account, user, email)
     phase("client_assertion")
-    service, path = check_client_assertion(b, c, d, admin, account)
+    service, path = check_client_assertion(b, c, d, admin, account, report_create_attempts)
     phase("federated_assertion")
     check_federated_assertion(b, c, d, admin, service, path)
     failures = ([str(replay_failure)] if replay_failure is not None else []) + logout_failures

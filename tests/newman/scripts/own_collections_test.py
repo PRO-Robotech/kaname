@@ -365,6 +365,8 @@ def test_active_active_keeps_one_build_and_six_kind_scenarios(own_job):
     assert "TestRegistrationOwnerBindingRightsBeforeWorker/$profile (" in registration["run"]
     assert "for scenario in expires-during-target-wait revoked-before-signed-entry" in registration["run"]
     assert "TestGen1ServiceAccountDeleteRechecksAuthorityAfterWait/$scenario (" in registration["run"]
+    assert "for scenario in writer-commits statement-timeout" in registration["run"]
+    assert "TestGen1ServiceAccountCreateRestagesChangedPopulation/$scenario (" in registration["run"]
     assert "go test -count=1 -timeout=5m -v ./internal/migrations -run '^TestIntegration_IamDropsAreMeasured$'" in registration["run"]
     assert "--- PASS: TestIntegration_IamDropsAreMeasured (" in registration["run"]
     assert 'go test -count=1 -timeout=5m -v ./cmd/kaname -run "^($pattern)$"' in registration["run"]
@@ -915,6 +917,11 @@ def test_active_active_keeps_one_build_and_six_kind_scenarios(own_job):
                  "TestGen1ServiceAccountDeleteRestagesChangedPopulation",
                  "TestGroupAdditionRetriesWithReservedFullPolicyCensus",
                  "TestServiceAccountCreationRetriesWithReservedFullPolicyCensus",
+                 "TestGen1ServiceAccountCreateRestagesChangedPopulation",
+                 "TestServiceAccountCreateTraceExhaustedAttempts",
+                 "TestServiceAccountCreateTraceDoesNotReportPartialAttempts",
+                 "TestServiceAccountCreateAttemptClassification",
+                 "TestRoleCreateAttemptClassification",
                  "TestRegistrationOwnerBindingRightsBeforeWorker",
                  "TestOrphanScope_01_RevokesDeadScope_LeavesLiveScopeIntact",
                  "TestOrphanScope_02_Idempotent",

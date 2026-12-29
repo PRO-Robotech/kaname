@@ -26,15 +26,32 @@ pg_operation_nowait_refusal() {
   pg_operation_nowait_relation "$@" >/dev/null
 }
 
+# PG16 can include the explicitly named schema in a NOWAIT refusal. Check
+# the pair before reducing it to a diagnostic label. The exact statement
+# below still decides whether the transition may retry.
+pg_operation_lock_label() {
+  local name=${1##*.} schema
+  case "$name" in
+    operations|delivery_protocol|operation_admissions|resource_mirror|operation_live_instances|\
+    audit_outbox|audit_outbox_sink_deliveries|workload_siem_budget) schema=kaname ;;
+    operation_transfer_receipt) schema=kaname_reconcile ;;
+    creation) schema=kaname_bootstrap ;;
+    goose_db_version) schema='' ;;
+    *) return 1 ;;
+  esac
+  [[ $1 == "$name" || ( -n $schema && $1 == "$schema.$name" ) ]] || return 1
+  printf '%s\n' "$name"
+}
+
 pg_operation_nowait_relation() {
   local log=$1 direction=$2 migration=${3:-${pg_invitation_operation}_operation_execution} diagnostic statement relation
   local prefix="Error: ERROR $migration.sql: failed to run SQL migration: failed to execute SQL query "
-  local suffix='^"([^"]+)": ERROR: could not obtain lock on relation "([a-z_]+)" \(SQLSTATE 55P03\)$'
+  local suffix='^"([^"]+)": ERROR: could not obtain lock on relation "([a-z_.]+)" \(SQLSTATE 55P03\)$'
   diagnostic=$(grep '^Error: ' "$log") || return
   [[ $diagnostic == "$prefix"* && $diagnostic != *$'\n'* ]] || return 1
   [[ ${diagnostic#"$prefix"} =~ $suffix ]] || return 1
   statement=${BASH_REMATCH[1]%'\n'}
-  relation=${BASH_REMATCH[2]}
+  relation=$(pg_operation_lock_label "${BASH_REMATCH[2]}") || return 1
   # The catalog-only rollbacks cannot emit locks for admissions or live instances.
   if [[ $migration == "${pg_invitation_target_project:-}_binding_target_project" ||
         $migration == "${pg_invitation_empty_account:-}_binding_empty_account" ||
@@ -76,15 +93,10 @@ pg_operation_down_lock_context() {
 
   # A relation named in a different statement is diagnostic only. Emit
   # names from the migration and its bootstrap check without logging SQL.
-  local suffix=': ERROR: could not obtain lock on relation "([a-z_]+)" \(SQLSTATE 55P03\)$'
+  local suffix=': ERROR: could not obtain lock on relation "([a-z_.]+)" \(SQLSTATE 55P03\)$'
   diagnostic=$(grep '^Error: ' "$log") || return
   [[ $diagnostic != *$'\n'* && $diagnostic =~ $suffix ]] || return 1
-  relation=${BASH_REMATCH[1]}
-  case "$relation" in
-    operations|delivery_protocol|goose_db_version|operation_transfer_receipt|operation_admissions|\
-    resource_mirror|operation_live_instances|creation) ;;
-    *) relation=other ;;
-  esac
+  relation=$(pg_operation_lock_label "${BASH_REMATCH[1]}") || relation=other
   printf 'unclassified_relation=%s' "$relation"
 }
 

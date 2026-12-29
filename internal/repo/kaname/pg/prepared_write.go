@@ -145,15 +145,15 @@ func runPreparedAttempts[T preparedTransaction](ctx context.Context, open func(c
 	}()
 	preparedCtx := context.WithValue(ctx, preparedSingleEntryKey{}, true)
 	preparedCtx = context.WithValue(preparedCtx, preparedReadBudgetKey{}, &relverdict.AdministrativeReadBudget{})
-	roleTrace := roleCreateTraceFromContext(ctx)
+	trace := preparedAttemptTraceFromContext(ctx)
 	var last error
 	for attempt := 0; attempt < authorityEntryAttempts; attempt++ {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
 		finishAttempt = kaname.MeasureRegistrationAttempt(preparedCtx)
-		if roleTrace != nil {
-			roleTrace.begin()
+		if trace != nil {
+			trace.begin()
 		}
 		attemptCtx := preparedCtx
 		if policyPopulationChanged(last) {
@@ -201,15 +201,17 @@ func runPreparedAttempts[T preparedTransaction](ctx context.Context, open func(c
 				return nil
 			}
 			commitStarted = true
-			noteRoleCreatePhase(attemptCtx, "commit")
+			if trace != nil {
+				trace.notePhase(preparedAttemptCommitPhase)
+			}
 			if err = tx.Commit(attemptCtx); err != nil {
 				return err
 			}
 			committed = true
 			return nil
 		}()
-		if roleTrace != nil {
-			roleTrace.finish(last)
+		if trace != nil {
+			trace.finish(last)
 		}
 		if last == nil {
 			return nil

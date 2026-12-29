@@ -104,10 +104,10 @@ func (e *enrolledRoleMutations) open(ctx context.Context, request kaname.RoleMut
 // decision clock used to consume the program come from this very attempt.
 func (e *enrolledRoleMutations) execute(ctx context.Context, req kaname.RoleMutationRequest) (domain.Role, error) {
 	var out domain.Role
-	var trace *roleCreateTrace
+	var trace *preparedAttemptTrace
 	if req.Create && slog.Default().Enabled(ctx, slog.LevelWarn) {
-		trace = new(roleCreateTrace)
-		ctx = context.WithValue(ctx, roleCreateTraceKey{}, trace)
+		trace = &preparedAttemptTrace{message: roleCreateExhausted, classify: classifyRoleCreateAttempt}
+		ctx = context.WithValue(ctx, preparedAttemptTraceKey{}, trace)
 	}
 	var waitSnapshotWriters bool
 	err := executePreparedAttempts(ctx, func(ctx context.Context) (*enrolledRoleAttempt, error) {

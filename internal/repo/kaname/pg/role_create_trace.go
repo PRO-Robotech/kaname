@@ -15,54 +15,70 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 )
 
-type roleCreateTraceKey struct{}
+type preparedAttemptTraceKey struct{}
 
-// roleCreateTrace records the last phase and classified outcome of each
+func preparedAttemptTraceFromContext(ctx context.Context) *preparedAttemptTrace {
+	trace, _ := ctx.Value(preparedAttemptTraceKey{}).(*preparedAttemptTrace)
+	return trace
+}
+
+const (
+	roleCreateExhausted         = "role create exhausted transaction attempts"
+	preparedAttemptAcquirePhase = "acquire-connection"
+	preparedAttemptCommitPhase  = "commit"
+)
+
+// preparedAttemptTrace records the last phase and classified outcome of each
 // completed transaction attempt. It retains no request or database text.
-type roleCreateTrace struct {
-	attempts [authorityEntryAttempts]roleCreateAttempt
+type preparedAttemptTrace struct {
+	message  string
+	classify func(error) (string, string)
+	attempts [authorityEntryAttempts]preparedAttemptOutcome
 	count    int
 	started  time.Time
 }
 
-type roleCreateAttempt struct {
+type preparedAttemptOutcome struct {
 	Phase     string `json:"phase"`
 	SQLState  string `json:"sqlstate"`
 	Source    string `json:"source"`
 	ElapsedNS int64  `json:"elapsed_ns"`
 }
 
-func roleCreateTraceFromContext(ctx context.Context) *roleCreateTrace {
-	trace, _ := ctx.Value(roleCreateTraceKey{}).(*roleCreateTrace)
-	return trace
-}
-
-func (t *roleCreateTrace) begin() {
+func (t *preparedAttemptTrace) begin() {
 	t.started = time.Now()
-	t.attempts[t.count].Phase = "acquire-connection"
+	t.attempts[t.count].Phase = preparedAttemptAcquirePhase
 	t.count++
 }
 
-func noteRoleCreatePhase(ctx context.Context, phase string) {
-	if trace := roleCreateTraceFromContext(ctx); trace != nil {
-		trace.attempts[trace.count-1].Phase = phase
+func (t *preparedAttemptTrace) notePhase(phase string) {
+	t.attempts[t.count-1].Phase = phase
+}
+
+func (t *preparedAttemptTrace) finish(err error) {
+	attempt := &t.attempts[t.count-1]
+	attempt.ElapsedNS = time.Since(t.started).Nanoseconds()
+	attempt.SQLState, attempt.Source = t.classify(err)
+}
+
+func (t *preparedAttemptTrace) report(ctx context.Context, err error) {
+	var exhausted preparedAttemptsExhausted
+	if errors.As(err, &exhausted) {
+		slog.WarnContext(ctx, t.message, "attempts", t.attempts[:t.count])
 	}
 }
 
-func (t *roleCreateTrace) finish(err error) {
-	attempt := &t.attempts[t.count-1]
-	attempt.ElapsedNS = time.Since(t.started).Nanoseconds()
-	attempt.SQLState, attempt.Source = classifyRoleCreateAttempt(err)
-}
-
-func (t *roleCreateTrace) report(ctx context.Context, err error) {
-	var exhausted preparedAttemptsExhausted
-	if errors.As(err, &exhausted) {
-		slog.WarnContext(ctx, "role create exhausted transaction attempts", "attempts", t.attempts[:t.count])
+func noteRoleCreatePhase(ctx context.Context, phase string) {
+	if trace := preparedAttemptTraceFromContext(ctx); trace != nil && trace.message == roleCreateExhausted {
+		trace.notePhase(phase)
 	}
 }
 
 func classifyRoleCreateAttempt(err error) (sqlstate, source string) {
+	return classifyPreparedCreateAttempt(err, roleCreateSerializationSource)
+}
+
+func classifyPreparedCreateAttempt(err error, serializationSource func(string) string) (sqlstate, source string) {
 	switch {
 	case err == nil:
 		return "", "committed"
@@ -78,31 +94,8 @@ func classifyRoleCreateAttempt(err error) (sqlstate, source string) {
 			if source := policyFenceSerializationSource(err); source != "" {
 				return "40001", source
 			}
-			switch failure.Message {
-			case "Gen1 role definition scope differs from discovery":
-				return "40001", "definition-scope-changed-since-discovery"
-			case roleGen1StaleBindingPopulation:
-				return "40001", "binding-population-changed-since-discovery"
-			case "Gen1 role policy population or final clock changed":
-				return "40001", "policy-or-clock-changed"
-			case "Gen1 role binding root clock was not refreshed":
-				return "40001", "binding-root-not-refreshed"
-			case "Gen1 role projection handoff is busy", "Gen1 role projection row busy":
-				return "40001", "projection-busy"
-			case "Gen1 role definition scope is busy":
-				return "40001", "definition-scope-busy"
-			case "Gen1 role definition scope changed", "Gen1 role or scope changed after reservation":
-				return "40001", "definition-scope-changed"
-			case "Gen1 role output reservation busy":
-				return "40001", "output-reservation-busy"
-			case "Gen1 role audit slot busy":
-				return "40001", "audit-slot-busy"
-			case "Gen1 role reconcile slot busy":
-				return "40001", "reconcile-slot-busy"
-			case "binding stage changed", "Gen1 role binding population changed after reservation":
-				return "40001", "binding-stage-changed"
-			case "Gen1 role key reservation busy":
-				return "40001", "role-key-busy"
+			if source := serializationSource(failure.Message); source != "" {
+				return "40001", source
 			}
 			return "40001", "serialization-conflict"
 		case "40P01":
@@ -115,4 +108,34 @@ func classifyRoleCreateAttempt(err error) (sqlstate, source string) {
 		return "", "aborted"
 	}
 	return "", "other"
+}
+
+func roleCreateSerializationSource(message string) string {
+	switch message {
+	case "Gen1 role definition scope differs from discovery":
+		return "definition-scope-changed-since-discovery"
+	case roleGen1StaleBindingPopulation:
+		return "binding-population-changed-since-discovery"
+	case "Gen1 role policy population or final clock changed":
+		return "policy-or-clock-changed"
+	case "Gen1 role binding root clock was not refreshed":
+		return "binding-root-not-refreshed"
+	case "Gen1 role projection handoff is busy", "Gen1 role projection row busy":
+		return "projection-busy"
+	case "Gen1 role definition scope is busy":
+		return "definition-scope-busy"
+	case "Gen1 role definition scope changed", "Gen1 role or scope changed after reservation":
+		return "definition-scope-changed"
+	case "Gen1 role output reservation busy":
+		return "output-reservation-busy"
+	case "Gen1 role audit slot busy":
+		return "audit-slot-busy"
+	case "Gen1 role reconcile slot busy":
+		return "reconcile-slot-busy"
+	case "binding stage changed", "Gen1 role binding population changed after reservation":
+		return "binding-stage-changed"
+	case "Gen1 role key reservation busy":
+		return "role-key-busy"
+	}
+	return ""
 }

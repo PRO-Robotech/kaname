@@ -203,25 +203,53 @@ ROLE_CREATE_SOURCES = {
 }
 
 
-def role_create_attempts(document):
+# Match the bounded ServiceAccount.Create diagnostic in the product writer.
+SERVICE_ACCOUNT_CREATE_PHASES = {
+    "wait-snapshot-writers",
+    "acquire-connection", "reserve-policy-discovery", "open-discovery", "capture-census", "prepare-review",
+    "seal-sources", "close-discovery", "open-writer", "validate-intent", "signed-entry", "hold-policy", "prewait",
+    "prepare-source-recheck", "recheck-sources", "recheck-role-projections", "recheck-producer-receipts",
+    "refresh-policy", "bind-sources", "require-active-effect", "authorize", "apply", "record-effect", "commit",
+}
+SERVICE_ACCOUNT_CREATE_SOURCES = {
+    "40001": {
+        "policy-guard-missing", "policy-footprint-changed", "full-policy-population-changed",
+        "prepared-entry-changed", "registration-writer-busy", "creation-keys-busy", "event-keys-changed",
+        "prewait-changed", "insert-image-changed", "quota-image-changed", "serialization-conflict",
+    },
+    "40P01": {"deadlock"},
+    "P1034": {"authority-restart"},
+    "": {"commit-rolled-back", "authority-classification-changed", "aborted", "other"},
+}
+
+
+def create_attempts(document, phases, sources, *, exact_fields=False):
     attempts = document.get("attempts")
     if not isinstance(attempts, list) or len(attempts) != 3:
         return None
     rows = []
     for number, row in enumerate(attempts, start=1):
-        if not isinstance(row, dict):
+        if not isinstance(row, dict) or (exact_fields and row.keys() != {"phase", "sqlstate", "source", "elapsed_ns"}):
             return None
         phase, state, source = (row.get(key) for key in ("phase", "sqlstate", "source"))
         elapsed = row.get("elapsed_ns")
         if (not all(type(value) is str for value in (phase, state, source))
-                or phase not in ROLE_CREATE_PHASES or source not in ROLE_CREATE_SOURCES.get(state, ())
+                or phase not in phases or source not in sources.get(state, ())
                 or type(elapsed) is not int or not 0 <= elapsed < 2**63):
             return None
         rows.append(((number, phase, state, source), elapsed))
     return rows
 
 
-def report_role_create_attempts(installation, pods, since, writer):
+def role_create_attempts(document):
+    return create_attempts(document, ROLE_CREATE_PHASES, ROLE_CREATE_SOURCES)
+
+
+def service_account_create_attempts(document):
+    return create_attempts(document, SERVICE_ACCOUNT_CREATE_PHASES, SERVICE_ACCOUNT_CREATE_SOURCES, exact_fields=True)
+
+
+def report_create_attempts(installation, pods, since, writer, *, message, parse, heading):
     """Bounded sample by pod function. It cannot establish the cause of a particular operation."""
     deadline = time.monotonic() + 5
     attempted = Counter()
@@ -248,9 +276,9 @@ def report_role_create_attempts(installation, pods, since, writer):
                 document = json.loads(line)
             except (ValueError, RecursionError):
                 continue
-            if not isinstance(document, dict) or document.get("msg") != "role create exhausted transaction attempts":
+            if not isinstance(document, dict) or document.get("msg") != message:
                 continue
-            rows = role_create_attempts(document)
+            rows = parse(document)
             if rows is None:
                 invalid += 1
                 continue
@@ -267,7 +295,18 @@ def report_role_create_attempts(installation, pods, since, writer):
                  "count": count, "elapsed_ns": durations[origin, number, phase, state, source]}
                 for (origin, number, phase, state, source), count in sorted(attempted.items())
             ]}
-    print("AA-07 role create transaction diagnostics " + json.dumps(data, sort_keys=True), file=sys.stderr, flush=True)
+    print(heading + " " + json.dumps(data, sort_keys=True), file=sys.stderr, flush=True)
+
+
+def report_role_create_attempts(installation, pods, since, writer):
+    report_create_attempts(installation, pods, since, writer, message="role create exhausted transaction attempts",
+                           parse=role_create_attempts, heading="AA-07 role create transaction diagnostics")
+
+
+def report_service_account_create_attempts(installation, pods, since, writer):
+    report_create_attempts(installation, pods, since, writer,
+                           message="service account create exhausted transaction attempts",
+                           parse=service_account_create_attempts, heading="AA-08 service account create transaction diagnostics")
 
 
 def create_project_read_role(writer, reader, account, bearer, name):

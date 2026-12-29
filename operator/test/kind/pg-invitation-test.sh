@@ -174,12 +174,15 @@ expect_failure pg_invitation_down_busy /dev/stdin "$binding_confirmation_migrati
 expect_failure pg_invitation_down_busy /dev/stdin "$binding_confirmation_migration" <<< "$binding_confirmation_error $busy_query ERROR: wrong predecessor (SQLSTATE 55000)"
 
 operation_lock_error() {
-  printf '%s failed to execute SQL query "%s\\n": ERROR: could not obtain lock on relation "%s" (SQLSTATE 55P03)\n' \
-    "$operation_error" "$1" "$2"
+  local end='\n'
+  if [[ ${3:-} == inline ]]; then end=''; fi
+  printf '%s failed to execute SQL query "%s%s": ERROR: could not obtain lock on relation "%s" (SQLSTATE 55P03)\n' \
+    "$operation_error" "$1" "$end" "$2"
 }
 operation_up_lock='LOCK TABLE ONLY kaname.operations, ONLY kaname.delivery_protocol IN ACCESS EXCLUSIVE MODE NOWAIT;'
 operation_up_refusal=$(operation_lock_error "$operation_up_lock" delivery_protocol)
 pg_operation_nowait_refusal /dev/stdin up <<< "$operation_up_refusal"
+pg_operation_nowait_refusal /dev/stdin up <<< "$(operation_lock_error "$operation_up_lock" kaname.delivery_protocol inline)"
 pg_operation_nowait_refusal /dev/stdin up <<< "$(operation_lock_error "$operation_up_lock" operations)"
 expect_failure pg_operation_nowait_refusal /dev/stdin up <<< "$(operation_lock_error "$operation_up_lock" audit_outbox)"
 expect_failure pg_operation_nowait_refusal /dev/stdin up <<< "$(operation_lock_error "${operation_up_lock/NOWAIT;/;}" operations)"
@@ -190,6 +193,19 @@ expect_failure pg_operation_nowait_refusal /dev/stdin up <<< "$operation_up_refu
 operation_down_lock='LOCK TABLE kaname.operations, kaname.delivery_protocol IN ACCESS EXCLUSIVE MODE NOWAIT;'
 operation_down_refusal=$(operation_lock_error "$operation_down_lock" operations)
 while IFS='|' read -r relation statement; do
+  # The PG16 CLI preserves the spelling in LOCK TABLE and quotes the query
+  # without a trailing newline. The ledger is the only unqualified name.
+  case "$relation" in
+    goose_db_version) qualified=$relation ;;
+    operation_transfer_receipt) qualified=kaname_reconcile.$relation ;;
+    *) qualified=kaname.$relation ;;
+  esac
+  refusal=$(operation_lock_error "$statement" "$qualified" inline)
+  pg_invitation_down_busy /dev/stdin "$operation_migration" released <<< "$refusal"
+  test "$(pg_operation_down_lock_context /dev/stdin <<< "$refusal")" = "preflight_relation=$relation"
+  expect_failure pg_invitation_down_busy /dev/stdin "$operation_migration" forced <<< "$refusal"
+  expect_failure pg_invitation_down_busy /dev/stdin "$operation_migration" released <<< \
+    "$(operation_lock_error "$statement" "other.$relation" inline)"
   refusal=$(operation_lock_error "$statement" "$relation")
   pg_invitation_down_busy /dev/stdin "$operation_migration" released <<< "$refusal"
   expect_failure pg_invitation_down_busy /dev/stdin "$operation_migration" forced <<< "$refusal"
@@ -210,6 +226,15 @@ operation_admissions|LOCK TABLE ONLY kaname.operation_admissions, ONLY kaname.re
 resource_mirror|LOCK TABLE ONLY kaname.operation_admissions, ONLY kaname.resource_mirror IN ACCESS EXCLUSIVE MODE NOWAIT;
 operation_live_instances|LOCK TABLE ONLY kaname.operation_live_instances IN EXCLUSIVE MODE NOWAIT;
 LOCKS
+qualified_refusal=$(operation_lock_error "$operation_down_lock" kaname.operations inline)
+for wrong in "$(operation_lock_error "$operation_down_lock" kaname.resource_mirror inline)" \
+  "$(operation_lock_error "$operation_down_lock" kaname_reconcile.operations inline)" \
+  "$(operation_lock_error "$operation_down_lock" kaname.other.operations inline)" \
+  "$(operation_lock_error 'LOCK TABLE goose_db_version IN EXCLUSIVE MODE NOWAIT;' kaname.goose_db_version inline)" \
+  "$(operation_lock_error 'LOCK TABLE ONLY kaname_reconcile.operation_transfer_receipt IN ACCESS EXCLUSIVE MODE NOWAIT;' kaname.operation_transfer_receipt inline)" \
+  "${qualified_refusal/55P03/57014}" "$qualified_refusal"$'\n'"Error: connection lost"; do
+  expect_failure pg_invitation_down_busy /dev/stdin "$operation_migration" released <<< "$wrong"
+done
 empty_account_refusal=${operation_down_refusal/"$operation_error"/"$empty_account_error"}
 pg_invitation_down_busy /dev/stdin "$empty_account_migration" released <<< "$empty_account_error $busy_query $busy_cause"
 for wrong in "$operation_down_refusal" "${empty_account_refusal/55P03/57014}" \
@@ -692,12 +717,18 @@ expect_failure pg_invitation_down_busy /dev/stdin "$binding_account_migration" r
   # DDL. Only the former may retry, and only after the original observations.
   down_error=$(operation_lock_error 'LOCK TABLE ONLY kaname.operation_admissions, ONLY kaname.resource_mirror IN ACCESS EXCLUSIVE MODE NOWAIT;' resource_mirror)
   check_down 0 '' 3 2
+  down_error=$(operation_lock_error 'LOCK TABLE ONLY kaname.operation_admissions, ONLY kaname.resource_mirror IN ACCESS EXCLUSIVE MODE NOWAIT;' kaname.resource_mirror inline)
+  check_down 0 '' 3 2
   retry_status=1 retry_error=$down_error
   check_down 1 "$operation_released failure=sqlstate_55P03_relation attempts=2 preflight_relation=resource_mirror retry_deadline=exhausted" 3 3
   retry_status=0 retry_error=''
 
   down_error=$(operation_lock_error 'ALTER TABLE kaname.operations DROP COLUMN execution_token;' operations)
   check_down 1 "$operation_released failure=sqlstate_55P03_relation attempts=1 unclassified_relation=operations"
+  down_error=$(operation_lock_error 'ALTER TABLE kaname.operations DROP COLUMN execution_token;' kaname.operations inline)
+  check_down 1 "$operation_released failure=sqlstate_55P03_relation attempts=1 unclassified_relation=operations"
+  down_error=$(operation_lock_error "$operation_down_lock" other.operations inline)
+  check_down 1 "$operation_released failure=sqlstate_55P03_relation attempts=1 unclassified_relation=other"
   down_error=$(operation_lock_error "$operation_down_lock" private_fixture_relation)
   check_down 1 "$operation_released failure=sqlstate_55P03_relation attempts=1 unclassified_relation=other"
   down_status=0 down_error=''

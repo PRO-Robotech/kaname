@@ -1710,6 +1710,11 @@ jobs:
                  TestGen1ServiceAccountDeleteRestagesChangedPopulation
                  TestGroupAdditionRetriesWithReservedFullPolicyCensus
                  TestServiceAccountCreationRetriesWithReservedFullPolicyCensus
+                 TestGen1ServiceAccountCreateRestagesChangedPopulation
+                 TestServiceAccountCreateTraceExhaustedAttempts
+                 TestServiceAccountCreateTraceDoesNotReportPartialAttempts
+                 TestServiceAccountCreateAttemptClassification
+                 TestRoleCreateAttemptClassification
                  TestRegistrationOwnerBindingRightsBeforeWorker
                  TestOrphanScope_01_RevokesDeadScope_LeavesLiveScopeIntact
                  TestOrphanScope_02_Idempotent
@@ -1761,6 +1766,9 @@ jobs:
           done
           for scenario in expires-during-target-wait revoked-before-signed-entry; do
             grep -Fq -- "--- PASS: TestGen1ServiceAccountDeleteRechecksAuthorityAfterWait/$scenario (" "$log"
+          done
+          for scenario in writer-commits statement-timeout; do
+            grep -Fq -- "--- PASS: TestGen1ServiceAccountCreateRestagesChangedPopulation/$scenario (" "$log"
           done
           for scenario in retry revoke; do
             grep -Fq -- "--- PASS: TestBindingRejectionLocksetCancelAcrossAudit/$scenario (" "$log"

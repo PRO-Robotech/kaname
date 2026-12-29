@@ -7,6 +7,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"log/slog"
 	"maps"
 	"time"
 
@@ -48,6 +49,7 @@ func (e *enrolledServiceAccountCreation) CreateServiceAccount(ctx context.Contex
 	}
 	target.Labels, target.AccessLabels = maps.Clone(target.Labels), maps.Clone(target.AccessLabels)
 	auditID := newAuditEventID()
+	ctx, trace := startServiceAccountCreateTrace(ctx)
 	var created domain.ServiceAccount
 	err := executePreparedAttempts(ctx, func(ctx context.Context) (*serviceAccountCreationAttempt, error) {
 		policy := e.login.policy
@@ -63,7 +65,23 @@ func (e *enrolledServiceAccountCreation) CreateServiceAccount(ctx context.Contex
 			}
 		}()
 		if len(target.AccessLabels) == 0 && preparedPolicyPopulationRetry(ctx) {
-			reserved, err = policy.reserveResourcePolicyDiscovery(ctx, conn)
+			if policy.repo.fullContract == nil {
+				// Gen1 signed entry requires an unlocked backend. After a stale
+				// population, let admitted writers finish before taking a new
+				// snapshot. Autocommit releases the lock before discovery.
+				noteServiceAccountCreatePhase(ctx, saCreateWaitSnapshotWriters)
+				err = awaitSnapshotWriters(ctx, conn)
+				var interrupted *pgconn.PgError
+				if ctx.Err() == nil && errors.As(err, &interrupted) && (interrupted.Code == "57014" || interrupted.Code == "55P03") {
+					// The server ended the autocommit wait before discovery.
+					// Preserve the cause internally without retrying a timeout.
+					slog.WarnContext(ctx, "service account create snapshot wait interrupted", "sqlstate", interrupted.Code)
+					return nil, errors.Join(iamerr.ErrUnavailable, err)
+				}
+			} else {
+				noteServiceAccountCreatePhase(ctx, saCreateReservePolicyDiscovery)
+				reserved, err = policy.reserveResourcePolicyDiscovery(ctx, conn)
+			}
 			if err != nil {
 				return nil, err
 			}
@@ -73,6 +91,7 @@ func (e *enrolledServiceAccountCreation) CreateServiceAccount(ctx context.Contex
 			return nil, err
 		}
 		review.plan.reservedDiscovery = reserved
+		noteServiceAccountCreatePhase(ctx, saCreateOpenWriter)
 		tx, err := conn.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted})
 		if err != nil {
 			review.census.held.source.lifetime.close()
@@ -89,15 +108,20 @@ func (e *enrolledServiceAccountCreation) CreateServiceAccount(ctx context.Contex
 		if err != nil {
 			return err
 		}
+		noteServiceAccountCreatePhase(ctx, saCreateRecordEffect)
 		return shared.RecordOperationEffect(ctx, a.Tx)
 	})
 	if err != nil {
+		if trace != nil {
+			trace.report(ctx, err)
+		}
 		return domain.ServiceAccount{}, serviceAccountCreationError(err, target)
 	}
 	return created, nil
 }
 
 func stageServiceAccountCreation(ctx context.Context, policy *GrantPolicyWriters, conn *pgx.Conn, target domain.ServiceAccount, actor domain.Subject) (review *serviceAccountCreationGrantReview, err error) {
+	noteServiceAccountCreatePhase(ctx, saCreateOpenDiscovery)
 	life, err := newResourceAttemptLifetime(conn, policy.bundle)
 	if err != nil {
 		return nil, err
@@ -112,10 +136,14 @@ func stageServiceAccountCreation(ctx context.Context, policy *GrantPolicyWriters
 		return nil, err
 	}
 	defer func() {
+		if err == nil {
+			noteServiceAccountCreatePhase(ctx, saCreateCloseDiscovery)
+		}
 		if cleanup := policyRollback(ctx, tx); cleanup != nil {
 			review, err = nil, errors.Join(err, cleanup)
 		}
 	}()
+	noteServiceAccountCreatePhase(ctx, saCreateCaptureCensus)
 	source, err := newResourceSourceCapture(tx, preparedAdministrativeReadBudget(ctx), life)
 	if err != nil {
 		return nil, err
@@ -130,10 +158,12 @@ func stageServiceAccountCreation(ctx context.Context, policy *GrantPolicyWriters
 	if err != nil {
 		return nil, err
 	}
+	noteServiceAccountCreatePhase(ctx, saCreatePrepareReview)
 	review, err = census.prepareGrantReview(ctx, policy)
 	if err != nil {
 		return nil, err
 	}
+	noteServiceAccountCreatePhase(ctx, saCreateSealSources)
 	if err = source.seal(); err != nil {
 		return nil, err
 	}
@@ -141,6 +171,7 @@ func stageServiceAccountCreation(ctx context.Context, policy *GrantPolicyWriters
 }
 
 func (e *enrolledServiceAccountCreation) createWithHeldGrant(ctx context.Context, tx pgx.Tx, review *serviceAccountCreationGrantReview, auditID string) (domain.ServiceAccount, error) {
+	noteServiceAccountCreatePhase(ctx, saCreateValidateIntent)
 	var empty domain.ServiceAccount
 	policy := e.login.policy
 	census, plan := review.census, review.plan
@@ -158,28 +189,35 @@ func (e *enrolledServiceAccountCreation) createWithHeldGrant(ctx context.Context
 	if err := validateAuthorityIntent(intent); err != nil {
 		return empty, err
 	}
+	noteServiceAccountCreatePhase(ctx, saCreateSignedEntry)
 	w, err := e.enterServiceAccountCreation(ctx, tx, intent, plan, census.target.AccountID)
 	if err != nil {
 		return empty, err
 	}
 	// Stabilize issuer epochs before taking insertion and outbox waits.
+	noteServiceAccountCreatePhase(ctx, saCreateHoldPolicy)
 	if err = policy.protectPolicyPlan(ctx, w, plan); err != nil {
 		return empty, err
 	}
+	noteServiceAccountCreatePhase(ctx, saCreatePrewait)
 	if err = e.prewait(ctx, w, census, auditID); err != nil {
 		return empty, err
 	}
+	noteServiceAccountCreatePhase(ctx, saCreatePrepareSourceRecheck)
 	if err = life.prepare(w); err != nil {
 		return empty, err
 	}
+	noteServiceAccountCreatePhase(ctx, saCreateRecheckSources)
 	if err = source.recheck(ctx, w); err != nil {
 		return empty, err
 	}
+	noteServiceAccountCreatePhase(ctx, saCreateRecheckRoleProjections)
 	projections, err := census.held.observeRoleProjections(ctx, w)
 	if err != nil {
 		return empty, err
 	}
 	// Compare the ordered population, including newly appearing receipts.
+	noteServiceAccountCreatePhase(ctx, saCreateRecheckProducerReceipts)
 	index := 0
 	if err = visitActorReceiptPopulation(ctx, tx, census.actor, source.budget, source.remainingBytes, func(row producerReceiptWitness) error {
 		if index >= len(plan.producers.receipts) || row != plan.producers.receipts[index] {
@@ -193,19 +231,24 @@ func (e *enrolledServiceAccountCreation) createWithHeldGrant(ctx context.Context
 	if index != len(plan.producers.receipts) {
 		return empty, kaname.ErrAuthorityClassificationChanged
 	}
+	noteServiceAccountCreatePhase(ctx, saCreateRefreshPolicy)
 	if err = policy.protectPolicyPlan(ctx, w, plan); err != nil {
 		return empty, err
 	}
+	noteServiceAccountCreatePhase(ctx, saCreateBindSources)
 	if err = life.bind(w); err != nil {
 		return empty, err
 	}
 	issuer := &plannedSemanticWriteTx{semanticAuthorityWriteTx: newSemanticAuthorityWriter(w, life.bundle), actor: census.actor, nativeDeclared: len(plan.native.questions) != 0}
+	noteServiceAccountCreatePhase(ctx, saCreateRequireActiveEffect)
 	if err = w.requireActiveEffect(ctx, census.target.AccountID, source.budget); err != nil {
 		return empty, err
 	}
+	noteServiceAccountCreatePhase(ctx, saCreateAuthorize)
 	if err = review.checkGrantAt(ctx, issuer, projections); err != nil {
 		return empty, err
 	}
+	noteServiceAccountCreatePhase(ctx, saCreateApply)
 	return e.apply(ctx, issuer, census)
 }
 

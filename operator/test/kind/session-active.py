@@ -63,6 +63,11 @@ PHASES = {
     "force_logout": (92, access.PODS),
 }
 REPLACEMENTS = (("A", "A2"), ("B", "B2"))
+OPERATION_STEPS = {
+    ("client_assertion", "POST", journey.CREATE_SERVICE_ACCOUNT): "service_account_create",
+    ("client_assertion", "DELETE", journey.REVOKE_MACHINE_KEY): "machine_key_revoke",
+    ("federated_assertion", "DELETE", journey.REVOKE_MACHINE_KEY): "machine_key_revoke",
+}
 HTTP_STATUSES = {200, 302, 400, 401, 403, 404, 409}
 PHASE_OUTCOMES = {
     "recovery": {200: 9, 401: 5},
@@ -221,7 +226,7 @@ class Pod:
                         f"Could not verify the serving process on {self.alias}")
         return listeners[0]
 
-    def operation(self, step, method, path, bearer, body):
+    def operation(self, step, method, path, bearer, body, *, on_conflict=None):
         try:
             _, result = rights.operation(self.front, method, path, bearer, body, time.monotonic() + 30)
         except rights.OperationFailed as error:
@@ -231,14 +236,19 @@ class Pod:
             phase = phase if type(phase) is str and phase in PHASES else None
             alias = self.alias
             replica = alias if phase is not None and type(alias) is str and alias in PHASES[phase][1] else None
+            operation = OPERATION_STEPS.get((phase, method, step)) if type(method) is type(step) is str else None
             diagnostic = {
                 "phase": phase,
                 "replica": replica,
+                "operation": operation,
                 "accept_http": error.accept_http,
                 "poll_http": error.poll_http,
                 "rpc_status": error.rpc_status,
                 "serialization_conflict": error.serialization_conflict,
             }
+            if (on_conflict is not None and error.serialization_conflict and operation == "service_account_create"
+                    and path == journey.SERVICE_ACCOUNTS and replica is not None):
+                on_conflict()
             raise rights.CheckFailed("operation failed " + json.dumps(diagnostic, sort_keys=True)) from None
         self.record(step, 200)
         return result
@@ -351,10 +361,13 @@ def run(installation, environment):
                 receipt.force_logout_evidence = force_logout.run(peers, env, mailbox, installation)
                 return evidence
 
+            def report_create_attempts(peers, since):
+                access.report_service_account_create_attempts(installation, peers, since, peers[0])
+
             receipt.access_evidence = journey.run(
                 pods, env, mailbox, lambda pod: delete_source(installation, pod), replacement,
                 lambda pod, kid: retire(installation, pod, kid), receipt.begin, check_access,
-                scenario.before,
+                scenario.before, report_create_attempts,
             )
     finally:
         resource = installation.resource()

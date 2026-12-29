@@ -110,6 +110,64 @@ class RoleCreateDiagnosticTest(unittest.TestCase):
                           ]})
 
 
+class ServiceAccountCreateDiagnosticTest(unittest.TestCase):
+    attempt = {"phase": "prewait", "sqlstate": "40001", "source": "prewait-changed", "elapsed_ns": 15}
+
+    def test_rejects_incomplete_and_unknown_attempts(self):
+        attempt = self.attempt
+        for attempts in ({}, [attempt] * 2, [attempt] * 4, [attempt, None, attempt]):
+            with self.subTest(attempts=attempts):
+                self.assertIsNone(access.service_account_create_attempts({"attempts": attempts}))
+        for changes in (
+            {"private": "private-value"}, {"phase": "reserve-role"}, {"phase": ["prewait"]},
+            {"sqlstate": "", "source": "committed"},
+            {"source": "private-source"}, {"sqlstate": "40P01"}, {"sqlstate": "private-state"},
+            {"elapsed_ns": -1}, {"elapsed_ns": 2**63}, {"elapsed_ns": True}, {"elapsed_ns": 15.0},
+        ):
+            with self.subTest(changes=changes):
+                invalid = {**attempt, **changes}
+                self.assertIsNone(access.service_account_create_attempts({"attempts": [attempt, invalid, attempt]}))
+
+    def test_aggregates_only_service_account_create_records_by_pod_function(self):
+        attempt = self.attempt
+        failed_commit = {"phase": "commit", "sqlstate": "", "source": "commit-rolled-back", "elapsed_ns": 0}
+        deadlock = {"phase": "apply", "sqlstate": "40P01", "source": "deadlock", "elapsed_ns": 21}
+        message = {"msg": "service account create exhausted transaction attempts", "operation": "private-operation",
+                   "attempts": [attempt, failed_commit, deadlock]}
+        invalid = {**message, "attempts": [attempt, dict(failed_commit, source="private-source"), deadlock]}
+        unrelated = {**message, "msg": "role create exhausted transaction attempts"}
+        installation = SimpleNamespace(kubectl=["kubectl", "--context", "kind-synthetic"])
+        pods = [SimpleNamespace(name=f"private-pod-{index}") for index in range(3)]
+        since = datetime(2026, 12, 27, 1, 2, 3, 456, tzinfo=timezone.utc)
+        stderr = StringIO()
+        with (patch.object(access.subprocess, "run", side_effect=[
+                SimpleNamespace(returncode=0, stdout="not-json\n" + "\n".join(
+                    json.dumps(doc) for doc in (message, message, invalid, unrelated))),
+                SimpleNamespace(returncode=1, stdout="private-unavailable"),
+                SimpleNamespace(returncode=0, stdout=json.dumps(message)),
+        ]) as run, redirect_stderr(stderr)):
+            access.report_service_account_create_attempts(installation, pods, since, pods[0])
+        self.assertEqual(run.call_count, 3)
+        for call, pod in zip(run.call_args_list, pods, strict=True):
+            self.assertEqual(call.args[0], [*installation.kubectl, "logs", "pod/" + pod.name, "-c", "kaname",
+                                            "--tail=1000", "--since-time=2026-12-27T01:02:03+00:00"])
+            self.assertGreater(call.kwargs["timeout"], 0)
+            self.assertLessEqual(call.kwargs["timeout"], 2)
+        prefix = "AA-08 service account create transaction diagnostics "
+        self.assertTrue(stderr.getvalue().startswith(prefix))
+        self.assertNotIn("private", stderr.getvalue())
+        self.assertEqual(json.loads(stderr.getvalue().removeprefix(prefix)), {
+            "scope": "pod-window", "operation_correlated": False, "tail_limit": 1000,
+            "pods_read": 2, "pods_expected": 3, "records": 3, "invalid_records": 1,
+            "attempts": [
+                {**row, "attempt": number, "count": count, "writer_pod": writer,
+                 "elapsed_ns": row["elapsed_ns"] * count}
+                for writer, count in ((False, 1), (True, 2))
+                for number, row in enumerate((attempt, failed_commit, deadlock), 1)
+            ],
+        })
+
+
 class OperationDiagnosticTest(unittest.TestCase):
     operation_id = "iopfixtureonly"
     account_id = "acc" + "a" * 17
@@ -135,20 +193,24 @@ class OperationDiagnosticTest(unittest.TestCase):
         self.assertEqual("".join(re.findall(r'"([^"]*)"', match.group(1))),
                          active.rights.SERIALIZATION_CONFLICT_TERMINAL_TEXT)
 
-    def failed_journey(self, pod):
-        stderr, stdout = StringIO(), StringIO()
+    def failed_journey(self, pod, report_create_attempts=None, diagnostic_output=None):
+        stderr = StringIO() if diagnostic_output is None else diagnostic_output
+        stdout = StringIO()
         with (patch.object(sys, "argv", ["session-active.py", "--environment", "synthetic"]),
               patch.object(active.signal, "signal"), patch.object(active.os, "umask"),
               patch.object(active.active, "Installation"),
               patch.object(active, "run", lambda *_: journey.check_client_assertion(
-                  pod, None, None, self.bearer, self.account_id)),
+                  pod, None, None, self.bearer, self.account_id, report_create_attempts)),
               redirect_stderr(stderr), redirect_stdout(stdout)):
             self.assertEqual(active.main(), 1)
         self.assertEqual(stdout.getvalue(), "")
         self.assertEqual(pod.receipt.observations[self.phase], {})
         prefix = "AA-03/AA-07/AA-08 failed: operation failed "
-        self.assertTrue(stderr.getvalue().startswith(prefix))
-        return json.loads(stderr.getvalue().removeprefix(prefix))
+        failure = stderr.getvalue()
+        if diagnostic_output is not None:
+            failure = failure.splitlines()[-1]
+        self.assertTrue(failure.startswith(prefix))
+        return json.loads(failure.removeprefix(prefix))
 
     def test_create_failure_distinguishes_exact_terminal_conflict_without_retry_or_private_output(self):
         for error, extra, rpc_status, match in (
@@ -167,10 +229,18 @@ class OperationDiagnosticTest(unittest.TestCase):
             with self.subTest(error=error, extra=extra):
                 terminal = {"id": self.operation_id, "done": True, "error": error, **extra}
                 pod = self.pod(self.accepted, (200, terminal))
-                self.assertEqual(self.failed_journey(pod), {
-                    "phase": self.phase, "replica": self.replica, "accept_http": 200, "poll_http": 200,
-                    "rpc_status": rpc_status, "serialization_conflict": match,
-                })
+                start = datetime(2026, 12, 27, 1, 2, 3, tzinfo=timezone.utc)
+                report = Mock()
+                with patch.object(journey, "datetime") as clock:
+                    clock.now.return_value = start
+                    self.assertEqual(self.failed_journey(pod, report), {
+                        "phase": self.phase, "replica": self.replica, "operation": "service_account_create",
+                        "accept_http": 200, "poll_http": 200, "rpc_status": rpc_status, "serialization_conflict": match,
+                    })
+                if match:
+                    report.assert_called_once_with((pod, None, None), start)
+                else:
+                    report.assert_not_called()
                 post, poll = pod.front.json.call_args_list
                 self.assertEqual(post.args, ("POST", "/iam/v1/serviceAccounts", self.bearer))
                 self.assertEqual(post.kwargs["body"]["accountId"], self.account_id)
@@ -193,18 +263,69 @@ class OperationDiagnosticTest(unittest.TestCase):
                 prefix = "operation failed "
                 self.assertTrue(str(failure.exception).startswith(prefix))
                 self.assertEqual(json.loads(str(failure.exception).removeprefix(prefix)), {
-                    "phase": None, "replica": None, "accept_http": expected[0], "poll_http": expected[1],
+                    "phase": None, "replica": None, "operation": None,
+                    "accept_http": expected[0], "poll_http": expected[1],
                     "rpc_status": expected[2], "serialization_conflict": False,
                 })
                 self.assertEqual(pod.front.json.call_count, len(replies))
+
+    def test_post_refusal_does_not_trigger_poll_failure_diagnostics(self):
+        pod = self.pod((409, {"code": 10, "message": self.terminal_text, "details": []}))
+        report = Mock()
+        self.assertEqual(self.failed_journey(pod, report), {
+            "phase": self.phase, "replica": self.replica, "operation": "service_account_create",
+            "accept_http": 409, "poll_http": None, "rpc_status": 10, "serialization_conflict": False,
+        })
+        report.assert_not_called()
+        self.assertEqual([call.args[0] for call in pod.front.json.call_args_list], ["POST"])
+
+    def test_canonical_poll_failure_for_revoke_reports_its_step_without_create_diagnostics(self):
+        error = {"code": 10, "message": self.terminal_text}
+        key_route = "/iam/v1/serviceAccounts/sva-private/keys/soc-private"
+        pod = self.pod(self.accepted, (200, {"id": self.operation_id, "done": True, "error": error}))
+        report = Mock()
+        with self.assertRaises(active.rights.CheckFailed) as failure:
+            pod.operation(journey.REVOKE_MACHINE_KEY, "DELETE", key_route, self.bearer, None, on_conflict=report)
+        self.assertNotIn("private", str(failure.exception))
+        diagnostic = json.loads(str(failure.exception).removeprefix("operation failed "))
+        self.assertEqual(diagnostic, {
+            "phase": self.phase, "replica": self.replica, "operation": "machine_key_revoke",
+            "accept_http": 200, "poll_http": 200, "rpc_status": 10, "serialization_conflict": True,
+        })
+        report.assert_not_called()
+        self.assertEqual([call.args[0] for call in pod.front.json.call_args_list], ["DELETE", "GET"])
+
+    def test_unavailable_logs_preserve_the_create_failure(self):
+        error = {"code": 10, "message": self.terminal_text}
+        pod = self.pod(self.accepted, (200, {"id": self.operation_id, "done": True, "error": error}))
+        peers = [pod, SimpleNamespace(name="private-first-peer"), SimpleNamespace(name="private-second-peer")]
+        installation = SimpleNamespace(kubectl=["kubectl"])
+        stderr = StringIO()
+
+        def report(_, since):
+            access.report_service_account_create_attempts(installation, peers, since, pod)
+
+        unavailable = access.subprocess.TimeoutExpired(cmd="private-command", timeout=2)
+        with patch.object(access.subprocess, "run", side_effect=unavailable) as run:
+            self.assertEqual(self.failed_journey(pod, report, stderr), {
+                "phase": self.phase, "replica": self.replica, "operation": "service_account_create",
+                "accept_http": 200, "poll_http": 200, "rpc_status": 10, "serialization_conflict": True,
+            })
+        self.assertEqual(run.call_count, 3)
+        self.assertEqual([call.args[0] for call in pod.front.json.call_args_list], ["POST", "GET"])
+        self.assertNotIn("private", stderr.getvalue())
+        prefix = "AA-08 service account create transaction diagnostics "
+        line = stderr.getvalue().splitlines()[0]
+        self.assertTrue(line.startswith(prefix))
+        self.assertEqual(json.loads(line.removeprefix(prefix))["pods_read"], 0)
 
     def test_operation_preserves_the_total_deadline_and_poll_interval(self):
         pod = self.pod(self.accepted, self.accepted)
         with (patch.object(active.time, "monotonic", side_effect=[0, 0, 29.5, 30]),
               patch.object(active.time, "sleep") as sleep):
             self.assertEqual(self.failed_journey(pod), {
-                "phase": self.phase, "replica": self.replica, "accept_http": 200, "poll_http": 200,
-                "rpc_status": None, "serialization_conflict": False,
+                "phase": self.phase, "replica": self.replica, "operation": "service_account_create",
+                "accept_http": 200, "poll_http": 200, "rpc_status": None, "serialization_conflict": False,
             })
         self.assertEqual([(request.args[0], request.kwargs["timeout"])
                           for request in pod.front.json.call_args_list], [("POST", 10), ("GET", 0.5)])
@@ -214,8 +335,12 @@ class OperationDiagnosticTest(unittest.TestCase):
         response = {"id": "sva" + "s" * 17}
         pod = self.pod(self.accepted, (200, {"id": self.operation_id, "done": True, "response": response}))
         stderr = StringIO()
+        report = Mock()
         with redirect_stderr(stderr):
-            result = pod.operation("create service account", "POST", "/iam/v1/serviceAccounts", self.bearer, {})
+            result = pod.operation(journey.CREATE_SERVICE_ACCOUNT, "POST", journey.SERVICE_ACCOUNTS,
+                                   self.bearer, {}, on_conflict=report)
+        report.assert_not_called()
+        self.assertEqual(pod.front.json.call_count, 2)
         self.assertIs(result, response)
         self.assertEqual(pod.receipt.observations[self.phase], {("B2", 200): 1})
         self.assertEqual(stderr.getvalue(), "AA-08 create service account on B2 returned HTTP 200\n")
