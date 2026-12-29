@@ -242,11 +242,16 @@ func (p *GrantPolicyWriters) bindingDecisionOnce(ctx context.Context, actor doma
 		}
 	}
 	var role domain.Role
+	var bindingRoleRead *bindingPolicyRoleRead
 	var readRoles []domain.RoleID
 	roleID := b.RoleID
 	stage = "read-role-for-discovery"
 	if roleID != "" {
-		role, err = reader.Roles().Get(ctx, roleID)
+		if create && captured == nil && metadata == nil && enrolled == nil && len(b.AccessLabels) == 0 && b.DelegationID == "" && !b.System {
+			role, bindingRoleRead, err = readOrdinaryBindingRole(ctx, snapshot, roleID)
+		} else {
+			role, err = reader.Roles().Get(ctx, roleID)
+		}
 		if err != nil {
 			return err
 		}
@@ -331,7 +336,7 @@ func (p *GrantPolicyWriters) bindingDecisionOnce(ctx context.Context, actor doma
 			return err
 		}
 	}
-	request := policyWriteRequest{consumedReads: recipientReads, nativeQuestions: questions, actor: actor, kind: kaname.AuthorityBinding, owners: owners, mutationSubjects: b.Subjects, readRoles: readRoles, additionalAccounts: additional, global: global}
+	request := policyWriteRequest{consumedReads: recipientReads, nativeQuestions: questions, actor: actor, kind: kaname.AuthorityBinding, owners: owners, mutationSubjects: b.Subjects, readRoles: readRoles, bindingRoleRead: bindingRoleRead, additionalAccounts: additional, global: global}
 	var metadataGrant *metadataGrantCapture
 	var protectedUpdate *bindingProtectedUpdate
 	var objectGrant *bindingObjectCreationGrant
@@ -658,6 +663,22 @@ func (p *GrantPolicyWriters) bindingDecisionOnce(ctx context.Context, actor doma
 		defer confirmBindingDecisionEnd(timing, &decisionErr, w.tx)
 	}
 	return w.Commit(ctx)
+}
+
+func readOrdinaryBindingRole(ctx context.Context, snapshot pgx.Tx, id domain.RoleID) (domain.Role, *bindingPolicyRoleRead, error) {
+	// The census reads kaname.roles. Qualify the same relation here so the proof
+	// cannot come from a relation selected through the search path.
+	role, err := (&roleReader{tx: snapshot}).get(ctx, id, "kaname.roles")
+	if err != nil {
+		return domain.Role{}, nil, err
+	}
+	// authority_protocol_row_account returns a nonempty account_id directly.
+	// A cluster definition has NULL account_id and project_id by the tier XOR.
+	// A project definition still needs the database's project-to-account lookup.
+	if role.AccountID != "" || (role.IsSystem && role.ClusterID != "" && role.AccountID == "" && role.ProjectID == "") {
+		return role, &bindingPolicyRoleRead{snapshot: snapshot, id: string(role.ID), account: string(role.AccountID)}, nil
+	}
+	return role, nil, nil
 }
 
 func requireBindingUpdateMethod(ctx context.Context, w kaname.SemanticAuthorityWriter, actor domain.Subject, id domain.AccessBindingID) error {

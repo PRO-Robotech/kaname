@@ -41,6 +41,7 @@ type policyWriteRequest struct {
 	membershipReaders    []domain.UserID
 	mutationSubjects     []domain.Subject
 	readRoles            []domain.RoleID
+	bindingRoleRead      *bindingPolicyRoleRead
 	additionalAccounts   []domain.AccountID
 	global               bool
 	nativeQuestions      *nativePolicyQuestions
@@ -52,6 +53,14 @@ type policyWriteRequest struct {
 
 	// Shared with the native group candidate snapshot when supplied.
 	remainingReceiptBytes *int
+}
+
+// The role definition was already read in this RR snapshot. Its complete
+// census row has this account, a shared role guard and global_scope=false.
+type bindingPolicyRoleRead struct {
+	snapshot pgx.Tx
+	id       string
+	account  string
 }
 
 type policyPlan struct {
@@ -214,6 +223,29 @@ func (p *policyPlan) scan(ctx context.Context, tx pgx.Tx, query string, args ...
 	}
 }
 
+// chargeReusedBindingRole preserves the scan budget for the single physical
+// role already read in discovery. The paged scan continues to charge every
+// returned row itself, including the first excess row.
+func (p *policyPlan) chargeReusedBindingRole() error {
+	if err := chargeNativePolicyBudget(p.nativeBudget, 0, 1); err != nil {
+		return err
+	}
+	if p.nativeBudget != nil {
+		if err := chargeNativePolicyBudget(p.nativeBudget, 1, 0); err != nil {
+			// The shared budget can intercept the same first excess physical row.
+			if p.rows >= policyDiscoveryRows {
+				return errors.Join(err, errPolicyDiscoveryBudget)
+			}
+			return err
+		}
+	}
+	p.rows++
+	if p.rows > policyDiscoveryRows {
+		return errPolicyDiscoveryBudget
+	}
+	return nil
+}
+
 // discoverPolicyPlan читает полный ограниченный census до любого fence.
 // RR обязателен: набор guard keys и их поколения относятся к одному snapshot.
 // Не использует native allow и не меняет original collector completeness.
@@ -298,6 +330,8 @@ func (p *GrantPolicyWriters) discoverPolicyPlanWithRows(ctx context.Context, tx 
 		return nil, err
 	}
 	consumed += referenceRows // Helper уже начислил точное чтение общему budget.
+	bindingRoleRead := in.bindingRoleRead
+	in.bindingRoleRead = nil // The witness is scoped to discovery and never reaches the writer.
 	plan := &policyPlan{request: in, accounts: map[string]bool{}, guards: map[string]bool{"*": true, subjectPolicyKey(in.actor): true}, global: in.global, rows: consumed, nativeBudget: nativeBudget}
 	plan.groupReference = groupReference
 	plan.request.owners = slices.Clone(in.owners)
@@ -414,7 +448,19 @@ func (p *GrantPolicyWriters) discoverPolicyPlanWithRows(ctx context.Context, tx 
 				plan.add("", "carrier_latch:role:"+id, false)
 			}
 		}
-		if err = plan.scan(ctx, tx, policyReadRoles, readIDs); err != nil {
+		if in.kind == kaname.AuthorityBinding && len(readIDs) == 1 && bindingRoleRead != nil &&
+			bindingRoleRead.snapshot == tx && bindingRoleRead.id == readIDs[0] {
+			if err = ctx.Err(); err != nil {
+				return nil, err
+			}
+			if err = plan.chargeReusedBindingRole(); err != nil {
+				return nil, err
+			}
+			plan.add(bindingRoleRead.account, "role:"+bindingRoleRead.id, false)
+			if err = ctx.Err(); err != nil {
+				return nil, err
+			}
+		} else if err = plan.scan(ctx, tx, policyReadRoles, readIDs); err != nil {
 			return nil, err
 		}
 		if plan.rows-before != len(readIDs) {

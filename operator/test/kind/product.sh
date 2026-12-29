@@ -429,12 +429,23 @@ provenance_condition_snapshot() {
         "PreviousProcessesUnconfirmed","PreviousMigrationPending","DeliveryPaused",
         "LeasedDelivery","LegacyDelivery","DeliveryDraining","DeliveryHandoff")
       then . else "unrecognized" end;
+    def rollout_failure:
+      if type != "string" then "unknown"
+      elif . == "ready replicas are running different image digests" then "different_images"
+      elif . == "resource is being deleted" then "deleting"
+      elif contains("the object has been modified") then "version_conflict"
+      elif contains("context deadline exceeded") then "timeout"
+      elif contains("already exists") then "already_exists"
+      else "unknown" end;
     def generation: if type=="number" then . else null end;
     {generation:(.metadata.generation | generation), conditions:[
       .status.conditions[]? | objects |
       select(.type | IN("Ready","DatabaseReady","MigrationsReady","DeliveryReady","CertificatesReady")) |
       {type, status:(.status | if IN("True","False","Unknown") then . else "invalid" end),
-        reason:(.reason | allowed_reason), observedGeneration:(.observedGeneration | generation)}]}' <<< "$1" >&2
+        reason:(.reason | allowed_reason), observedGeneration:(.observedGeneration | generation)}
+      + (if .type == "Ready" and .reason == "RolloutFailed" then
+           {rollout_failure:(.message | rollout_failure)}
+         else {} end)]}' <<< "$1" >&2
 }
 
 assert_provenance() {

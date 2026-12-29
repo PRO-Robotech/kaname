@@ -171,13 +171,22 @@ func assertTargetProjectChangesLedger(t *testing.T, r protocolRig, c targetProje
 
 type targetProjectLedgerPair struct{ User, Object string }
 
-func assertTargetProjectChangesRead(t *testing.T, r protocolRig, subject, project string, want bool) {
+func newTargetProjectReader(t *testing.T, r protocolRig) *projectapp.GetProjectUseCase {
 	t.Helper()
 	plans, err := authzmodel.New(r.bundle.ModelSource())
 	require.NoError(t, err)
 	primary := kanamepg.NewPrimaryAccountDecisions(r.runtime, plans)
-	read := projectapp.NewGetProjectUseCase(primary.PublicViews(r.repo)).WithRelationStore(primary)
-	got, err := read.Execute(declarerCtx(r.ctx, subject), domain.ProjectID(project))
+	return projectapp.NewGetProjectUseCase(primary.PublicViews(r.repo)).WithRelationStore(primary)
+}
+
+func assertTargetProjectChangesRead(t *testing.T, r protocolRig, subject, project string, want bool) {
+	t.Helper()
+	assertTargetProjectRead(t, r.ctx, newTargetProjectReader(t, r), subject, project, want)
+}
+
+func assertTargetProjectRead(t *testing.T, ctx context.Context, read *projectapp.GetProjectUseCase, subject, project string, want bool) {
+	t.Helper()
+	got, err := read.Execute(declarerCtx(ctx, subject), domain.ProjectID(project))
 	if want {
 		require.NoError(t, err)
 		require.Equal(t, project, string(got.ID))

@@ -891,7 +891,8 @@ func (p *BindingStageParticipant) stageAttempt(ctx context.Context, id domain.Ac
 	}
 	stage.sequence = &bindingSequenceCapture{parents: parents, binding: id, converge: converge, coordinates: []bindingSequenceCoordinate{}}
 	store := &bindingSnapshotStore{reconcileStore: &reconcileStore{tx: tx, cat: p.facts}}
-	if e = stage.sequence.captureCarrier(ctx, store); e != nil {
+	targetInventory, e := stage.sequence.captureCarrier(ctx, store)
+	if e != nil {
 		return nil, e
 	}
 	var inventory *bindingInventoryStore
@@ -949,6 +950,7 @@ func (p *BindingStageParticipant) stageAttempt(ctx context.Context, id domain.Ac
 				var present bool
 				var capturedGroup *bindingCapturedGroupStore
 				var coordinateStore reconcile.ReconcileStore = store
+				projectionReads := 0
 				if typ == "iam.group" {
 					capturedGroup, obj, present, e = stage.sequence.captureGroup(ctx, store, oid)
 					coordinateStore = capturedGroup
@@ -957,6 +959,10 @@ func (p *BindingStageParticipant) stageAttempt(ctx context.Context, id domain.Ac
 					coordinateStore = inventory
 				} else if direct {
 					obj, present, e = store.GetIAMDirectObject(ctx, typ, oid)
+					projectionReads++
+					if targetInventory != nil {
+						coordinateStore = targetInventory
+					}
 				} else {
 					obj, present, e = store.GetMirrorObject(ctx, typ, oid)
 				}
@@ -999,6 +1005,7 @@ func (p *BindingStageParticipant) stageAttempt(ctx context.Context, id domain.Ac
 						ancestors = pageAncestors[oid]
 					} else if !projectCoordinate {
 						ancestors, e = store.AncestorObjects(ctx, typ, oid)
+						projectionReads++
 						if e != nil {
 							return nil, e
 						}
@@ -1015,7 +1022,9 @@ func (p *BindingStageParticipant) stageAttempt(ctx context.Context, id domain.Ac
 				if bulk {
 					// The versioned direct projection and the page's reads are
 					// captured. Direct IAM needs no additional ancestor witness.
-					e = stage.sequence.recordCoordinate(typ, oid, input, commands)
+					e = stage.sequence.recordCoordinate(typ, oid, input, commands, len(input.Current)+len(input.Ledger))
+				} else if coordinateStore == targetInventory {
+					e = stage.sequence.captureTargetProjectCoordinate(ctx, typ, oid, input, commands, projectionReads)
 				} else {
 					e = stage.sequence.captureCoordinate(ctx, typ, oid, input, commands, capturedGroup)
 				}

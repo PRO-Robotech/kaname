@@ -7,7 +7,10 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"os"
+	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -456,6 +459,48 @@ func probeOriginalBindingStaleRebase(t *testing.T, r protocolRig, conn *pgx.Conn
 	t.Logf("account creation intersection proved with rows=%d reads=%d, both one-short controls rejected", rows, reads)
 }
 
+// Compare every value and its multiplicity regardless of row order.
+func requireOriginalBindingMultiset[T comparable](t *testing.T, name string, expected, actual []T) {
+	t.Helper()
+	counts := make(map[T]int, len(expected))
+	for _, value := range expected {
+		counts[value]++
+	}
+	for _, value := range actual {
+		counts[value]--
+	}
+	var missing, unexpected int
+	for _, count := range counts {
+		missing += max(count, 0)
+		unexpected += max(-count, 0)
+	}
+	require.True(t, missing == 0 && unexpected == 0, "%s: %d missing entries, %d unexpected entries", name, missing, unexpected)
+}
+
+func originalBindingAuditKeys(audits []bindingRejectionAudit) []string {
+	keys := make([]string, 0, len(audits))
+	for _, audit := range audits {
+		var key strings.Builder
+		key.WriteString(strconv.Quote(audit.Tenant))
+		if audit.Payload != nil {
+			// Quoted strings preserve all bytes and mark field boundaries.
+			// A non-nil empty payload still contributes the opening brace.
+			key.WriteByte('{')
+			for _, field := range slices.Sorted(maps.Keys(audit.Payload)) {
+				key.WriteString(strconv.Quote(field))
+				key.WriteString(strconv.Quote(audit.Payload[field]))
+			}
+		}
+		keys = append(keys, key.String())
+	}
+	return keys
+}
+
+func requireOriginalBindingAudits(t *testing.T, expected, actual []bindingRejectionAudit) {
+	t.Helper()
+	requireOriginalBindingMultiset(t, "containment rejection audits", originalBindingAuditKeys(expected), originalBindingAuditKeys(actual))
+}
+
 func checkOriginalClaimCapture(t *testing.T, payload []byte, binding domain.AccessBindingID, coords []originalBindingCoord, sources []originalBindingSource) {
 	t.Helper()
 	var capture struct {
@@ -467,8 +512,8 @@ func checkOriginalClaimCapture(t *testing.T, payload []byte, binding domain.Acce
 	require.NoError(t, json.Unmarshal(payload, &capture))
 	require.Equal(t, binding, capture.Binding)
 	require.False(t, capture.Converge)
-	require.ElementsMatch(t, coords, capture.Coordinates)
-	require.ElementsMatch(t, sources, capture.Sources)
+	requireOriginalBindingMultiset(t, "binding coordinates", coords, capture.Coordinates)
+	requireOriginalBindingMultiset(t, "binding sources", sources, capture.Sources)
 }
 
 func checkOriginalClaimEffects(t *testing.T, r protocolRig, binding domain.AccessBindingID, user domain.UserID, project, foreign string,
@@ -480,8 +525,8 @@ func checkOriginalClaimEffects(t *testing.T, r protocolRig, binding domain.Acces
 	for _, member := range members {
 		keys = append(keys, member.Key)
 	}
-	require.ElementsMatch(t, rejected, keys)
-	require.ElementsMatch(t, expectedAudits, audits)
+	requireOriginalBindingMultiset(t, "rejected binding member keys", rejected, keys)
+	requireOriginalBindingAudits(t, expectedAudits, audits)
 	versions := make(map[[4]string]string, len(members))
 	for _, member := range members {
 		versions[member.Key] = member.Version

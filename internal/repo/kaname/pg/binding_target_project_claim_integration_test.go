@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/PRO-Robotech/kaname/internal/apps/kaname/api/access_binding/reconcile"
 	"github.com/PRO-Robotech/kaname/internal/apps/kaname/seed"
 	"github.com/PRO-Robotech/kaname/internal/domain"
 	"github.com/jackc/pgx/v5"
@@ -76,7 +77,7 @@ func TestBindingTargetProjectClaim(t *testing.T) {
 					r := bindingFunctionalRequestRig(t, r, base)
 					queue, claim := claimVerificationTarget(t, r, id)
 					claim.Observation = &seed.BindingObservation{}
-					trace := &targetProjectTrace{}
+					trace := &targetProjectBudgetTrace{}
 					engine := bindingStageEngine(t, r, trace)
 					require.NoError(t, engine.SweepBinding(seed.WithBindingClaim(r.ctx, claim), id))
 					require.Empty(t, trace.full)
@@ -88,6 +89,18 @@ func TestBindingTargetProjectClaim(t *testing.T) {
 					require.Zero(t, trace.localLocks)
 					require.Positive(t, trace.globalLocks)
 					require.Equal(t, 1, trace.applies)
+					proposal := requireTargetProjectInventoryBudget(t, trace, 100000, 4096)
+					if pass == "steady" {
+						for _, kind := range []int{10, 11} {
+							var rows int
+							for _, source := range proposal.Sources {
+								if source.Kind == kind {
+									rows += len(source.States)
+								}
+							}
+							require.Positive(t, rows, "steady pass must reuse stored rows from source %d", kind)
+						}
+					}
 					require.Len(t, claim.Observation.Attempts, 1)
 					require.Equal(t, "target_v1", claim.Observation.Attempts[0].ProjectCensus)
 					require.Equal(t, new(2), claim.Observation.Attempts[0].ProjectCoordinates)
@@ -102,6 +115,53 @@ func TestBindingTargetProjectClaim(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestBindingTargetProjectConvergesRetainedLedger(t *testing.T) {
+	if testing.Short() {
+		t.Skip("requires PostgreSQL 16")
+	}
+	r, c := targetProjectChangesFixture(t, false, false)
+	base := context.WithoutCancel(r.ctx)
+	require.NoError(t, bindingStageEngine(t, r, nil).SweepBinding(r.ctx, c.id))
+	assertTargetProjectChangesLedger(t, r, c, c.subject, c.f.project)
+
+	// Keep the ACTIVE member and its correct contribution. Convergence
+	// must discover and revoke the extra tuple from the carrier ledger.
+	member := reconcile.MemberCoord{ObjectType: "iam.project", ObjectID: c.f.project}
+	stale := domain.MembershipTuple{User: "user:" + c.alternate, Relation: "v_get", Object: "project:" + c.f.project}
+	targetProjectChangeOne(t, r, `INSERT INTO kaname.access_binding_emitted_tuples
+		(binding_id,member_object_type,member_object_id,fga_user,relation,object,source)
+		VALUES($1,$2,$3,$4,$5,$6,'member')`, c.id, member.ObjectType, member.ObjectID, stale.User, stale.Relation, stale.Object)
+	require.True(t, ledgerHasTuple(t, r.ctx, r.runtime, c.id, stale.User, stale.Relation, stale.Object))
+
+	r = bindingFunctionalRequestRig(t, r, base)
+	queue, claim := claimVerificationTarget(t, r, c.id)
+	claim.Observation = &seed.BindingObservation{}
+	trace := &targetProjectBudgetTrace{}
+	engine := bindingStageEngine(t, r, trace)
+	require.NoError(t, engine.ConvergeBinding(seed.WithBindingClaim(r.ctx, claim), c.id))
+
+	require.Empty(t, trace.full)
+	require.Zero(t, trace.scans)
+	require.Equal(t, 1, trace.applies)
+	proposal := requireTargetProjectInventoryBudget(t, trace, 100000, 4096)
+	requireTargetProjectPair(t, c.f, c.id, trace.point[0])
+	require.True(t, proposal.Converge)
+	require.JSONEq(t, "[]", string(proposal.Coordinates[0].Commands))
+	var commands []reconcile.BindingCommand
+	require.NoError(t, json.Unmarshal(proposal.Coordinates[1].Commands, &commands))
+	require.Equal(t, []reconcile.BindingCommand{
+		{Kind: "forget", Binding: c.id, Rows: []reconcile.LedgerRow{{Member: member, Tuple: stale}}},
+		{Kind: "delete", Tuples: []domain.MembershipTuple{stale}},
+	}, commands)
+	require.Len(t, claim.Observation.Attempts, 1)
+	require.Equal(t, "target_v1", claim.Observation.Attempts[0].ProjectCensus)
+	require.Equal(t, new(2), claim.Observation.Attempts[0].ProjectCoordinates)
+
+	verificationFinishClaim(t, r, queue, claim)
+	assertTargetProjectChangesLedger(t, r, c, c.subject, c.f.project)
+	assertTargetProjectChangesRead(t, r, c.subject, c.f.project, true)
 }
 
 func targetProjectWindowEvidence(t *testing.T, r protocolRig, f targetProjectSQLFixture, claim seed.BindingClaim, subject string) {

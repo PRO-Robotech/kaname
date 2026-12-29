@@ -34,6 +34,8 @@ func TestBindingTargetProjectFallback(t *testing.T) {
 			invitationDeliveryGrantReadiness(t, origin)
 			f := seedTargetProjectSQLFixture(t, origin)
 			targetProjectPublishStructure(t, origin, f, "")
+			// Reuse the static model within this schema. Execute opens a fresh read snapshot.
+			read := newTargetProjectReader(t, origin)
 			base := context.WithoutCancel(origin.ctx)
 			for index, tc := range []struct {
 				name, status, old string
@@ -59,8 +61,8 @@ func TestBindingTargetProjectFallback(t *testing.T) {
 					case "other_verb":
 						rule.Verbs = []string{"get", "list"}
 					}
-					assertTargetProjectChangesRead(t, r, subject, f.project, false)
-					assertTargetProjectChangesRead(t, r, subject, f.foreignProject, false)
+					assertTargetProjectRead(t, r.ctx, read, subject, f.project, false)
+					assertTargetProjectRead(t, r.ctx, read, subject, f.foreignProject, false)
 					rules := domain.Rules{rule}
 					if tc.name == "capability" {
 						rules = append(rules, domain.Rule{Module: "iam", Resources: []string{"accessBinding"}, Verbs: []string{"create"}})
@@ -69,10 +71,10 @@ func TestBindingTargetProjectFallback(t *testing.T) {
 					if tc.old != "" {
 						insertTargetProjectHistory(t, r, string(id), subject, tc.old, tc.status)
 					}
-					assertTargetProjectChangesRead(t, r, subject, f.foreignProject, false)
+					assertTargetProjectRead(t, r.ctx, read, subject, f.foreignProject, false)
 					// The live decision can already use the new canonical binding.
 					// No materialized object contribution exists until the sweep.
-					assertTargetProjectChangesRead(t, r, subject, f.project, tc.grant)
+					assertTargetProjectRead(t, r.ctx, read, subject, f.project, tc.grant)
 					require.False(t, ledgerHasTuple(t, r.ctx, r.runtime, id, "user:"+subject, "v_get", "project:"+f.project))
 					queue, claim := claimVerificationTarget(t, r, id)
 					claim.Observation = &seed.BindingObservation{}
@@ -102,8 +104,8 @@ func TestBindingTargetProjectFallback(t *testing.T) {
           (SELECT count(*) FROM ONLY kaname.access_binding_emitted_tuples WHERE binding_id=$1 AND member_object_id=$2 AND member_object_type<>'')`, id, tc.old).Scan(&out.Members, &out.Contributions, &out.RetainedMembers, &out.RetainedLedger))
 					out.Granted = ledgerHasTuple(t, r.ctx, r.runtime, id, "user:"+subject, "v_get", "project:"+f.project)
 					require.Equal(t, tc.grant, out.Granted)
-					assertTargetProjectChangesRead(t, r, subject, f.project, tc.grant)
-					assertTargetProjectChangesRead(t, r, subject, f.foreignProject, false)
+					assertTargetProjectRead(t, r.ctx, read, subject, f.project, tc.grant)
+					assertTargetProjectRead(t, r.ctx, read, subject, f.foreignProject, false)
 					require.Zero(t, out.RetainedMembers)
 					// A historical receipt alone has no active member to revoke. The
 					// full 212 verifier permits no new delete command in this case.

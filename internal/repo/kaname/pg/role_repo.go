@@ -65,7 +65,11 @@ func rulesFromJSON(raw []byte) (domain.Rules, error) {
 }
 
 func (r *roleReader) Get(ctx context.Context, id domain.RoleID) (domain.Role, error) {
-	out, version, err := r.GetWithVersion(ctx, id)
+	return r.get(ctx, id, "roles")
+}
+
+func (r *roleReader) get(ctx context.Context, id domain.RoleID, table string) (domain.Role, error) {
+	out, version, err := r.getWithVersion(ctx, id, table)
 	out.ResourceVersion = version
 	return out, err
 }
@@ -77,9 +81,13 @@ func (r *roleReader) Get(ctx context.Context, id domain.RoleID) (domain.Role, er
 // roleCols — scanRoleWithVersion prepends the xmin slot to the SAME destination
 // list every other roleCols reader uses.
 func (r *roleReader) GetWithVersion(ctx context.Context, id domain.RoleID) (domain.Role, string, error) {
+	return r.getWithVersion(ctx, id, "roles")
+}
+
+func (r *roleReader) getWithVersion(ctx context.Context, id domain.RoleID, table string) (domain.Role, string, error) {
 	var version string
 	row := r.tx.QueryRow(ctx,
-		fmt.Sprintf(`SELECT xmin::text, %s FROM roles WHERE id = $1`+r.view.and(activeRole), roleCols), string(id))
+		fmt.Sprintf(`SELECT xmin::text, %s FROM %s WHERE id = $1`+r.view.and(activeRole), roleCols, table), string(id))
 	out, err := scanRoleWithVersion(row, &version)
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {

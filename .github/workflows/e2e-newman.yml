@@ -2617,6 +2617,7 @@ jobs:
                  TestBindingEmptyAccountMigrationReceiptAndRealWrite
                  TestBindingEmptyAccountReceiptWaitAndTakeover
                  TestBindingEmptyAccountRegisteredOwner TestBindingEmptyAccountFullTakeover
+                 TestBindingEmptyAccountSweepAfterPreparedWriteOnSameBackend
                  TestBindingEmptyAccountExpiresWhileWaitingForReceipt
                  TestBindingEmptyAccountFinalizeIsAtomicInSavepoint TestBindingEmptyAccountP8RepairsMissingTuple
                  TestBindingStageCleanupWriter TestBindingStageCleanupSavepoint
@@ -2769,6 +2770,8 @@ jobs:
             TestBindingVerificationLockedSuffix
             TestBindingVerificationLostLease
             TestBindingVerificationMigrationDrift
+            TestHistoricalMigrationBaselineEligibility
+            TestHistoricalMigrationBaselineIsolation
             TestBindingInviteConfirmationMigrationErrors
             TestBindingAccountCreateConcurrentJournalRead
             TestBindingAccountCreateMigrationRoundTrip
@@ -2790,6 +2793,7 @@ jobs:
             TestBindingVerificationRefusesUnprovenInterval
             TestBindingVerificationSharedBudget
             TestBindingProjectAdmissionProtocol
+            TestBindingDecisionReusesRoleOnlyWithinDiscoverySnapshot
             TestOrdinaryInviteSharedActiveRecipients
             TestBindingVerificationMigrationErrors
             TestBindingAccountCreateMigrationErrors
@@ -2815,6 +2819,7 @@ jobs:
             TestBindingTargetProjectChangesCommitReply
             TestBindingTargetProjectChangesInactive
             TestBindingTargetProjectClaim
+            TestBindingTargetProjectConvergesRetainedLedger
             TestBindingTargetProjectEligibility
             TestBindingTargetProjectEmptyCensus
             TestBindingTargetProjectFailure
@@ -2908,7 +2913,9 @@ jobs:
           require_subtests TestOrdinaryInviteSharedActiveRecipients Gen1 Gen1/recipient-1 Gen1/recipient-2 FULL FULL/recipient-1 FULL/recipient-2
           require_subtests TestBindingProjectAdmissionProtocol clean_seed Gen1 Gen1/ArmAnchor Gen1/ArmAnchor/sample-1 \
             Gen1/ArmNames Gen1/ArmNames/sample-1 FULL FULL/ArmAnchor FULL/ArmAnchor/sample-1 \
-            FULL/ArmNames FULL/ArmNames/sample-1
+            FULL/ArmNames FULL/ArmNames/sample-1 Gen1/RoleChangesAfterDiscovery FULL/RoleChangesAfterDiscovery
+          require_subtests TestBindingDecisionReusesRoleOnlyWithinDiscoverySnapshot account system project
+          require_subtests TestHistoricalMigrationBaselineIsolation isolated-clones
           require_subtests TestBindingTargetProjectEligibility scope anchor account status revocation delegation \
             relation issuer wide no_target many_targets other_type empty wildcard bad_name no_subject subjects \
             class empty_subject all_users subject_id role_id owner state empty_rules two_rules module resources \
@@ -2921,7 +2928,7 @@ jobs:
           require_subtests TestBindingTargetProjectFailure entry helper present partial missing_projection \
             different_function routine code context cancel rollback_failed
           require_subtests TestBindingTargetProjectSQLCapture anchor anchor/first anchor/steady names names/first \
-            names/steady anchor/first/rejected anchor/first/missing_object anchor/first/ledger_without_member
+            names/steady anchor/first/rejected anchor/first/missing_object anchor/first/ledger_without_member anchor/retained
           require_subtests TestBindingTargetProjectSQLMigration down up gen1 gen1/down gen1/up
           require_subtests TestBindingTargetProjectClaim anchor anchor/first anchor/steady names names/first \
             names/steady
@@ -2981,7 +2988,7 @@ jobs:
           for scope in project account; do
             require_subtests TestBindingDeltaCapabilityBudget "$scope" "$scope/exact" "$scope/one_row_short"
           done
-          require_subtests TestBindingDeltaCapabilityBudget empty-account empty-account/exact empty-account/one_row_short empty-account/one_read_short
+          require_subtests TestBindingDeltaCapabilityBudget empty-account empty-account/exact empty-account/one_row_short empty-account/one_read_short empty-account/retained_storage
           require_subtests TestBindingAccountCreateJournalContention table-share advisory-slot \
             advisory-slot/occupied advisory-slot/free
           require_subtests TestBindingInviteConfirmationProducer completed_activation rollback_and_retry \

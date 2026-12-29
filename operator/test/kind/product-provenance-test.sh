@@ -164,6 +164,20 @@ done
   installation_json=$(jq -c --arg text "$fixture_message" '(.status.conditions[] | select(.type=="Ready") | .reason)=$text' <<< "$installation_json")
   expect_failure 'Reject arbitrary status reasons without displaying them' Ready
   grep -Fq '"type":"Ready","status":"False","reason":"unrecognized","observedGeneration":13' "$stderr"
+  for mode in version_conflict different_images deleting timeout already_exists unknown; do
+    case "$mode" in
+      version_conflict) message="$fixture_message the object has been modified" ;;
+      different_images) message='ready replicas are running different image digests' ;;
+      deleting) message='resource is being deleted' ;;
+      timeout) message="context deadline exceeded $fixture_message" ;;
+      already_exists) message="$fixture_message already exists" ;;
+      unknown) message="$fixture_message" ;;
+    esac
+    installation_json=$(jq -c --arg msg "$message" '(.status.conditions[] | select(.type=="Ready")) |=
+      (.reason="RolloutFailed" | .message=$msg)' <<< "$installation_json")
+    expect_failure "Rollout failure $mode is terminal and sanitized" Ready
+    grep -Fq "\"rollout_failure\":\"$mode\"" "$stderr"
+  done
 )
 
 expect_installation_failure 'Job in installation inventory' inventory-job \

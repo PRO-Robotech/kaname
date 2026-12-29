@@ -6,6 +6,7 @@ package pg_test
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
 	"sync"
@@ -19,6 +20,7 @@ import (
 	ab "github.com/PRO-Robotech/kaname/internal/repo/kaname/access_binding"
 	kanamepg "github.com/PRO-Robotech/kaname/internal/repo/kaname/pg"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/stretchr/testify/require"
 )
 
@@ -75,12 +77,15 @@ type bindingProjectAdmissionEvent struct {
 	ok, coordinates bool
 	binding         string
 	profile         bindingProjectSQLCategory
+	roleQuery       string
+	sqlState        string
 }
 
 type bindingProjectAdmissionSample struct {
-	mu          sync.Mutex
-	events      []bindingProjectAdmissionEvent
-	operationTx map[uint32]string
+	mu            sync.Mutex
+	events        []bindingProjectAdmissionEvent
+	operationTx   map[uint32]string
+	beforeCheckRC func()
 }
 
 func newBindingProjectAdmissionSample() *bindingProjectAdmissionSample {
@@ -146,6 +151,11 @@ func (tr *bindingProjectAdmissionTrace) TraceQueryStart(ctx context.Context, con
 			event.label = "begin-rr"
 		case q.SQL == "begin isolation level read committed":
 			event.label = "begin-rc"
+			if event.lane == "check" && sample.beforeCheckRC != nil {
+				change := sample.beforeCheckRC
+				sample.beforeCheckRC = nil
+				change()
+			}
 		case strings.HasPrefix(q.SQL, "SELECT kaname.authority_protocol_enter_full_v2("):
 			event.label = "authority_protocol_enter_full_v2"
 		case strings.HasPrefix(q.SQL, "SELECT kaname.authority_protocol_enter_full_v3("):
@@ -156,6 +166,12 @@ func (tr *bindingProjectAdmissionTrace) TraceQueryStart(ctx context.Context, con
 			event.label = "finalize-decision"
 		case strings.Contains(q.SQL, "SET execution_effect='applied'") || strings.HasPrefix(q.SQL, "SELECT kaname.record_operation_effect_v1("):
 			event.label = "record-effect"
+		case strings.Contains(q.SQL, "FROM kaname.roles WHERE id = $1"):
+			event.roleQuery = "qualified"
+		case strings.Contains(q.SQL, "FROM roles WHERE id = $1"):
+			event.roleQuery = "unqualified"
+		case strings.HasPrefix(q.SQL, "SELECT r.id,coalesce(kaname.authority_protocol_row_account('roles',to_jsonb(r))"):
+			event.roleQuery = "census"
 		}
 	}
 	// Include unlabeled commands inside an explicit transaction. Idle
@@ -175,6 +191,12 @@ func (*bindingProjectAdmissionTrace) TraceQueryEnd(ctx context.Context, _ *pgx.C
 	}
 	s, event := query.sample, query.event
 	event.end, event.ok = time.Now(), q.Err == nil
+	if event.lane != "" && q.Err != nil {
+		var sqlErr *pgconn.PgError
+		if errors.As(q.Err, &sqlErr) {
+			event.sqlState = sqlErr.Code
+		}
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	switch event.label {
@@ -194,8 +216,74 @@ func (*bindingProjectAdmissionTrace) TraceQueryEnd(ctx context.Context, _ *pgx.C
 	s.events = append(s.events, event)
 }
 
+func (s *bindingProjectAdmissionSample) checkRoleDiscoveries(t *testing.T, checkAttempts int) {
+	t.Helper()
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, lane := range []string{"check", "write"} {
+		want := 1
+		if lane == "check" {
+			want = checkAttempts
+		}
+		var reads []string
+		var inSnapshot bool
+		var snapshots int
+		for _, event := range s.events {
+			if event.lane != lane {
+				continue
+			}
+			switch {
+			case event.label == "begin-rr":
+				require.False(t, inSnapshot, "%s began another RR before closing discovery", lane)
+				require.True(t, event.ok, "%s opened discovery", lane)
+				inSnapshot = true
+				reads = nil
+			case inSnapshot && event.label == "commit":
+				require.True(t, event.ok, "%s committed discovery", lane)
+				require.Equal(t, []string{"qualified"}, reads, "%s discovery %d reused its sole role read", lane, snapshots+1)
+				inSnapshot = false
+				snapshots++
+			case inSnapshot && event.roleQuery != "":
+				require.True(t, event.ok, "%s successfully read role data", lane)
+				reads = append(reads, event.roleQuery)
+			}
+		}
+		require.False(t, inSnapshot, "%s closed every discovery snapshot", lane)
+		require.Equal(t, want, snapshots, "%s discovery snapshots", lane)
+	}
+}
+
+func (s *bindingProjectAdmissionSample) checkRoleChangeRetry(t *testing.T, entry string) {
+	t.Helper()
+	s.checkRoleDiscoveries(t, 2)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	var phases, conflicts []string
+	for _, event := range s.events {
+		if event.lane != "check" {
+			continue
+		}
+		if event.sqlState != "" {
+			conflicts = append(conflicts, event.sqlState)
+		}
+		switch event.label {
+		case "begin-rr", "commit", "begin-rc", "rollback", "finalize-decision":
+			require.True(t, event.ok)
+			phases = append(phases, event.label)
+		}
+		if event.label == entry {
+			require.True(t, event.ok, "signed entry inside the selected writer profile")
+		}
+	}
+	require.Equal(t, []string{"40001"}, conflicts, "the changed role rejects the first discovery")
+	require.Equal(t, []string{"begin-rr", "commit", "begin-rc", "rollback",
+		"begin-rr", "commit", "begin-rc", "finalize-decision", "rollback"}, phases,
+		"the stale attempt rolls back before finalization and fresh discovery")
+}
+
 func (s *bindingProjectAdmissionSample) check(t *testing.T, entry, binding string, start, accepted, terminalSeen, grantDone time.Time, visibility bindingProjectAdmissionVisibility) {
 	t.Helper()
+	s.checkRoleDiscoveries(t, 1)
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	lanes := map[string][]bindingProjectAdmissionEvent{}

@@ -6,6 +6,7 @@
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
+from http.client import HTTPException
 from importlib.util import module_from_spec, spec_from_file_location
 from itertools import islice
 import math
@@ -39,7 +40,15 @@ BINDING_TYPE = "type.googleapis.com/kaname.cloud.iam.v1.AccessBinding"
 PROTO_TIMESTAMP = re.compile(
     r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(?:\.(?:[0-9]{3}){1,3})?Z"
 )
+P12_REVOKE_RPC_FAILURES = {
+    8: "revoke_resource_exhausted",
+    10: "revoke_aborted",
+    14: "revoke_unavailable",
+}
 P12_CLEANUP_FAILURES = frozenset({
+    *P12_REVOKE_RPC_FAILURES.values(),
+    "revoke_accept_http", "revoke_poll_http", "revoke_serialization_conflict", "revoke_transport",
+    "revoke_lock_timeout",
     "invalid_input", "active_binding_read", "active_binding_mismatch", "revoke_operation", "revoke_receipt",
     "revoked_binding_read", "revoked_binding_mismatch", "role_not_empty", "role_list", "owner_project",
     "recipient_project", "authorization", "deadline",
@@ -73,7 +82,10 @@ class P12CleanupError(FixtureError):
             "unresolved_slots": unresolved,
             "unverified_roles": roles,
             "unverified_pairs": pairs,
-            "failures": {key: failures[key] for key in sorted(P12_CLEANUP_FAILURES) if key in failures},
+            "failures": {
+                key: failures[key] for key in sorted(P12_CLEANUP_FAILURES)
+                if type(failures.get(key)) is int and failures[key] >= 0
+            },
         }
         authorization = "checked" if authorized else "unverified"
         super().__init__(
@@ -306,9 +318,10 @@ def _remaining_setup(deadline):
 class _PacedFront:
     """Bound setup and cleanup traffic without pacing the measured front."""
 
-    def __init__(self, front, deadline):
+    def __init__(self, front, deadline, *, cleanup_accounts=()):
         self.front = front
         self.deadline = deadline
+        self.cleanup_locks = {account: Lock() for account in set(cleanup_accounts)}
         self.next_request = {}
         self.lock = Lock()
 
@@ -762,6 +775,20 @@ def _p12_binding_matches(row, entry, binding, *, status="ACTIVE"):
     return True
 
 
+def _p12_revoke_failure(error):
+    # An HTTP rejection belongs to its request stage. Only a valid HTTP
+    # exchange can expose a terminal RPC status from the operation receipt.
+    if error.accept_http is not None and error.accept_http != 200:
+        return "revoke_accept_http"
+    if error.accept_http == 200 and error.poll_http is not None and error.poll_http != 200:
+        return "revoke_poll_http"
+    if error.accept_http == error.poll_http == 200:
+        if error.rpc_status == 10 and error.serialization_conflict is True:
+            return "revoke_serialization_conflict"
+        return P12_REVOKE_RPC_FAILURES.get(error.rpc_status, "revoke_operation")
+    return "revoke_operation"
+
+
 def _p12_revoke(front, entry, binding, deadline):
     # A stalled operation must not consume the time reserved for later IDs.
     deadline = min(deadline, time.monotonic() + SETUP_TIMEOUT)
@@ -774,7 +801,19 @@ def _p12_revoke(front, entry, binding, deadline):
             return "active_binding_mismatch"
 
         stage = "revoke_operation"
-        _, reply = rights.operation(front, "POST", path + ":revoke", owner, {}, deadline)
+        # Keep the POST and its receipt polls exclusive to this account.
+        lock = front.cleanup_locks[entry["account_id"]]
+        remaining = deadline - time.monotonic()
+        if remaining <= 0 or not lock.acquire(timeout=remaining):
+            return "revoke_lock_timeout"
+        try:
+            _, reply = rights.operation(front, "POST", path + ":revoke", owner, {}, deadline)
+        except rights.OperationFailed as error:
+            return _p12_revoke_failure(error)
+        except (OSError, HTTPException):
+            return "revoke_transport"
+        finally:
+            lock.release()
         stage = "revoke_receipt"
         empty = reply in ({"@type": EMPTY_TYPE}, {"@type": EMPTY_TYPE, "value": {}})
         if not empty and (reply.get("@type") != BINDING_TYPE or reply.keys() - BINDING_FIELDS - {"@type"}
@@ -817,7 +856,7 @@ def cleanup_p12(front, entries, binding_ids, *, unsettled=(), timeout=P12_CLEANU
     except Exception:
         raise P12CleanupError(0, 0, 0, 0, 0, {"invalid_input": 1}) from None
 
-    paced = _PacedFront(front, deadline)
+    paced = _PacedFront(front, deadline, cleanup_accounts=(entry["account_id"] for entry in entries))
     users = {
         entry[f"{actor}_id"]: entry[f"{actor}_token"] for entry in entries for actor in ("owner", "reader")
     }

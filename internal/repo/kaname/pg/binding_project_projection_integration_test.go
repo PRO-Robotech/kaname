@@ -237,8 +237,8 @@ func (f projectProjectionFixture) checkV4Conflicts(t *testing.T, pass int) {
 		r := f.request(t)
 		verificationAssertUnapplied(t, r, claim)
 		members, audits := bindingRejectionEffects(t, r, f.binding)
-		require.ElementsMatch(t, initialMembers, members)
-		require.ElementsMatch(t, initialAudits, audits)
+		requireOriginalBindingMultiset(t, "rejected binding members and row versions", initialMembers, members)
+		requireOriginalBindingAudits(t, initialAudits, audits)
 		if i == 2 {
 			delta := f.registerAndConfirm(t, pass)
 			projects = append(projects, delta.project)
@@ -266,8 +266,8 @@ func (f projectProjectionFixture) checkV4Conflicts(t *testing.T, pass int) {
 	r = f.request(t)
 	verificationAssertUnapplied(t, r, claim)
 	members, audits := bindingRejectionEffects(t, r, f.binding)
-	require.ElementsMatch(t, initialMembers, members)
-	require.ElementsMatch(t, initialAudits, audits)
+	requireOriginalBindingMultiset(t, "rejected binding members and row versions", initialMembers, members)
+	requireOriginalBindingAudits(t, initialAudits, audits)
 	f.requireRights(t, r, projects...)
 
 	outcome, err := queue.AcknowledgeBinding(r.ctx, claim, seed.BindingConvergeOutcomeFailed)
@@ -330,8 +330,8 @@ func (f projectProjectionFixture) checkContinuation(t *testing.T, pass int) {
 	f.requireRights(t, f.request(t), projects...)
 	verificationAssertUnapplied(t, f.request(t), claim)
 	members, audits := bindingRejectionEffects(t, f.request(t), f.binding)
-	require.ElementsMatch(t, prior, members)
-	require.ElementsMatch(t, priorAudits, audits)
+	requireOriginalBindingMultiset(t, "rejected binding members and row versions", prior, members)
+	requireOriginalBindingAudits(t, priorAudits, audits)
 
 	close(gate.resume)
 	sweep.finish(t, 1, 1, "")

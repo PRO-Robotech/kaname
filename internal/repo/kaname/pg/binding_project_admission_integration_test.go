@@ -67,16 +67,16 @@ func TestBindingProjectAdmissionProtocol(t *testing.T) {
 		kac127SeedUserAndAccount(t, ctx, admin, "unexpected-identity")
 		check(false)
 	})
-	runBindingProjectAdmission(t, 1)
+	runBindingProjectAdmission(t, 1, true)
 }
 
 // Collect a first sample and three repetitions for each profile on the same
 // fixture. Each repetition creates a new binding and follows it through revoke.
 func TestBindingProjectAdmissionRoute213Timing(t *testing.T) {
-	runBindingProjectAdmission(t, 4)
+	runBindingProjectAdmission(t, 4, false)
 }
 
-func runBindingProjectAdmission(t *testing.T, samples int) {
+func runBindingProjectAdmission(t *testing.T, samples int, checkRoleChange bool) {
 	t.Helper()
 	if testing.Short() {
 		t.Skip("requires PostgreSQL 16")
@@ -107,6 +107,11 @@ func runBindingProjectAdmission(t *testing.T, samples int) {
 							fixture.exercise(t, arm.selector, profile.entry, sample == 0)
 						})
 					}
+				})
+			}
+			if checkRoleChange {
+				t.Run("RoleChangesAfterDiscovery", func(t *testing.T) {
+					fixture.exerciseRoleChange(t, profile.entry)
 				})
 			}
 		})
@@ -256,6 +261,7 @@ type bindingProjectAdmission struct {
 	roles            map[string]domain.RoleID
 	ops              *kanamepg.OperationRepo
 	handler          *bindingapp.Handler
+	updateRole       *roleapp.UpdateRoleUseCase
 	projects         *projectapp.GetProjectUseCase
 	trace            *bindingProjectAdmissionTrace
 }
@@ -404,13 +410,17 @@ func newBindingProjectAdmission(t *testing.T, contract int) bindingProjectAdmiss
 		WithRelationStore(door, logger).WithRelationQueries(door)
 	handler := bindingapp.NewHandler(create, nil, getBinding, nil, nil, nil, nil).WithRevoke(revoke)
 	handler.EnableBindingTiming()
+	updateRole := roleapp.NewUpdateRoleUseCase(r.repo, ops, source).
+		WithRoleAuthorityWriter(writers).WithRoleUpdateAuthorityAdmission(writers).
+		WithTupleReconciler(bindingapp.NewRoleTupleReconciler())
 	return bindingProjectAdmission{
 		records: sink.records,
 		rig:     r, owner: ownerCtx, reader: readerCtx, account: string(account), project: project,
 		author:    string(owner.View.User.ID),
 		recipient: reader.View.User.ID, roles: roles, ops: ops, trace: trace,
-		handler:  handler,
-		projects: projectapp.NewGetProjectUseCase(primary.PublicViews(r.repo)).WithRelationStore(primary),
+		handler:    handler,
+		updateRole: updateRole,
+		projects:   projectapp.NewGetProjectUseCase(primary.PublicViews(r.repo)).WithRelationStore(primary),
 	}
 }
 
@@ -507,6 +517,74 @@ func (f bindingProjectAdmission) checkCreationCensus(t *testing.T, arm, binding,
 	require.NoError(t, tx.Commit(f.rig.ctx))
 }
 
+func (f bindingProjectAdmission) projectGrantRequest(arm string) *iamv1.CreateAccessBindingRequest {
+	return &iamv1.CreateAccessBindingRequest{
+		ScopeType: "iam.account", ScopeId: f.account, RoleId: string(f.roles[arm]),
+		Subjects: []*iamv1.Subject{{Type: iamv1.SubjectType_SUBJECT_TYPE_USER, Id: string(f.recipient)}},
+		Target: &iamv1.AccessTarget{Target: &iamv1.AccessTarget_Resources{Resources: &iamv1.AccessTargetResources{
+			Resources: []*iamv1.ResourceRef{{Type: "iam.project", Id: f.project}},
+		}}},
+	}
+}
+
+func (f bindingProjectAdmission) exerciseRoleChange(t *testing.T, entry string) {
+	t.Helper()
+	owner, cancelOwner := context.WithTimeout(f.owner, 30*time.Second)
+	defer cancelOwner()
+	reader, cancelReader := context.WithTimeout(f.reader, 30*time.Second)
+	defer cancelReader()
+	project := domain.ProjectID(f.project)
+	_, err := f.projects.Execute(reader, project)
+	require.Equal(t, codes.NotFound, status.Code(err), "reader denied before grant")
+
+	forward := &bindingProjectAdmissionForwardResult{finished: make(chan struct{})}
+	owner = context.WithValue(owner, bindingProjectAdmissionForwardKey{}, forward)
+	trace := newBindingProjectAdmissionSample()
+	trace.beforeCheckRC = func() {
+		// The first RR has committed, and pgx has yet to send BEGIN RC.
+		// Commit the role update on another connection before releasing it.
+		op, err := f.updateRole.Execute(owner, roleapp.UpdateRoleInput{
+			ID: f.roles["anchor"], UpdateMask: []string{"rules"},
+			Rules: domain.Rules{{Module: "iam", Resources: []string{"project"}, Verbs: []string{"update"}}},
+		})
+		bindingProjectAdmissionOK(t, "admit role change", err)
+		bindingProjectAdmissionWait(t, owner, f.ops, op.ID)
+	}
+	f.trace.active.Store(trace)
+	defer f.trace.active.Store(nil)
+
+	op, err := f.handler.Create(owner, f.projectGrantRequest("anchor"))
+	bindingProjectAdmissionOK(t, "admit binding with changed role", err)
+	var proposed iamv1.CreateAccessBindingMetadata
+	require.NoError(t, op.GetMetadata().UnmarshalTo(&proposed))
+	id := proposed.GetAccessBindingId()
+	require.NotEmpty(t, id)
+	t.Cleanup(func() { f.cleanupGrant(t, id) })
+	bindingProjectAdmissionWait(t, owner, f.ops, op.GetId())
+	stored, err := f.ops.Get(owner, op.GetId())
+	bindingProjectAdmissionOK(t, "read effect for binding with changed role", err)
+	requireBindingOperationApplied(t, f.rig, stored, id)
+	select {
+	case <-forward.finished:
+		bindingProjectAdmissionOK(t, "reconcile binding with changed role", forward.grantErr)
+		bindingProjectAdmissionOK(t, "reconcile binding object", forward.objectErr)
+		require.Equal(t, id, forward.id)
+	case <-owner.Done():
+		t.Fatal("reconciliation of binding with changed role did not finish")
+	}
+
+	var contribution []string
+	bindingProjectAdmissionOK(t, "read the changed role's project contribution", f.rig.runtime.QueryRow(owner, `
+		SELECT ARRAY(SELECT relation FROM ONLY kaname.access_binding_emitted_tuples
+		WHERE binding_id=$1 AND source='member' AND fga_user=$2 AND object=$3 ORDER BY relation)`,
+		id, "user:"+string(f.recipient), "project:"+f.project).Scan(&contribution))
+	// An update rule also materializes the editor tier. Project.Get uses v_get.
+	require.Equal(t, []string{"editor", "v_update"}, contribution, "binding materializes the new rule")
+	_, err = f.projects.Execute(reader, project)
+	require.Equal(t, codes.NotFound, status.Code(err), "binding does not grant the previous Project.Get")
+	trace.checkRoleChangeRetry(t, entry)
+}
+
 func (f bindingProjectAdmission) exercise(t *testing.T, arm, entry string, first bool) {
 	t.Helper()
 	owner, cancelOwner := context.WithTimeout(f.owner, 30*time.Second)
@@ -522,13 +600,7 @@ func (f bindingProjectAdmission) exercise(t *testing.T, arm, entry string, first
 		f.checkCreationCensus(t, arm, "", "")
 	}
 
-	req := &iamv1.CreateAccessBindingRequest{
-		ScopeType: "iam.account", ScopeId: f.account, RoleId: string(f.roles[arm]),
-		Subjects: []*iamv1.Subject{{Type: iamv1.SubjectType_SUBJECT_TYPE_USER, Id: string(f.recipient)}},
-		Target: &iamv1.AccessTarget{Target: &iamv1.AccessTarget_Resources{Resources: &iamv1.AccessTargetResources{
-			Resources: []*iamv1.ResourceRef{{Type: "iam.project", Id: f.project}},
-		}}},
-	}
+	req := f.projectGrantRequest(arm)
 	forward := &bindingProjectAdmissionForwardResult{finished: make(chan struct{})}
 	owner = context.WithValue(owner, bindingProjectAdmissionForwardKey{}, forward)
 	trace := newBindingProjectAdmissionSample()

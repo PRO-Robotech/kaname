@@ -14,6 +14,8 @@ import (
 	"time"
 
 	"github.com/PRO-Robotech/corelib/ids"
+	"github.com/PRO-Robotech/corelib/operations"
+	groupapp "github.com/PRO-Robotech/kaname/internal/apps/kaname/api/group"
 	"github.com/PRO-Robotech/kaname/internal/apps/kaname/api/registration"
 	"github.com/PRO-Robotech/kaname/internal/apps/kaname/seed"
 	"github.com/PRO-Robotech/kaname/internal/domain"
@@ -21,6 +23,7 @@ import (
 	kanamepg "github.com/PRO-Robotech/kaname/internal/repo/kaname/pg"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/pressly/goose/v3"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -407,6 +410,82 @@ func TestBindingEmptyAccountRegisteredOwner(t *testing.T) {
 	verifyEmptyAccountCommitted(t, r, claim, claim.Generation)
 	require.Len(t, claim.Observation.Attempts, 1)
 	require.Nil(t, claim.Observation.Attempts[0].Staged.RRCommandSpool)
+	require.True(t, claim.Observation.Attempts[0].EmptyAccount)
+}
+
+func TestBindingEmptyAccountSweepAfterPreparedWriteOnSameBackend(t *testing.T) {
+	r := writerProtocolRig(t)
+	id, user := emptyAccountFixture(t, r)
+	group, actor, member := membershipFixture(t, r)
+	require.NoError(t, bindingStageEngine(t, r, nil).ConvergeBinding(r.ctx, id))
+
+	trace := &bindingEmptyAccountTrace{}
+	config := r.runtime.Config()
+	config.MaxConns = 1
+	config.MinConns = 0
+	config.ConnConfig.Tracer = trace
+	pool, err := pgxpool.NewWithConfig(r.ctx, config)
+	require.NoError(t, err)
+	t.Cleanup(pool.Close)
+	r.runtime, r.repo = pool, kanamepg.New(pool, nil)
+	full, contract := fullContractActivate(t, r)
+	r.repo = full
+	r.ctx = contract.Context(r.ctx)
+	writers, err := kanamepg.NewGrantPolicyWriters(r.ctx, full, r.bundle)
+	require.NoError(t, err)
+	ops := operations.NewRepo(r.runtime, "kaname")
+	add := groupapp.NewAddMemberUseCase(full, ops).
+		WithGroupAdditionAuthorityWriter(writers).
+		WithGroupAdditionAuthorityAdmission(writers)
+	op, err := add.Execute(declarerCtx(r.ctx, actor), groupapp.AddMemberInput{
+		GroupID: group.ID, MemberType: domain.SubjectTypeServiceAccount, MemberID: domain.SubjectID(member),
+	})
+	require.NoError(t, err)
+	require.Nil(t, awaitOperation(t, r.ctx, ops, op.ID).Error)
+	membershipCounts(t, r, string(group.ID), "service_account:"+member, 1)
+
+	var backend uint32
+	var program, effects bool
+	require.NoError(t, r.runtime.QueryRow(r.ctx, `SELECT pg_backend_pid(),
+		pg_catalog.to_regclass('pg_temp.kaname_authority_sequence_program') IS NOT NULL,
+		pg_catalog.to_regclass('pg_temp.kaname_authority_sequence_effects') IS NOT NULL`).Scan(&backend, &program, &effects))
+	require.True(t, program && effects, "the committed group operation leaves reusable sequence storage")
+	*trace = bindingEmptyAccountTrace{checkStorage: func(ctx context.Context, conn *pgx.Conn) {
+		require.Equal(t, backend, conn.PgConn().PID())
+		checkBindingSpoolStorage(t, true)(ctx, conn)
+	}}
+	engine := bindingStageEngine(t, r, nil)
+	queue := kanamepg.NewBindingWorkQueue(r.runtime, "empty-account-after-prepared-write")
+	claim := emptyAccountClaim(t, r, queue, id, 1)
+	require.NoError(t, engine.SweepBinding(seed.WithBindingClaim(r.ctx, claim), id))
+	require.Equal(t, bindingEmptyAccountTrace{spoolReads: 4, preflight: 1, finalized: 1}, *trace)
+	checkBackend := func() {
+		t.Helper()
+		var pid uint32
+		var clean bool
+		require.NoError(t, r.runtime.QueryRow(r.ctx, `SELECT pg_backend_pid(),
+			pg_catalog.to_regclass('pg_temp.kaname_sequence_expectation') IS NULL
+			AND pg_catalog.to_regclass('pg_temp.kaname_authority_sequence_program') IS NULL
+			AND pg_catalog.to_regclass('pg_temp.kaname_authority_sequence_effects') IS NULL`).Scan(&pid, &clean))
+		require.Equal(t, backend, pid)
+		require.True(t, clean)
+	}
+	checkBackend()
+	verifyEmptyAccountCommitted(t, r, claim, 1)
+	require.Len(t, claim.Observation.Attempts, 1)
+	require.False(t, claim.Observation.Attempts[0].EmptyAccount)
+	require.True(t, ledgerHasTuple(t, r.ctx, r.runtime, id, "user:"+user, "v_get", "account:"+r.a))
+	ok, err := queue.FinishBinding(r.ctx, claim, seed.BindingConvergeOutcomeConverged)
+	require.NoError(t, err)
+	require.True(t, ok)
+
+	*trace = bindingEmptyAccountTrace{}
+	claim = emptyAccountClaim(t, r, queue, id, 2)
+	require.NoError(t, engine.SweepBinding(seed.WithBindingClaim(r.ctx, claim), id))
+	require.Equal(t, bindingEmptyAccountTrace{verify: 1, receipt: 1, spoolReads: 2}, *trace)
+	checkBackend()
+	verifyEmptyAccountCommitted(t, r, claim, 2)
+	require.Len(t, claim.Observation.Attempts, 1)
 	require.True(t, claim.Observation.Attempts[0].EmptyAccount)
 }
 

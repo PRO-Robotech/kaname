@@ -196,6 +196,7 @@ func targetProjectProposal(t *testing.T, r protocolRig, tx pgx.Tx, control pgx.T
 		source := targetProjectSQLSource{Kind: dependency.kind, Type: "iam.user", ID: dependency.id}
 		require.NoError(t, tx.QueryRow(r.ctx, dependency.query, dependency.id).Scan(&source.States))
 		require.NotEmpty(t, source.States)
+		slices.Sort(source.States)
 		point.Sources = append(point.Sources, source)
 	}
 	return point
@@ -245,7 +246,11 @@ func TestBindingTargetProjectSQLCapture(t *testing.T) {
 				binding).Scan(&materialized))
 			require.Zero(t, materialized)
 
-			for _, pass := range []string{"first", "steady"} {
+			passes := []string{"first", "steady"}
+			if arm == "anchor" {
+				passes = append(passes, "retained")
+			}
+			for _, pass := range passes {
 				t.Run(pass, func(t *testing.T) {
 					r := bindingFunctionalRequestRig(t, r, base)
 					down, err := provider.Down(r.ctx)
@@ -254,6 +259,13 @@ func TestBindingTargetProjectSQLCapture(t *testing.T) {
 					if pass == "steady" {
 						require.NoError(t, bindingStageEngine(t, r, nil).SweepBinding(r.ctx, binding))
 						require.True(t, ledgerHasTuple(t, r.ctx, r.runtime, binding, "user:"+subject, "v_get", "project:"+f.project))
+					}
+					if pass == "retained" {
+						insertTargetProjectHistory(t, r, string(binding), subject, f.project, "REJECTED")
+						// The account coordinate has no member for this ledger row.
+						targetProjectChangeOne(t, r, `INSERT INTO kaname.access_binding_emitted_tuples
+							(binding_id,member_object_type,member_object_id,fga_user,relation,object,source)
+							VALUES($1,'iam.account',$2,'user:'||$3::text,'v_get','account:'||$2::text,'member')`, binding, f.account, subject)
 					}
 					control := readTargetProjectControl(t, r, binding)
 					up, err := provider.UpByOne(r.ctx)
@@ -285,6 +297,27 @@ func TestBindingTargetProjectSQLCapture(t *testing.T) {
 					}
 					requireTargetProjectSQLRefusal(t, r, tx, wrong, "binding coordinate census incomplete")
 					require.NoError(t, tx.Rollback(r.ctx))
+
+					// Capture the production point program through the installed owner.
+					// Compare with the full compiler's ordinary per-coordinate SQL reads.
+					repo, trace := targetProjectBudgetRepository(t, r)
+					cost := kanamepg.ProbeBindingCapturedBudgetForTest(t, r.ctx, repo, r.bundle, binding)
+					require.Equal(t, 2, cost.Coordinates)
+					require.Empty(t, trace.full)
+					require.Len(t, trace.point, 1)
+					require.Equal(t, pointCost.rows, trace.captureRows-cost.AfterRRRows)
+					require.Equal(t, pointCost.reads, trace.captureReads-cost.AfterRRReads)
+					var actual targetProjectSQLProposal
+					require.NoError(t, json.Unmarshal(trace.point[0], &actual))
+					require.ElementsMatch(t, point.Sources, actual.Sources)
+					require.Len(t, actual.Coordinates, len(point.Coordinates))
+					for i, want := range point.Coordinates {
+						got := actual.Coordinates[i]
+						require.Equal(t, want.Type, got.Type)
+						require.Equal(t, want.ID, got.ID)
+						require.JSONEq(t, string(want.Desired), string(got.Desired))
+						require.JSONEq(t, string(want.Commands), string(got.Commands))
+					}
 					if arm == "anchor" && pass == "first" {
 						checkRetainedTargetProjectSQLCoordinates(t, r, point, f, subject)
 					}

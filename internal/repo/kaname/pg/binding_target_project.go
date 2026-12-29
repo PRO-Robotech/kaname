@@ -111,20 +111,20 @@ func targetProjectSelector(role domain.Role, rows []resourceSourceRow) (bool, er
 		stored.AccessLabels != nil && len(stored.AccessLabels) == 0, nil
 }
 
-func (s *bindingSequenceCapture) findTargetProject(ctx context.Context, store *bindingSnapshotStore, b domain.AccessBinding, role domain.Role) error {
+func (s *bindingSequenceCapture) findTargetProject(ctx context.Context, store *bindingSnapshotStore, b domain.AccessBinding, role domain.Role) (*bindingInventoryStore, error) {
 	if !bindingHasExplicitProjectTarget(b) {
-		return nil
+		return nil, nil
 	}
 	// Every explicit project target must observe an intact catalog in
 	// both phases. A role requiring a full scan can change on the next
 	// attempt and cannot substitute for evidence of a complete downgrade.
 	installed, err := s.targetProjectInstalled(ctx, s.parents.tx)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	s.targetCatalogChecked, s.targetCatalogInstalled = true, installed
 	if !installed || !eligibleTargetProject(b, role) {
-		return nil
+		return nil, nil
 	}
 	src := s.parents.source
 	// The materializing role has already been projected onto its stored
@@ -132,28 +132,28 @@ func (s *bindingSequenceCapture) findTargetProject(ctx context.Context, store *b
 	// The SQL verifier requires one rule in the original definition too.
 	rows := src.entries[resourceSourceKey{kind: resourceSourceRole, typ: "role", id: string(b.RoleID)}]
 	if len(rows) != 1 {
-		return kaname.ErrSourceUnconfirmed
+		return nil, kaname.ErrSourceUnconfirmed
 	}
 	authored, err := resourceCapturedRole(rows[0].value)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	authored.Lifecycle = role.Lifecycle
 	if !eligibleTargetProject(b, authored) {
-		return nil
+		return nil, nil
 	}
 	selectors := src.entries[resourceSourceKey{kind: resourceSourceRoleSelectors, typ: "role", id: string(b.RoleID)}]
 	ok, err := targetProjectSelector(authored, selectors)
 	if err != nil || !ok {
-		return err
+		return nil, err
 	}
 	p := bindingTargetProject{account: b.ResourceID, project: b.Target.Resources[0].ID}
 	inv, err := newBindingInventoryStore(store, s)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	if !p.covers(inv) {
-		return nil
+		return nil, nil
 	}
 
 	// An unsuccessful probe must not add sources to the legacy compiler's
@@ -162,13 +162,25 @@ func (s *bindingSequenceCapture) findTargetProject(ctx context.Context, store *b
 	candidate.entries = make(map[resourceSourceKey][]resourceSourceRow)
 	confirmed, err := p.dependencies(ctx, &candidate, b)
 	if err != nil || !confirmed {
-		return err
+		return nil, err
 	}
 	for k, v := range candidate.entries {
 		src.entries[k] = v
 	}
 	s.targetProject = &p
-	return nil
+	return inv, nil
+}
+
+func (s *bindingSequenceCapture) captureTargetProjectCoordinate(ctx context.Context, typ, id string, input reconcile.CapturedObjectDiff, commands []reconcile.BindingCommand, projectionReads int) error {
+	if err := s.captureCoordinateSources(ctx, typ, id); err != nil {
+		return err
+	}
+	// The carrier already paid for members and ledger, including absent
+	// coordinates. The direct projection and ancestor lookups still ran.
+	if err := s.parents.source.budget.Charge(0, projectionReads); err != nil {
+		return err
+	}
+	return s.recordCoordinate(typ, id, input, commands, 0)
 }
 
 func (p bindingTargetProject) dependencies(ctx context.Context, src *resourceSourceCapture, b domain.AccessBinding) (bool, error) {

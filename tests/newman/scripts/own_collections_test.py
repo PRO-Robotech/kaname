@@ -1029,6 +1029,7 @@ def test_active_active_keeps_one_build_and_six_kind_scenarios(own_job):
                      "TestBindingEmptyAccountMigrationReceiptAndRealWrite",
                      "TestBindingEmptyAccountReceiptWaitAndTakeover",
                      "TestBindingEmptyAccountRegisteredOwner", "TestBindingEmptyAccountFullTakeover",
+                     "TestBindingEmptyAccountSweepAfterPreparedWriteOnSameBackend",
                      "TestBindingEmptyAccountExpiresWhileWaitingForReceipt",
                      "TestBindingEmptyAccountFinalizeIsAtomicInSavepoint", "TestBindingEmptyAccountP8RepairsMissingTuple",
                      "TestBindingTimerRecordsOnlyAllowlistedErrorCategories", "TestBindingFailureObservationCategories",
@@ -1215,7 +1216,9 @@ def test_active_active_keeps_one_build_and_six_kind_scenarios(own_job):
 BINDING_PROJECTION_CASES = {
     "TestBindingProjectAdmissionProtocol": (
         "clean_seed Gen1 Gen1/ArmAnchor Gen1/ArmAnchor/sample-1 Gen1/ArmNames Gen1/ArmNames/sample-1 "
-        "FULL FULL/ArmAnchor FULL/ArmAnchor/sample-1 FULL/ArmNames FULL/ArmNames/sample-1"),
+        "FULL FULL/ArmAnchor FULL/ArmAnchor/sample-1 FULL/ArmNames FULL/ArmNames/sample-1 "
+        "Gen1/RoleChangesAfterDiscovery FULL/RoleChangesAfterDiscovery"),
+    "TestBindingDecisionReusesRoleOnlyWithinDiscoverySnapshot": "account system project",
     "TestBindingProjectionCapability": "previous complete partial_projection missing_invite changed_invite missing_creation",
     "TestBindingProjectionCaptureAndReplay": "previous narrow_project attested_project account inconsistent_attestation",
     "TestBindingProjectionBudget": "exact one-row-short one-read-short projection-one-row-short projection-one-read-short",
@@ -1241,6 +1244,7 @@ TARGET_PROJECT_CASES = {
     "TestBindingTargetProjectBudgetFailureClasses": "",
     "TestBindingTargetProjectEmptyCensus": "",
     "TestBindingTargetProjectPayloadBudget": "exact one_byte_over",
+    "TestBindingTargetProjectConvergesRetainedLedger": "",
     "TestBindingTargetProjectSharedBudget": " ".join(
         name for mode in "point previous_catalog retained_coordinate missing_dependency".split()
         for name in (mode, *(f"{mode}/{case}" for case in
@@ -1253,7 +1257,7 @@ TARGET_PROJECT_CASES = {
         "rollback_failed"),
     "TestBindingTargetProjectSQLCapture": (
         "anchor anchor/first anchor/steady names names/first names/steady anchor/first/rejected "
-        "anchor/first/missing_object anchor/first/ledger_without_member"),
+        "anchor/first/missing_object anchor/first/ledger_without_member anchor/retained"),
     "TestBindingTargetProjectSQLMigration": "down up gen1 gen1/down gen1/up",
     "TestBindingTargetProjectClaim": "anchor anchor/first anchor/steady names names/first names/steady",
     "TestBindingTargetProjectFallback": (
@@ -1275,6 +1279,8 @@ TARGET_PROJECT_CASES = {
 
 
 BINDING_VERIFICATION_CASES = {
+    "TestHistoricalMigrationBaselineEligibility": "",
+    "TestHistoricalMigrationBaselineIsolation": "isolated-clones",
     "TestOrdinaryInviteRetriesWithReservedFullPolicyCensus": "",
     "TestOrdinaryInviteSharedActiveRecipients": (
         "Gen1 Gen1/recipient-1 Gen1/recipient-2 FULL FULL/recipient-1 FULL/recipient-2"),
@@ -1318,7 +1324,8 @@ BINDING_VERIFICATION_CASES = {
     "TestBindingAccountCreateMigrationErrors": "missing-internal-function execute-revoked",
     "TestBindingInviteConfirmationMigrationErrors": "missing-internal-function execute-revoked",
     "TestBindingDeltaCapabilityBudget": ("project project/exact project/one_row_short account account/exact account/one_row_short "
-                                         "empty-account empty-account/exact empty-account/one_row_short empty-account/one_read_short"),
+                                         "empty-account empty-account/exact empty-account/one_row_short empty-account/one_read_short "
+                                         "empty-account/retained_storage"),
     "TestBindingAccountCreateRequiresCompletedBody": "",
     "TestBindingAccountCreateJournalContention": "table-share advisory-slot advisory-slot/occupied advisory-slot/free",
     "TestBindingAccountCreateIndexDriftAtEntry": "journal pointer mirror collation opclass",
@@ -1815,6 +1822,7 @@ def test_binding_verification_wiring_rejects_disabled_checks(own_job, mutation):
     ("missing", "TestBindingAccountCreateIndexDriftAtEntry/opclass"),
     ("missing", "TestBindingDeltaCapabilityBudget/project/one_row_short"),
     ("missing", "TestBindingDeltaCapabilityBudget/empty-account/one_read_short"),
+    ("missing", "TestBindingDeltaCapabilityBudget/empty-account/retained_storage"),
     ("missing", "TestBindingProjectAccountCreateKeepsIndependentSweep/FULL/inline_owner"),
     ("missing", "TestBindingProjectKindAckOrigins/different_transaction"),
     ("missing", "TestBindingRestoredP8Obligations/self-consistent_smaller_pass"),
@@ -1840,6 +1848,9 @@ def test_binding_verification_wiring_rejects_disabled_checks(own_job, mutation):
       for name in (parent, *(f"{parent}/{child}" for child in children.split()))),
     *(("missing", name) for parent, children in TARGET_PROJECT_CASES.items()
       for name in (parent, *(f"{parent}/{child}" for child in children.split()))),
+    ("missing", "TestHistoricalMigrationBaselineEligibility"),
+    ("missing", "TestHistoricalMigrationBaselineIsolation/isolated-clones"),
+    ("nested-skip", "TestBindingProjectAdmissionProtocol/FULL/RoleChangesAfterDiscovery"),
     ("nested-skip", "TestBindingProjectAdmissionProtocol/FULL/ArmNames/sample-1"),
     ("wrong-log", "TestBindingProjectAdmissionProtocol/Gen1/ArmAnchor/sample-1"),
     ("nested-skip", "TestBindingTargetProjectChanges/owner-moves"),
@@ -1919,6 +1930,7 @@ def test_binding_verification_step_requires_real_pass_lines(own_job, tmp_path, v
     ("missing", "TestBindingEmptyAccountMigrationReceiptAndRealWrite/down-between-rr-reads"),
     ("missing", "TestBindingEmptyAccountReceiptWaitAndTakeover"),
     ("missing", "TestBindingEmptyAccountFullTakeover"),
+    ("missing", "TestBindingEmptyAccountSweepAfterPreparedWriteOnSameBackend"),
     ("missing", "TestBindingEmptyAccountFinalizeIsAtomicInSavepoint"),
     ("missing", "TestBindingEmptyAccountP8RepairsMissingTuple"),
     ("missing", "TestBindingEmptyAccountP8RepairsMissingTuple/missing-tuple"),
@@ -1965,6 +1977,7 @@ def test_active_active_pg_waits_for_both_databases(own_job, tmp_path, verdict, t
     schema, runtime = sorted(groups, key=lambda cases: "TestBindingStageSessionCleanup" in cases)
     assert "TestBindingEmptyAccountMigrationReceiptAndRealWrite" in schema
     assert "TestBindingEmptyAccountReceiptWaitAndTakeover" in runtime
+    assert "TestBindingEmptyAccountSweepAfterPreparedWriteOnSameBackend" in runtime
     assert "TestBindingAccountCertificateMigration" in schema
     assert "TestBindingAccountCertificateReadiness" in schema
     assert "TestBindingAccountCertificateCensus" in schema

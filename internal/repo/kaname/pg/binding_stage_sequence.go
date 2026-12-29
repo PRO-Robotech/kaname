@@ -48,30 +48,30 @@ type bindingSequenceCapture struct {
 	targetCatalogInstalled       bool
 }
 
-func (s *bindingSequenceCapture) captureCarrier(ctx context.Context, store *bindingSnapshotStore) error {
+func (s *bindingSequenceCapture) captureCarrier(ctx context.Context, store *bindingSnapshotStore) (*bindingInventoryStore, error) {
 	for _, kind := range []resourceSourceKind{resourceSourceBinding, resourceSourceBindingSubjects, resourceSourceBindingMembers, resourceSourceBindingLedger} {
 		if _, err := s.parents.source.read(ctx, s.parents.tx, resourceSourceKey{kind: kind, typ: "binding", id: string(s.binding)}); err != nil {
-			return err
+			return nil, err
 		}
 	}
 	out := &resourceOutputCapture{bindings: map[string]domain.AccessBinding{}, roles: map[string]domain.Role{}}
 	if err := out.captureBindings(ctx, s.parents, map[string]bool{string(s.binding): true}); err != nil {
-		return err
+		return nil, err
 	}
 	b := out.bindings[string(s.binding)]
 	if b.Scope == domain.ScopeProject && b.ResourceType == "project" {
 		if err := s.findRejectionBatchCapability(ctx); err != nil {
-			return err
+			return nil, err
 		}
-		return s.findRegistrationDeltaCapability(ctx, b.Scope)
+		return nil, s.findRegistrationDeltaCapability(ctx, b.Scope)
 	}
 	if b.Scope == domain.ScopeAccount && b.ResourceType == "account" {
 		if err := s.findRegistrationDeltaCapability(ctx, b.Scope); err != nil {
-			return err
+			return nil, err
 		}
 		return s.findTargetProject(ctx, store, b, out.roles[string(b.RoleID)])
 	}
-	return nil
+	return nil, nil
 }
 
 // The complete same-snapshot member inventory includes all old statuses.
@@ -93,12 +93,17 @@ func (s *bindingSequenceCapture) addRetainedMemberTypes(types map[string]bool) e
 	return nil
 }
 
-func (s *bindingSequenceCapture) captureCoordinate(ctx context.Context, typ, id string, input reconcile.CapturedObjectDiff, commands []reconcile.BindingCommand, group *bindingCapturedGroupStore) error {
+func (s *bindingSequenceCapture) captureCoordinateSources(ctx context.Context, typ, id string) error {
 	_, present, err := s.parents.captureObjectProjection(ctx, typ, id)
 	if err != nil {
 		return err
 	}
-	if _, err = s.parents.captureObjectAncestors(ctx, typ, id, present); err != nil {
+	_, err = s.parents.captureObjectAncestors(ctx, typ, id, present)
+	return err
+}
+
+func (s *bindingSequenceCapture) captureCoordinate(ctx context.Context, typ, id string, input reconcile.CapturedObjectDiff, commands []reconcile.BindingCommand, group *bindingCapturedGroupStore) error {
+	if err := s.captureCoordinateSources(ctx, typ, id); err != nil {
 		return err
 	}
 	// captureCarrier already includes this binding's complete members and
@@ -110,7 +115,7 @@ func (s *bindingSequenceCapture) captureCoordinate(ctx context.Context, typ, id 
 	// it actually replaced. The independent SQL verifier still rereads all sources.
 	reads := 4
 	if group != nil {
-		if err = group.check(ctx, s, typ, id); err != nil {
+		if err := group.check(ctx, s, typ, id); err != nil {
 			return err
 		}
 		if !group.membersRead || !group.ledgerRead {
@@ -118,14 +123,14 @@ func (s *bindingSequenceCapture) captureCoordinate(ctx context.Context, typ, id 
 		}
 		reads = 1 // The unchanged AncestorObjects SELECT still ran.
 	}
-	if err = s.parents.source.budget.Charge(0, reads); err != nil {
+	if err := s.parents.source.budget.Charge(0, reads); err != nil {
 		return err
 	}
-	return s.recordCoordinate(typ, id, input, commands)
+	return s.recordCoordinate(typ, id, input, commands, len(input.Current)+len(input.Ledger))
 }
 
-func (s *bindingSequenceCapture) recordCoordinate(typ, id string, input reconcile.CapturedObjectDiff, commands []reconcile.BindingCommand) error {
-	if err := s.parents.source.budget.Charge(len(input.Current)+len(input.Ledger)+len(input.Desired)+len(commands)+1, 0); err != nil {
+func (s *bindingSequenceCapture) recordCoordinate(typ, id string, input reconcile.CapturedObjectDiff, commands []reconcile.BindingCommand, readRows int) error {
+	if err := s.parents.source.budget.Charge(readRows+len(input.Desired)+len(commands)+1, 0); err != nil {
 		return err
 	}
 	desired := slices.Clone(input.Desired)

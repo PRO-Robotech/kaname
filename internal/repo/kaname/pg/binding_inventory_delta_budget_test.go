@@ -51,22 +51,29 @@ func TestBindingDeltaCapabilityBudget(t *testing.T) {
 
 	t.Run("empty-account", func(t *testing.T) {
 		for _, tc := range []struct {
-			name        string
-			rows, reads int
-			want        bool
+			name           string
+			rows, reads    int
+			retained, want bool
 		}{
-			{"exact", 16, 19, true},
-			{"one_row_short", 15, 19, false},
-			{"one_read_short", 16, 18, false},
+			{"exact", 16, 19, false, true},
+			{"one_row_short", 15, 19, false, false},
+			{"one_read_short", 16, 18, false, false},
+			{"retained_storage", 16, 19, true, false},
 		} {
 			t.Run(tc.name, func(t *testing.T) {
 				budget := &relverdict.AdministrativeReadBudget{}
 				require.NoError(t, budget.Charge(budget.RemainingRows()-tc.rows, budget.RemainingReads()-tc.reads))
-				tx := &bindingEmptyBudgetTx{}
+				tx := &bindingEmptyBudgetTx{retained: tc.retained}
 				capture := &bindingSequenceCapture{parents: &resourceParentCapture{tx: tx, source: &resourceSourceCapture{budget: budget}}}
 				enabled, err := capture.canVerifyEmptyAccount(ctx, tx)
 				require.NoError(t, err)
 				require.Equal(t, tc.want, enabled)
+				if tc.retained {
+					require.Equal(t, 1, tx.calls)
+					require.Equal(t, tc.rows-2, budget.RemainingRows())
+					require.Equal(t, tc.reads-1, budget.RemainingReads())
+					return
+				}
 				if !enabled {
 					require.Zero(t, tx.calls)
 					require.Equal(t, tc.rows, budget.RemainingRows())
@@ -131,18 +138,20 @@ func TestBindingDeltaCapabilityBudget(t *testing.T) {
 
 type bindingEmptyBudgetTx struct {
 	pgx.Tx
-	calls int
+	calls    int
+	retained bool
 }
 
 func (tx *bindingEmptyBudgetTx) QueryRow(context.Context, string, ...any) pgx.Row {
 	tx.calls++
-	return bindingEmptyBudgetRow{}
+	return bindingEmptyBudgetRow{retained: tx.retained}
 }
 
-type bindingEmptyBudgetRow struct{}
+type bindingEmptyBudgetRow struct{ retained bool }
 
-func (bindingEmptyBudgetRow) Scan(dest ...any) error {
+func (r bindingEmptyBudgetRow) Scan(dest ...any) error {
 	*dest[0].(*int), *dest[1].(*int) = 2, 2
+	*dest[2].(*bool) = !r.retained
 	return nil
 }
 

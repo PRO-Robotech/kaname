@@ -139,11 +139,21 @@ func authorityTestDB(t *testing.T, stage ...migrationStage) (context.Context, *p
 	return ctx, pool, kanamepg.New(pool, nil)
 }
 
-// The existing template has the single shipped migration recorded already.
-// Tests exercising individual source boundaries migrate an empty database before seeding it.
+// Historical probes start at their own shipped boundary before seeding it.
 func setupStagedMigrationDB(t *testing.T, stage migrationStage) string {
 	t.Helper()
-	dsn := pgtest.NewEmptyDB(t)
+	var dsn string
+	if !testing.Short() && canCloneHistoricalMigrationStage(stage) {
+		dsn = cloneHistoricalMigrationStage(t)
+	} else {
+		dsn = pgtest.NewEmptyDB(t)
+	}
+	applyStagedMigrations(t, dsn, stage)
+	return dsn
+}
+
+func applyStagedMigrations(t *testing.T, dsn string, stage migrationStage) {
+	t.Helper()
 	db, err := sql.Open("pgx", dsn)
 	require.NoError(t, err)
 	defer func() { require.NoError(t, db.Close()) }()
@@ -154,7 +164,6 @@ func setupStagedMigrationDB(t *testing.T, stage migrationStage) string {
 		_, err = provider.UpTo(t.Context(), stage.version)
 	}
 	require.NoError(t, err)
-	return dsn
 }
 
 func stagedMigrationProvider(t *testing.T, db *sql.DB, source fs.FS) *goose.Provider {

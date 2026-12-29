@@ -41,6 +41,7 @@ func (s *bindingSequenceCapture) canVerifyEmptyAccount(ctx context.Context, tx p
 	// pg_dump omits default-equivalent function ACLs. On restore, NULL
 	// represents the PostgreSQL default while an explicit REVOKE still applies.
 	var present, valid int
+	var sequenceStorageAbsent bool
 	err := tx.QueryRow(ctx, `SELECT count(*),count(*) FILTER (
         WHERE p.oid=pg_catalog.to_regprocedure(w.signature) AND p.proowner=n.nspowner
           AND p.prolang=(SELECT l.oid FROM pg_catalog.pg_language l WHERE l.lanname='plpgsql')
@@ -61,14 +62,18 @@ func (s *bindingSequenceCapture) canVerifyEmptyAccount(ctx context.Context, tx p
                      WHERE a.grantee=0 AND a.grantor=p.proowner AND a.privilege_type='EXECUTE' AND NOT a.is_grantable)
           AND NOT EXISTS(SELECT FROM pg_catalog.aclexplode(coalesce(p.proacl,pg_catalog.acldefault('f',p.proowner))) a
                          WHERE a.grantee NOT IN (0,p.proowner))
-          AND pg_catalog.encode(pg_catalog.sha256(pg_catalog.convert_to(p.prosrc,'UTF8')),'hex')=w.body)
+          AND pg_catalog.encode(pg_catalog.sha256(pg_catalog.convert_to(p.prosrc,'UTF8')),'hex')=w.body),
+          pg_catalog.to_regclass('pg_temp.kaname_sequence_expectation') IS NULL
+          AND pg_catalog.to_regclass('pg_temp.kaname_authority_sequence_program') IS NULL
+          AND pg_catalog.to_regclass('pg_temp.kaname_authority_sequence_effects') IS NULL
       FROM pg_catalog.pg_proc p JOIN pg_catalog.pg_namespace n ON n.oid=p.pronamespace
       JOIN (VALUES
           ('authority_binding_verify_empty_account_v1',$1::text,$2::text,true),
           ('authority_binding_finalize_empty_account_v1',$3::text,$4::text,false)
       ) w(name,signature,body,definer) ON p.proname=w.name
       WHERE n.nspname='kaname'`,
-		bindingEmptyAccountVerifier, verifyBody, bindingEmptyAccountFinalizer, finalizeBody).Scan(&present, &valid)
+		bindingEmptyAccountVerifier, verifyBody, bindingEmptyAccountFinalizer, finalizeBody).
+		Scan(&present, &valid, &sequenceStorageAbsent)
 	if err != nil {
 		return false, err
 	}
@@ -78,7 +83,9 @@ func (s *bindingSequenceCapture) canVerifyEmptyAccount(ctx context.Context, tx p
 	if present != 2 || valid != 2 {
 		return false, kaname.ErrSourceUnconfirmed
 	}
-	return true, nil
+	// Prepared writes can leave private ON COMMIT DELETE ROWS tables on a
+	// pooled backend. The ordinary owner program checks and reuses that storage.
+	return sequenceStorageAbsent, nil
 }
 
 func (s *bindingSequenceCapture) verifyEmptyAccount(ctx context.Context, tx pgx.Tx, accounts []string, epochs []byte, finalize bool) (time.Time, error) {

@@ -6,6 +6,7 @@ package pg_test
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"strings"
 	"testing"
 
@@ -22,10 +23,15 @@ type targetProjectBudgetTrace struct {
 	targetProjectTrace
 	epochReads, memberTypeReads, prepareCalls, writerCatalogReads int
 	prepareRows, prepareReads, dependencyReads                    int
+	captureRows, captureReads, directReads, ancestorReads         int
+	carrierMembers, carrierLedger, pointMembers, pointLedger      int
 }
 
 func (tr *targetProjectBudgetTrace) TraceQueryStart(ctx context.Context, conn *pgx.Conn, query pgx.TraceQueryStartData) context.Context {
 	switch {
+	case strings.Contains(query.SQL, pointCaptureCall):
+		tr.captureRows = query.Args[3].(int)
+		tr.captureReads = query.Args[4].(int)
 	case strings.Contains(query.SQL, "SELECT kaname.authority_binding_epoch_read("):
 		tr.epochReads++
 	case strings.Contains(query.SQL, "SELECT DISTINCT object_type FROM kaname.access_binding_target_members"):
@@ -36,10 +42,52 @@ func (tr *targetProjectBudgetTrace) TraceQueryStart(ctx context.Context, conn *p
 		tr.prepareReads = query.Args[4].(int)
 	case strings.Contains(query.SQL, "SELECT EXISTS(SELECT FROM kaname.active_account_ids WHERE account_id=$1)"):
 		tr.dependencyReads++
+	case strings.Contains(query.SQL, "FROM kaname.access_binding_target_members r WHERE r.binding_id=$1"):
+		tr.carrierMembers++
+	case strings.Contains(query.SQL, "FROM kaname.access_binding_emitted_tuples r WHERE r.binding_id=$1"):
+		tr.carrierLedger++
+	case strings.Contains(query.SQL, "WHERE object_type = $2 AND object_id = $3 AND binding_id = $1"):
+		tr.pointMembers++
+	case strings.Contains(query.SQL, "WHERE binding_id = $1 AND member_object_type = $2 AND member_object_id = $3"):
+		tr.pointLedger++
+	case strings.HasPrefix(query.SQL, "SELECT o.id, ") && strings.HasSuffix(query.SQL, " WHERE o.id = $1"):
+		tr.directReads++
+	case strings.Contains(query.SQL, "ORDER BY pe.depth ASC"):
+		tr.ancestorReads++
 	case strings.Contains(query.SQL, "WITH point AS (") && len(tr.point)+len(tr.full) != 0:
 		tr.writerCatalogReads++
 	}
 	return tr.targetProjectTrace.TraceQueryStart(ctx, conn, query)
+}
+
+func requireTargetProjectInventoryBudget(t *testing.T, tr *targetProjectBudgetTrace, rows, reads int) targetProjectSQLProposal {
+	t.Helper()
+	require.Len(t, tr.point, 1)
+	require.Equal(t, 1, tr.carrierMembers)
+	require.Equal(t, 1, tr.carrierLedger)
+	require.Zero(t, tr.pointMembers)
+	require.Zero(t, tr.pointLedger)
+	require.Equal(t, 2, tr.directReads)
+	require.Equal(t, 2, tr.ancestorReads)
+
+	var proposal targetProjectSQLProposal
+	require.NoError(t, json.Unmarshal(tr.point[0], &proposal))
+	// Account for the two witnesses, the capability and point catalogs
+	// (5 + 7 slots), and the active-account probe before the owner runs.
+	const otherRows, otherReads = 2 + 5 + 7 + 1, 2 + 1 + 1 + 1
+	chargedRows := otherRows
+	for _, source := range proposal.Sources {
+		chargedRows += len(source.States)
+	}
+	for _, coord := range proposal.Coordinates {
+		var desired, commands []json.RawMessage
+		require.NoError(t, json.Unmarshal(coord.Desired, &desired))
+		require.NoError(t, json.Unmarshal(coord.Commands, &commands))
+		chargedRows += 1 + len(desired) + len(commands)
+	}
+	require.Equal(t, chargedRows, rows-tr.captureRows)
+	require.Equal(t, len(proposal.Sources)+tr.directReads+tr.ancestorReads+otherReads, reads-tr.captureReads)
+	return proposal
 }
 
 func targetProjectBudgetRepository(t *testing.T, r protocolRig) (*kanamepg.Repository, *targetProjectBudgetTrace) {
@@ -110,10 +158,15 @@ func TestBindingTargetProjectSharedBudget(t *testing.T) {
 					require.Len(t, trace.point, 1)
 					requireTargetProjectPair(t, c.f, c.id, trace.point[0])
 					require.Zero(t, trace.scans)
+					requireTargetProjectInventoryBudget(t, trace, rows, maxReads)
 				} else {
 					require.Empty(t, trace.point)
 					require.Len(t, trace.full, 1)
 					require.Equal(t, 2, trace.scans)
+					require.Equal(t, 1, trace.carrierMembers)
+					require.Equal(t, 1, trace.carrierLedger)
+					require.Equal(t, tc.coordinates, trace.pointMembers)
+					require.Equal(t, tc.coordinates, trace.pointLedger)
 				}
 				require.Equal(t, 2, trace.queryCatalog, "both snapshots check the same migration catalog")
 				require.Equal(t, 1, trace.writerCatalogReads)

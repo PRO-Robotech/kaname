@@ -10,7 +10,7 @@ from importlib import import_module
 from itertools import count
 from pathlib import Path
 import sys
-from threading import Barrier, Lock
+from threading import Barrier, Event, Lock
 import time
 import unittest
 from unittest.mock import patch
@@ -482,10 +482,11 @@ class P12FixtureTest(unittest.TestCase):
 
         with (patch.object(self.api, "dispatch", lose_receipt),
               patch.object(fixture, "_list_bindings") as list_bindings,
-              self.assertRaisesRegex(fixture.FixtureError, "confirmed revocations 1/2")):
+              self.assertRaisesRegex(fixture.P12CleanupError, "confirmed revocations 1/2") as failure):
             fixture.cleanup_p12(front, entries, grants)
         list_bindings.assert_not_called()
         self.assertCountEqual(self.api.revoked, grants)
+        self.assertEqual(failure.exception.cleanup["failures"], {"revoke_operation": 1})
 
     def test_unsettled_slot_cannot_license_revocation_with_an_id(self):
         front, entries = fixture.prepare_p12("unused", 2, "ArmAnchor")
@@ -517,6 +518,179 @@ class P12FixtureTest(unittest.TestCase):
                 self.assertEqual(fixture.cleanup_p12(front, entries, [grant]), 1)
                 self.assertEqual(self.api.revoked[grant]["revokedByUserId"], entries[0]["owner_id"])
                 self.assertEqual(self.api.deleted, [])
+
+    def test_cleanup_waits_for_each_accounts_receipt_while_other_accounts_and_reads_progress(self):
+        front, entries = fixture.prepare_p12("unused", 3, "ArmNames", owners=2, readers=2)
+        grants = [self.api.grant(entry) for entry in entries]
+        accounts = dict(zip(grants, (entry["account_id"] for entry in entries)))
+        shared_account = accounts[grants[0]]
+        self.assertEqual(accounts[grants[2]], shared_account)
+        self.assertNotEqual(accounts[grants[1]], shared_account)
+
+        active_reads = Barrier(3, timeout=3)
+        first_polls = Barrier(2, timeout=3)
+        shared_waiter = Event()
+        shared_follower = Event()
+        monitor = Lock()
+        pending, operations, posts = set(), {}, {}
+        call = self.api.json
+
+        class ObservedLock:
+            def __init__(self, lock):
+                self.lock = lock
+
+            def acquire(self, *, timeout):
+                if self.lock.acquire(blocking=False):
+                    return True
+                shared_waiter.set()
+                return self.lock.acquire(timeout=timeout)
+
+            def release(self):
+                self.lock.release()
+
+        class ObservedPacedFront(fixture._PacedFront):
+            def __init__(self, *args, **kwargs):
+                super().__init__(*args, **kwargs)
+                self.cleanup_locks[shared_account] = ObservedLock(self.cleanup_locks[shared_account])
+
+        def observe(method, path, token, **kwargs):
+            part = path.rsplit("/", 1)[-1]
+            if method == "GET" and part in accounts:
+                with monitor:
+                    submitted = posts.get(accounts[part], [])
+                    first_shared = accounts[part] == shared_account and submitted[:1] == [part]
+                    active = part not in submitted
+                if active:
+                    active_reads.wait()
+                elif first_shared:
+                    self.assertTrue(shared_follower.wait(3))
+            if method == "POST" and part.endswith(":revoke"):
+                binding = part.removesuffix(":revoke")
+                account = accounts[binding]
+                with monitor:
+                    self.assertNotIn(account, pending)
+                    pending.add(account)
+                    submitted = posts.setdefault(account, [])
+                    submitted.append(binding)
+                    first = len(submitted) == 1
+                    if account == shared_account and not first:
+                        shared_follower.set()
+                status, doc = call(method, path, token, **kwargs)
+                with monitor:
+                    operations[doc["id"]] = account, first
+                return status, doc
+            if path.startswith("/operations/"):
+                with monitor:
+                    account, first = operations[part]
+                if first:
+                    if account == shared_account:
+                        self.assertTrue(shared_waiter.wait(3))
+                    first_polls.wait()
+                result = call(method, path, token, **kwargs)
+                with monitor:
+                    pending.remove(account)
+                return result
+            return call(method, path, token, **kwargs)
+
+        with (patch.object(fixture, "_PacedFront", ObservedPacedFront),
+              patch.object(self.api, "json", observe)):
+            self.assertEqual(fixture.cleanup_p12(front, entries, grants, workers=3), 3)
+        self.assertCountEqual(posts[shared_account], [grants[0], grants[2]])
+        self.assertEqual(posts[accounts[grants[1]]], [grants[1]])
+        self.assertFalse(pending)
+
+    def test_cleanup_lock_wait_stays_within_both_deadlines(self):
+        front, (entry,) = fixture.prepare_p12("unused", 1, "ArmAnchor")
+        grant = self.api.grant(entry)
+        account = entry["account_id"]
+        waits = []
+
+        class BusyLock:
+            def acquire(self, *, timeout):
+                waits.append(timeout)
+                return False
+
+        with (patch.object(fixture.time, "monotonic", lambda: 100),
+              patch.object(fixture.rights, "operation") as operation):
+            for remaining in (0.25, 120):
+                with self.subTest(remaining=remaining):
+                    deadline = 100 + remaining
+                    paced = fixture._PacedFront(front, deadline, cleanup_accounts=(account,))
+                    paced.cleanup_locks[account] = BusyLock()
+                    self.assertEqual(fixture._p12_revoke(paced, entry, grant, deadline), "revoke_lock_timeout")
+        operation.assert_not_called()
+        self.assertEqual(waits, [0.25, fixture.SETUP_TIMEOUT])
+
+    def test_cleanup_counts_only_fixed_revoke_failure_categories(self):
+        reply_data = "fixture-private-reply"
+        serialization_text = fixture.rights.SERIALIZATION_CONFLICT_TERMINAL_TEXT
+        faults = (
+            ("accept", (503, {"code": 14, "message": reply_data}), "revoke_accept_http"),
+            ("poll", (429, {"code": 8, "message": reply_data}), "revoke_poll_http"),
+            ("terminal", {"code": 8, "message": reply_data}, "revoke_resource_exhausted"),
+            ("terminal", {"code": 10, "message": reply_data}, "revoke_aborted"),
+            ("terminal", {"code": 10, "message": reply_data}, "revoke_aborted"),
+            ("terminal", {"code": 10, "message": serialization_text}, "revoke_serialization_conflict"),
+            ("terminal", {"code": 14, "message": reply_data}, "revoke_unavailable"),
+            ("terminal", {"code": 2, "message": reply_data}, "revoke_operation"),
+            ("accept_transport", ConnectionResetError(reply_data), "revoke_transport"),
+            ("poll_transport", TimeoutError(reply_data), "revoke_transport"),
+        )
+        front, entries = fixture.prepare_p12("unused", len(faults) + 1, "ArmAnchor", owners=2, readers=2)
+        grants = [self.api.grant(entry) for entry in entries]
+        rejected = dict(zip(grants, faults))
+        call = self.api.json
+        operations, attempts = {}, Counter()
+
+        def reject(method, path, token, **kwargs):
+            if method == "POST" and path.endswith(":revoke"):
+                binding = path.rsplit("/", 1)[-1].removesuffix(":revoke")
+                with self.api.lock:
+                    attempts[binding] += 1
+                    if binding in rejected:
+                        phase, result, _ = rejected[binding]
+                        if phase == "accept":
+                            return result
+                        if phase == "accept_transport":
+                            raise result
+                        status, doc = self.api.completed(EMPTY)
+                        operations[doc["id"]] = phase, result
+                        return status, doc
+            if path.startswith("/operations/"):
+                operation = path.rsplit("/", 1)[-1]
+                with self.api.lock:
+                    if operation in operations:
+                        phase, result = operations[operation]
+                        if phase == "poll":
+                            return result
+                        if phase == "poll_transport":
+                            raise result
+                        return 200, {"id": operation, "done": True, "error": result}
+            return call(method, path, token, **kwargs)
+
+        with (patch.object(self.api, "json", reject),
+              patch.object(fixture, "_list_bindings") as list_bindings,
+              self.assertRaises(fixture.P12CleanupError) as failure):
+            fixture.cleanup_p12(front, entries, grants)
+        list_bindings.assert_not_called()
+        error = failure.exception
+        self.assertEqual(error.cleanup["failures"], Counter(category for _, _, category in faults))
+        self.assertEqual(error.cleanup["confirmed_revocations"], 1)
+        self.assertEqual(attempts, Counter(grants))
+        self.assertEqual(set(self.api.bindings), set(rejected))
+        self.assertEqual(list(self.api.revoked), [grants[-1]])
+        self.assertIsNone(error.__context__)
+        for value in (reply_data, serialization_text, *grants, *self.api.tokens):
+            self.assertNotIn(value, str(error))
+            self.assertNotIn(value, repr(error.cleanup))
+
+    def test_cleanup_error_accepts_only_allowed_labels_and_integer_counts(self):
+        failure = fixture.P12CleanupError(0, 1, 0, 1, 1, {
+            "revoke_transport": 1, "revoke_operation": "private-reply",
+            "revoke_aborted": True, "revoke_accept_http": -1, "private-label": 1,
+        })
+        self.assertEqual(failure.cleanup["failures"], {"revoke_transport": 1})
+        self.assertNotIn("private", str(failure))
 
     def test_stalled_revocation_keeps_the_local_deadline_and_allows_the_next_batch(self):
         front, entries = fixture.prepare_p12("unused", 5, "ArmAnchor")
