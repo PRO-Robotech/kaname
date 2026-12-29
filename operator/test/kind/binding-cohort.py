@@ -499,10 +499,20 @@ def apply_timing(attempt, applied, *, measured):
 def attempt_timing(attempt, metrics, paths, conflicts, *, measured):
     require(type(attempt) is dict and {"path", "elapsed_ns"} <= set(attempt)
             and set(attempt) <= {"path", "conflict", "skipped_apply", "staged", "staged_reached",
-                                 "apply_phases", "apply_reached", "project_verifier", "empty_account", *PHASES[1:]},
+                                 "apply_phases", "apply_reached", "project_verifier", "empty_account",
+                                 "project_census", "project_coordinates", *PHASES[1:]},
             "invalid or failed processing attempt")
     path, elapsed = attempt["path"], attempt["elapsed_ns"]
     require(path in PATHS and natural(elapsed, 1), "invalid processing path or time")
+    if {"project_census", "project_coordinates"} & attempt.keys():
+        census, count = attempt.get("project_census"), attempt.get("project_coordinates")
+        phases = attempt.get("apply_phases")
+        require(census in ("target_v1", "scoped_v1", "full_v3") and natural(count) and count <= 100000
+                and not {"conflict", "skipped_apply", "empty_account"} & attempt.keys()
+                and type(phases) is dict and {"receipt_ns", "commit_ns"} <= phases.keys()
+                and "rollback_ns" not in phases
+                and (census != "target_v1" or (path == "global" and count == 2 and "project_verifier" not in attempt)),
+                "invalid committed project census")
     if "project_verifier" in attempt:
         require(attempt["project_verifier"] in ("v2", "v3", "v4", "v5") and path == "global"
                 and type(attempt.get("staged")) is dict and "epoch_guard_ns" in attempt["staged"],

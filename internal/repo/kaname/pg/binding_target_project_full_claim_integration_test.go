@@ -18,7 +18,7 @@ func TestBindingTargetProjectFullClaim(t *testing.T) {
 	if testing.Short() {
 		t.Skip("requires PostgreSQL 16")
 	}
-	stage, _ := historicalMigrationStage(t, "_binding_target_project.sql")
+	stage, _ := historicalMigrationStage(t, "_binding_project_projection.sql")
 	origin := writerProtocolRig(t, stage)
 	invitationDeliveryGrantReadiness(t, origin)
 	f := seedTargetProjectSQLFixture(t, origin)
@@ -42,7 +42,7 @@ func TestBindingTargetProjectFullClaim(t *testing.T) {
 			require.Zero(t, trace.localLocks)
 			require.Len(t, claim.Observation.Attempts, 1)
 			require.Equal(t, "scoped_v1", claim.Observation.Attempts[0].ProjectCensus)
-			require.Equal(t, 31, claim.Observation.Attempts[0].ProjectCoordinates)
+			require.Equal(t, new(31), claim.Observation.Attempts[0].ProjectCoordinates)
 			verificationFinishClaim(t, r, queue, claim)
 			assertProjectInviteWork(t, r, claim, claim.Generation, claim.Generation)
 			require.True(t, ledgerHasTuple(t, r.ctx, r.runtime, id, "user:"+f.recipients[0], "v_get", "project:"+f.project))

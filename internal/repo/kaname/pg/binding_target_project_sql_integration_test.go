@@ -11,6 +11,7 @@ import (
 	"testing"
 
 	"github.com/PRO-Robotech/corelib/ids"
+	"github.com/PRO-Robotech/kaname/internal/apps/kaname/seed"
 	"github.com/PRO-Robotech/kaname/internal/domain"
 	kanamepg "github.com/PRO-Robotech/kaname/internal/repo/kaname/pg"
 	"github.com/PRO-Robotech/kaname/internal/testsupport/bindingset"
@@ -83,7 +84,12 @@ func (f targetProjectSQLFixture) bind(t *testing.T, r protocolRig, subject, arm 
 	if arm == "names" {
 		rule.ResourceNames = []string{f.project}
 	}
-	rules := domain.Rules{rule}
+	return f.bindRule(t, r, subject, arm, rule)
+}
+
+func (f targetProjectSQLFixture) bindRule(t *testing.T, r protocolRig, subject, label string, definitions ...domain.Rule) domain.AccessBindingID {
+	t.Helper()
+	rules := domain.Rules(definitions)
 	permissions, err := domain.CompileRules(rules)
 	require.NoError(t, err)
 	w, err := lifecycleOwner(r).Writer(r.ctx)
@@ -91,7 +97,7 @@ func (f targetProjectSQLFixture) bind(t *testing.T, r protocolRig, subject, arm 
 	defer func() { _ = w.Rollback(context.WithoutCancel(r.ctx)) }()
 	role, err := w.RolesW().Insert(r.ctx, domain.Role{
 		ID: domain.RoleID(ids.NewID(domain.PrefixRole)), AccountID: domain.AccountID(f.account),
-		Name: domain.RoleName("point_sql_" + arm), Rules: rules, Permissions: permissions,
+		Name: domain.RoleName("point_sql_" + label), Rules: rules, Permissions: permissions,
 	})
 	require.NoError(t, err)
 	projection, err := r.bundle.Projection(role)
@@ -286,8 +292,7 @@ func TestBindingTargetProjectSQLCapture(t *testing.T) {
 	}
 }
 
-func checkRetainedTargetProjectSQLCoordinates(t *testing.T, r protocolRig, point targetProjectSQLProposal,
-	f targetProjectSQLFixture, subject string) {
+func insertTargetProjectHistory(t *testing.T, r protocolRig, binding, subject, object, status string) (string, string, int) {
 	t.Helper()
 	const member = `INSERT INTO kaname.access_binding_target_members
 		(binding_id,role_id,rule_fp,object_type,object_id,verification_status)
@@ -295,6 +300,21 @@ func checkRetainedTargetProjectSQLCoordinates(t *testing.T, r protocolRig, point
 	const ledger = `INSERT INTO kaname.access_binding_emitted_tuples
 		(binding_id,member_object_type,member_object_id,fga_user,relation,object,source)
 		VALUES($1,'iam.project',$2,'user:'||$3::text,'v_get','project:'||$2::text,'member')`
+	table, column, kind := "access_binding_target_members", "object_id", 10
+	query, argument := member, status
+	if status == "" {
+		table, column, kind = "access_binding_emitted_tuples", "member_object_id", 11
+		query, argument = ledger, subject
+	}
+	inserted, err := r.admin.Exec(r.ctx, query, binding, object, argument)
+	require.NoError(t, err)
+	require.EqualValues(t, 1, inserted.RowsAffected())
+	return table, column, kind
+}
+
+func checkRetainedTargetProjectSQLCoordinates(t *testing.T, r protocolRig, point targetProjectSQLProposal,
+	f targetProjectSQLFixture, subject string) {
+	t.Helper()
 	for _, tc := range []struct {
 		name   string
 		object string
@@ -306,15 +326,7 @@ func checkRetainedTargetProjectSQLCoordinates(t *testing.T, r protocolRig, point
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			r := bindingFunctionalRequestRig(t, r, context.WithoutCancel(r.ctx))
-			table, column, kind := "access_binding_target_members", "object_id", 10
-			query, argument := member, tc.status
-			if tc.status == "" {
-				table, column, kind = "access_binding_emitted_tuples", "member_object_id", 11
-				query, argument = ledger, subject
-			}
-			inserted, err := r.admin.Exec(r.ctx, query, point.Binding, tc.object, argument)
-			require.NoError(t, err)
-			require.EqualValues(t, 1, inserted.RowsAffected())
+			table, column, kind := insertTargetProjectHistory(t, r, point.Binding, subject, tc.object, tc.status)
 			t.Cleanup(func() {
 				_, err := r.admin.Exec(r.ctx, `DELETE FROM ONLY kaname.`+pgx.Identifier{table}.Sanitize()+
 					` WHERE binding_id=$1 AND `+pgx.Identifier{column}.Sanitize()+`=$2`, point.Binding, tc.object)
@@ -471,4 +483,68 @@ func requireTargetProjectSQLCatalog(t *testing.T, r protocolRig, installed bool)
 		}
 		require.Equal(t, grants, unexpected)
 	}
+}
+
+func TestBindingTargetProjectEmptyCensus(t *testing.T) {
+	if testing.Short() {
+		t.Skip("requires PostgreSQL 16")
+	}
+	r := writerProtocolRig(t)
+	invitationDeliveryGrantReadiness(t, r)
+	f := seedTargetProjectSQLFixture(t, r)
+	targetProjectPublishStructure(t, r, f, "")
+	subject := f.recipients[0]
+	const module = "iam"
+	name := domain.RoleName("iam.point_retirement")
+	rules := domain.Rules{{Module: module, Resources: []string{"project"}, Verbs: []string{"get"}}}
+	projection, err := rolePolicyCatalog(t, r).Facts().ProjectGrantRules(rules, domain.PolicyOfRole(true, module))
+	require.NoError(t, err)
+	owner := lifecycleOwner(r)
+	w, err := owner.Writer(r.ctx)
+	require.NoError(t, err)
+	defer policyFixtureRollback(w)
+	role, created, err := w.RolesW().UpsertSystemRole(r.ctx, domain.Role{
+		ID: domain.SystemRoleID(name), Name: name, ClusterID: domain.ClusterSingletonID,
+		OwnerModule: module, Rules: rules, Permissions: projection.Permissions,
+	})
+	require.NoError(t, err)
+	require.True(t, created)
+	require.NoError(t, w.RolesW().ReplaceRuleSelectors(r.ctx, role.ID, projection.Selectors))
+	require.NoError(t, w.RolesW().ReplaceRoleVerbs(r.ctx, role.ID, projection.Verbs))
+	binding, err := bindingset.Insert(r.ctx, w.AccessBindingsW(), domain.AccessBinding{
+		ID: domain.AccessBindingID(ids.NewID(domain.PrefixAccessBinding)), RoleID: role.ID,
+		ResourceType: "account", ResourceID: f.account, Scope: domain.ScopeAccount,
+		SubjectType: domain.SubjectTypeUser, SubjectID: domain.SubjectID(subject),
+		Status: domain.AccessBindingStatusActive, GrantedByUserID: domain.UserID(f.issuer),
+		Target: domain.AccessTarget{Resources: []domain.ResourceRef{{Type: "iam.project", ID: f.project}}},
+	})
+	require.NoError(t, err)
+	require.NoError(t, w.Commit(r.ctx))
+	queue, claim := claimVerificationTarget(t, r, binding.ID)
+	// The grant remains active. The retired role removes all selectors before
+	// the first sweep, so neither a selected nor a retained member exists.
+	retire, err := owner.Writer(r.ctx)
+	require.NoError(t, err)
+	defer policyFixtureRollback(retire)
+	removed, err := retire.RolesW().RetireRole(r.ctx, role.ID, module, "empty project census", f.issuer)
+	require.NoError(t, err)
+	require.True(t, removed.Marked)
+	require.Zero(t, removed.RemovedTargetMembers)
+	require.NoError(t, retire.Commit(r.ctx))
+	claim.Observation = &seed.BindingObservation{}
+	trace := &targetProjectTrace{}
+	engine := bindingStageEngine(t, r, trace)
+	require.NoError(t, engine.SweepBinding(seed.WithBindingClaim(r.ctx, claim), binding.ID))
+	require.Empty(t, trace.point)
+	require.Len(t, trace.full, 1)
+	verificationFinishClaim(t, r, queue, claim)
+	var attempts []seed.BindingAttemptTiming
+	require.NoError(t, r.runtime.QueryRow(r.ctx, `SELECT attempts FROM ONLY kaname.binding_reconcile_observation
+		WHERE binding_id=$1 AND generation=$2 AND outcome='converged'`, binding.ID, claim.Generation).Scan(&attempts))
+	require.Len(t, attempts, 1)
+	require.Equal(t, "scoped_v1", attempts[0].ProjectCensus)
+	require.Equal(t, new(0), attempts[0].ProjectCoordinates)
+	requireTargetProjectWindowObservations(t, r)
+	require.False(t, ledgerHasTuple(t, r.ctx, r.runtime, binding.ID, "user:"+subject, "v_get", "project:"+f.project))
+	assertTargetProjectChangesRead(t, r, subject, f.project, false)
 }

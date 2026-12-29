@@ -200,27 +200,34 @@ func TestBindingCapturedGroupRejectsMalformedVersionEnvelope(t *testing.T) {
 }
 
 // No product hook: the test owns a real stage and observes its budget object.
-// RC uses the production entry/locks/prepare and always rolls back; successful
+// RC uses the production entry and checks and always rolls back. Successful
 // full apply/commit is tested by the original delta measurements separately.
 type BindingCapturedBudgetForTest struct {
 	SourceKeys, Coordinates, Groups, Commands, Descriptors int
 	AfterRRRows, AfterRRReads                              int
 	BeforePrepareRows, BeforePrepareReads                  int
 	AfterPrepareRows, AfterPrepareReads                    int
+	AfterEpochRows, AfterEpochReads                        int
+	AfterAdmissionRows, AfterAdmissionReads                int
 }
 
 func ProbeBindingCapturedBudgetForTest(t *testing.T, ctx context.Context, repo *Repository, bundle *granteffect.Bundle, id domain.AccessBindingID) BindingCapturedBudgetForTest {
+	t.Helper()
+	return probeBindingCapturedBudget(t, ctx, repo, bundle, id, &relverdict.AdministrativeReadBudget{})
+}
+
+func probeBindingCapturedBudget(t *testing.T, ctx context.Context, repo *Repository, bundle *granteffect.Bundle, id domain.AccessBindingID, budget *relverdict.AdministrativeReadBudget) BindingCapturedBudgetForTest {
 	t.Helper()
 	owner, err := NewGroupMembershipParticipant(ctx, repo, bundle)
 	require.NoError(t, err)
 	p, err := owner.NewBindingStageParticipant(ctx, slog.Default())
 	require.NoError(t, err)
-	stage, err := p.stage(ctx, id, false)
+	stage, err := p.stageAttempt(ctx, id, false, nil, nil, budget)
 	require.NoError(t, err)
 	defer stage.close()
 	require.NotNil(t, stage.sequence)
 	s := stage.sequence
-	budget := s.parents.source.budget
+	require.Same(t, budget, s.parents.source.budget)
 	out := BindingCapturedBudgetForTest{SourceKeys: len(s.parents.source.entries), Coordinates: len(s.coordinates), AfterRRRows: budget.RemainingRows(), AfterRRReads: budget.RemainingReads()}
 	for _, coordinate := range s.coordinates {
 		if coordinate.Type == "iam.group" {
@@ -259,12 +266,13 @@ func ProbeBindingCapturedBudgetForTest(t *testing.T, ctx context.Context, repo *
 		defer cancel()
 		require.NoError(t, w.Rollback(cleanup))
 	}()
-	var at time.Time
-	require.NoError(t, w.tx.QueryRow(ctx, `SELECT kaname.authority_binding_epoch_lock($1::text[],$2::jsonb)`, accounts, encoded).Scan(&at))
+	require.NoError(t, s.confirmTargetProject(ctx, w.tx, accounts))
+	at, err := stage.lockLegacyEpoch(ctx, w.tx, accounts, encoded)
+	require.NoError(t, err)
 	store := &reconcileStore{tx: w.tx, cat: p.facts, decisionAt: at}
 	require.NoError(t, store.AcquireBindingLock(ctx, id))
 	require.NoError(t, store.LockBindingsAndRoles(ctx, []domain.AccessBindingID{id}))
-	_, err = (&abReader{tx: w.tx}).Get(ctx, id)
+	current, err := (&abReader{tx: w.tx}).Get(ctx, id)
 	require.NoError(t, err)
 	require.NoError(t, grantMutationPreflight(ctx, w.tx, "binding"))
 	require.NoError(t, stage.children.lock(ctx, w.tx))
@@ -277,10 +285,22 @@ func ProbeBindingCapturedBudgetForTest(t *testing.T, ctx context.Context, repo *
 	// Derive the exact observed maximum size from that returned charge.
 	out.Descriptors = out.BeforePrepareRows - out.AfterPrepareRows - out.Commands
 	require.GreaterOrEqual(t, out.Descriptors, 0)
-	require.Equal(t, out.AfterRRRows, out.BeforePrepareRows)
-	require.Equal(t, out.AfterRRReads, out.BeforePrepareReads)
 	require.Less(t, out.AfterPrepareReads, out.BeforePrepareReads)
 	require.GreaterOrEqual(t, out.AfterPrepareReads, 0)
+	if !bindingHasExplicitProjectTarget(stage.binding) {
+		require.Equal(t, out.AfterRRRows, out.BeforePrepareRows)
+		require.Equal(t, out.AfterRRReads, out.BeforePrepareReads)
+		return out
+	}
+	_, err = stage.lockLegacyEpoch(ctx, w.tx, accounts, encoded)
+	require.NoError(t, err)
+	out.AfterEpochRows, out.AfterEpochReads = budget.RemainingRows(), budget.RemainingReads()
+	require.Equal(t, out.AfterPrepareRows-1, out.AfterEpochRows)
+	require.Equal(t, out.AfterPrepareReads-1, out.AfterEpochReads)
+	if stage.hasCommands {
+		require.NoError(t, w.requireActiveBinding(ctx, current, budget))
+	}
+	out.AfterAdmissionRows, out.AfterAdmissionReads = budget.RemainingRows(), budget.RemainingReads()
 	return out
 }
 

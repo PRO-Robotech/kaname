@@ -17,7 +17,14 @@ const (
 // All three functions are part of the same migration. Count every entry with
 // one of their names in kaname, including remnants with other signatures.
 const bindingProjectionCatalog = `CASE WHEN NOT $7::boolean THEN 'absent' ELSE
-    (SELECT CASE WHEN count(*)=0 THEN 'absent'
+    (SELECT ` + bindingProjectionSet + `
+     FROM (VALUES ($20::text,$21::text,$22::text,$23::text,$24::text,$25::text))
+     v5(capture,capture_body,rebase,rebase_body,proof,proof_body))
+  END`
+
+// The point reader and the earlier publication path must agree on what
+// constitutes the complete predecessor during a rolling downgrade.
+const bindingProjectionSet = `(SELECT CASE WHEN count(*)=0 THEN 'absent'
                  WHEN count(*)=3 AND bool_and(valid IS TRUE) THEN 'valid'
                  ELSE 'invalid' END
      FROM (
@@ -41,17 +48,16 @@ const bindingProjectionCatalog = `CASE WHEN NOT $7::boolean THEN 'absent' ELSE
                         WHERE a.grantee=0 AND a.privilege_type='EXECUTE' AND NOT a.is_grantable)
           )) AS valid
        FROM (VALUES
-         ('authority_binding_stage_capture_scoped_delta_v2',$20::text,$21::text,true,'v',
+         ('authority_binding_stage_capture_scoped_delta_v2',v5.capture,v5.capture_body,true,'v',
            ARRAY['logical_rows','logical_reads','delta_ready','projection_ready'],
            ARRAY['integer'::regtype::oid,'integer'::regtype::oid,'boolean'::regtype::oid,'boolean'::regtype::oid]),
-         ('authority_binding_stage_rebase_publication_v5',$22::text,$23::text,true,'v',
+         ('authority_binding_stage_rebase_publication_v5',v5.rebase,v5.rebase_body,true,'v',
            ARRAY['epochs','logical_rows','logical_reads'],
            ARRAY['jsonb'::regtype::oid,'integer'::regtype::oid,'integer'::regtype::oid]),
-         ('_authority_binding_confirm_projection_v1',$24::text,$25::text,false,'s',
+         ('_authority_binding_confirm_projection_v1',v5.proof,v5.proof_body,false,'s',
            ARRAY['logical_rows','logical_reads'],
            ARRAY['integer'::regtype::oid,'integer'::regtype::oid])
        ) w(name,signature,body_sha,public_entry,volatility,output_names,output_types)
        JOIN pg_catalog.pg_proc p ON p.proname=w.name
        JOIN pg_catalog.pg_namespace n ON n.oid=p.pronamespace AND n.nspname='kaname'
-     ) functions)
-  END`
+     ) functions)`

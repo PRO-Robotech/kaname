@@ -55,9 +55,10 @@ type BindingAttemptTiming struct {
 	// Older writers omit this field even for an empty program.
 	EmptyAccount bool `json:"empty_account,omitempty"`
 	// Per-object grants retain the actual capture entry and census size
-	// only after the writer has committed this generation.
+	// only after the writer has committed this generation. A complete
+	// scan with no selectors or retained members has an explicit zero.
 	ProjectCensus      string `json:"project_census,omitempty"`
-	ProjectCoordinates int    `json:"project_coordinates,omitempty"`
+	ProjectCoordinates *int   `json:"project_coordinates,omitempty"`
 	// Only set after a successful direct project rebase, never from a
 	// capability check. The receipt still determines the outcome of the work.
 	ProjectVerifier string              `json:"project_verifier,omitempty"`

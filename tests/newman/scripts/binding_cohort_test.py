@@ -436,6 +436,26 @@ class BindingCohortTest(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "empty account receipt"):
                 cohort.attempt_timing(attempt, defaultdict(list), Counter(), Counter(), measured=True)
 
+    def test_direct_project_requires_a_committed_typed_coordinate_count(self):
+        def validate(**fields):
+            attempt = evidence()[2]["trials"][1]["receipts"][1]["attempts"][-1]
+            attempt.update(path="global", project_census="target_v1", project_coordinates=2)
+            attempt.update(fields)
+            cohort.attempt_timing(attempt, defaultdict(list), Counter(), Counter(), measured=True)
+
+        validate()
+        for version in ("scoped_v1", "full_v3"):
+            validate(project_census=version, project_coordinates=31)
+            validate(project_census=version, project_coordinates=0)
+        for bad in (dict(path="accounts"), dict(project_census="unknown"), dict(project_coordinates=True),
+                    dict(project_coordinates=None), dict(project_coordinates=0), dict(project_coordinates=1),
+                    dict(project_coordinates=3), dict(project_census="scoped_v1", project_coordinates=-1),
+                    dict(project_verifier="v5"), dict(conflict="snapshot"), dict(skipped_apply=True),
+                    dict(empty_account=True), dict(project_census="full_v3", project_coordinates=100001),
+                    dict(apply_phases={"commit_ns": 2})):
+            with self.subTest(bad=bad), self.assertRaisesRegex(ValueError, "invalid committed project census"):
+                validate(**bad)
+
     def test_project_verifier_requires_a_known_version_and_global_writer(self):
         def validate(path, version, *, guard=True):
             attempt = evidence()[2]["trials"][1]["receipts"][1]["attempts"][-1]

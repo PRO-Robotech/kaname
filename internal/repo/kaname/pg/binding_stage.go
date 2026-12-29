@@ -306,9 +306,16 @@ func resetBindingSession(ctx context.Context, lease *pgxpool.Conn, timing *bindi
 	return err == nil && tag.String() == "DISCARD TEMP" && reset.Err() == nil && idle()
 }
 
-func (p *BindingStageParticipant) once(ctx context.Context, id domain.AccessBindingID, mode bindingStageMode, recorder reconcile.SizeRecorder, conflict *bindingSnapshotConflict) (result error) {
+func (p *BindingStageParticipant) once(ctx context.Context, id domain.AccessBindingID, mode bindingStageMode, recorder reconcile.SizeRecorder, conflict *bindingSnapshotConflict) error {
+	return p.onceWithBudget(ctx, id, mode, recorder, conflict, &relverdict.AdministrativeReadBudget{})
+}
+
+func (p *BindingStageParticipant) onceWithBudget(ctx context.Context, id domain.AccessBindingID, mode bindingStageMode, recorder reconcile.SizeRecorder, conflict *bindingSnapshotConflict, budget *relverdict.AdministrativeReadBudget) (result error) {
 	timing := newBindingTimer(ctx, "snapshot")
-	defer func() { timing.finish(result) }()
+	defer func() {
+		result = bindingStageBudgetFailure(result)
+		timing.finish(result)
+	}()
 	// Queue BEFORE acquiring a pool connection. The turn covers one snapshot
 	// and its checked apply, never the wait between attempts or the whole pass.
 	if weight := mode.maintenanceWeight(ctx, conflict); weight > 0 {
@@ -317,7 +324,7 @@ func (p *BindingStageParticipant) once(ctx context.Context, id domain.AccessBind
 		}
 		defer p.maintenance.Release(weight)
 	}
-	stage, err := p.stageAttempt(ctx, id, mode == bindingStageConverge, conflict, timing)
+	stage, err := p.stageAttempt(ctx, id, mode == bindingStageConverge, conflict, timing, budget)
 	if err != nil {
 		return atBindingSnapshotConflict(err, seed.BindingConflictStageSnapshotCapture)
 	}
@@ -335,8 +342,7 @@ func (p *BindingStageParticipant) once(ctx context.Context, id domain.AccessBind
 	// A claim for an explicit project also needs a fenced receipt on an
 	// unchanged pass. Recheck its epochs and lease through recordBindingApplication.
 	claim, queued := seed.BindingClaimFromContext(ctx)
-	directProjectClaim := queued && claim.ID == id && stage.binding.Scope == domain.ScopeAccount &&
-		len(stage.binding.Target.Resources) == 1 && stage.binding.Target.Resources[0].Type == domain.ScopeTypeProjectDotted
+	directProjectClaim := queued && claim.ID == id && bindingHasExplicitProjectTarget(stage.binding)
 	if mode == bindingStageSweep && stage.global && stage.sequence != nil && !stage.hasCommands &&
 		!stage.sequence.registrationDeltaReady && !directProjectClaim {
 		if err := ctx.Err(); err != nil {
@@ -394,6 +400,9 @@ func (p *BindingStageParticipant) once(ctx context.Context, id domain.AccessBind
 		result = preparedEntryFailure(result, w.Rollback(cleanup))
 		timing.released()
 	}()
+	if err = stage.sequence.confirmTargetProject(ctx, w.tx, accounts); err != nil {
+		return atBindingSnapshotConflict(err, seed.BindingConflictStageEpochLock)
+	}
 	// Rebase only over committed changes covered by the owner's proof.
 	// The local guard protects the named accounts and possible new matches
 	// through the subsequent prepare and apply.
@@ -405,7 +414,7 @@ func (p *BindingStageParticipant) once(ctx context.Context, id domain.AccessBind
 	if err != nil {
 		return err
 	}
-	lockEpoch := lockBindingStageEpoch
+	lockEpoch := stage.lockLegacyEpoch
 	prepare := stage.sequence.prepare
 	// Epoch locks закрывают legacy source writes даже в prepared/compatibility.
 	// Время решения берётся ПОСЛЕ их ожидания, не из snapshot либо начала TX.
@@ -579,7 +588,7 @@ func (p *BindingStageParticipant) once(ctx context.Context, id domain.AccessBind
 		timing.sample.EmptyAccount = emptyAccount
 		if directProjectClaim && stage.sequence.projectCensus != "" {
 			timing.sample.ProjectCensus = stage.sequence.projectCensus
-			timing.sample.ProjectCoordinates = len(stage.sequence.coordinates)
+			timing.sample.ProjectCoordinates = new(len(stage.sequence.coordinates))
 		}
 	}
 	if recorder != nil {
@@ -590,6 +599,22 @@ func (p *BindingStageParticipant) once(ctx context.Context, id domain.AccessBind
 	}
 	committed = true
 	return nil
+}
+
+func bindingHasExplicitProjectTarget(b domain.AccessBinding) bool {
+	return b.Scope == domain.ScopeAccount && len(b.Target.Resources) == 1 &&
+		b.Target.Resources[0].Type == domain.ScopeTypeProjectDotted
+}
+
+func (s *bindingStage) lockLegacyEpoch(ctx context.Context, tx pgx.Tx, accounts []string, expected []byte) (time.Time, error) {
+	if bindingHasExplicitProjectTarget(s.binding) && s.sequence != nil {
+		// The legacy lock reads the epoch witness too. SQL prepare accounts
+		// for its own comparison separately.
+		if err := chargeNativePolicyBudget(s.sequence.parents.source.budget, 1, 1); err != nil {
+			return time.Time{}, err
+		}
+	}
+	return lockBindingStageEpoch(ctx, tx, accounts, expected)
 }
 
 func lockBindingStageEpoch(ctx context.Context, tx pgx.Tx, accounts []string, expected []byte) (time.Time, error) {
@@ -603,7 +628,7 @@ func lockBindingStageEpoch(ctx context.Context, tx pgx.Tx, accounts []string, ex
 }
 
 func (p *BindingStageParticipant) stage(ctx context.Context, id domain.AccessBindingID, converge bool) (*bindingStage, error) {
-	return p.stageAttempt(ctx, id, converge, nil, nil)
+	return p.stageAttempt(ctx, id, converge, nil, nil, &relverdict.AdministrativeReadBudget{})
 }
 
 // The verifier runs as the function owner on the same backend after the
@@ -732,7 +757,7 @@ func (s *bindingStageCommandSpool) emit(ctx context.Context, command reconcile.B
 	return nil
 }
 
-func (p *BindingStageParticipant) stageAttempt(ctx context.Context, id domain.AccessBindingID, converge bool, conflict *bindingSnapshotConflict, timing *bindingTimer) (result *bindingStage, err error) {
+func (p *BindingStageParticipant) stageAttempt(ctx context.Context, id domain.AccessBindingID, converge bool, conflict *bindingSnapshotConflict, timing *bindingTimer, budget *relverdict.AdministrativeReadBudget) (result *bindingStage, err error) {
 	timing.markStage(stagePrimaryAcquire)
 	conn, err := p.owner.repo.master.Acquire(ctx)
 	if err != nil {
@@ -760,7 +785,11 @@ func (p *BindingStageParticipant) stageAttempt(ctx context.Context, id domain.Ac
 		timing.markStage(stageRRFinish)
 		cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 		defer cancel()
-		err = preparedEntryFailure(err, tx.Rollback(cleanup))
+		rollbackErr := tx.Rollback(cleanup)
+		if rollbackErr == nil && err != nil && stage.sequence != nil && stage.sequence.targetProject != nil {
+			err = stage.sequence.targetProjectFailure(ctx, conn, err)
+		}
+		err = preparedEntryFailure(err, rollbackErr)
 		timing.markStage(stageBeforeWriterAdmission)
 	}()
 	// Charge both the bounded command buffers and the physical table to
@@ -844,7 +873,15 @@ func (p *BindingStageParticipant) stageAttempt(ctx context.Context, id domain.Ac
 	if e != nil {
 		return nil, e
 	}
-	source, e := newResourceSourceCapture(tx, &relverdict.AdministrativeReadBudget{}, lifetime)
+	// The root witness was read before loading the binding so that it
+	// precedes capture. The binding's target determines the S12 budget.
+	projectTarget := bindingHasExplicitProjectTarget(stage.binding)
+	if projectTarget {
+		if err = chargeNativePolicyBudget(budget, 1, 1); err != nil {
+			return nil, err
+		}
+	}
+	source, e := newResourceSourceCapture(tx, budget, lifetime)
 	if e != nil {
 		return nil, e
 	}
@@ -853,10 +890,10 @@ func (p *BindingStageParticipant) stageAttempt(ctx context.Context, id domain.Ac
 		return nil, e
 	}
 	stage.sequence = &bindingSequenceCapture{parents: parents, binding: id, converge: converge, coordinates: []bindingSequenceCoordinate{}}
-	if e = stage.sequence.captureCarrier(ctx); e != nil {
+	store := &bindingSnapshotStore{reconcileStore: &reconcileStore{tx: tx, cat: p.facts}}
+	if e = stage.sequence.captureCarrier(ctx, store); e != nil {
 		return nil, e
 	}
-	store := &bindingSnapshotStore{reconcileStore: &reconcileStore{tx: tx, cat: p.facts}}
 	var inventory *bindingInventoryStore
 	if bs.Scope.Type == "project" || bs.Scope.Type == "cluster" {
 		inventory, err = newBindingInventoryStore(store, stage.sequence)
@@ -874,21 +911,11 @@ func (p *BindingStageParticipant) stageAttempt(ctx context.Context, id domain.Ac
 	if len(bs.Selectors) > 0 {
 		types["iam."+bs.Scope.Type] = true
 	}
-	rows, err := tx.Query(ctx, `SELECT DISTINCT object_type FROM kaname.access_binding_target_members WHERE binding_id=$1`, string(id))
-	if err != nil {
-		return nil, err
-	}
-	for rows.Next() {
-		var typ string
-		if err = rows.Scan(&typ); err != nil {
-			rows.Close()
+	if projectTarget {
+		if err = stage.sequence.addRetainedMemberTypes(types); err != nil {
 			return nil, err
 		}
-		types[typ] = true
-	}
-	err = rows.Err()
-	rows.Close()
-	if err != nil {
+	} else if err = readBindingMemberTypes(ctx, tx, id, types); err != nil {
 		return nil, err
 	}
 	ordered := make([]string, 0, len(types))
@@ -901,12 +928,12 @@ func (p *BindingStageParticipant) stageAttempt(ctx context.Context, id domain.Ac
 		bulk := inventory != nil && direct && typ != "iam.group"
 		after := ""
 		for {
-			if bulk {
+			if bulk || (projectTarget && stage.sequence.targetProject == nil) {
 				if err = chargeNativePolicyBudget(source.budget, 0, 1); err != nil {
 					return nil, err
 				}
 			}
-			ids, e := bindingCoordinatePage(ctx, tx, bs, typ, after)
+			ids, e := stage.sequence.coordinatePage(ctx, tx, bs, typ, after)
 			if e != nil {
 				return nil, e
 			}
@@ -1069,6 +1096,11 @@ func (p *BindingStageParticipant) stageAttempt(ctx context.Context, id domain.Ac
 		}
 		timing.markStage(stageRRVerify)
 	}
+	if projectTarget {
+		if err = chargeNativePolicyBudget(budget, 1, 1); err != nil {
+			return nil, err
+		}
+	}
 	if err = tx.QueryRow(ctx, `SELECT kaname.authority_binding_epoch_read($1::text[])`, accounts).Scan(&raw); err != nil {
 		return nil, err
 	}
@@ -1082,6 +1114,22 @@ func (p *BindingStageParticipant) stageAttempt(ctx context.Context, id domain.Ac
 		return nil, err
 	}
 	return stage, commit()
+}
+
+func readBindingMemberTypes(ctx context.Context, tx pgx.Tx, id domain.AccessBindingID, types map[string]bool) error {
+	rows, err := tx.Query(ctx, `SELECT DISTINCT object_type FROM kaname.access_binding_target_members WHERE binding_id=$1`, string(id))
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var typ string
+		if err = rows.Scan(&typ); err != nil {
+			return err
+		}
+		types[typ] = true
+	}
+	return rows.Err()
 }
 
 // Keyset pages берут надмножество candidates и прежние coordinates, включая

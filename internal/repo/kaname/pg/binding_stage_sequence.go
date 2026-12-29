@@ -11,6 +11,7 @@ import (
 	"github.com/PRO-Robotech/kaname/internal/apps/kaname/api/access_binding/reconcile"
 	"github.com/PRO-Robotech/kaname/internal/domain"
 	kaname "github.com/PRO-Robotech/kaname/internal/repo/kaname"
+	"github.com/PRO-Robotech/kaname/internal/repo/kaname/pg/relverdict"
 	"github.com/jackc/pgx/v5"
 )
 
@@ -42,9 +43,12 @@ type bindingSequenceCapture struct {
 	projectionDeltaCapable       bool
 	projectionDeltaReady         bool
 	projectCensus                string
+	targetProject                *bindingTargetProject
+	targetCatalogChecked         bool
+	targetCatalogInstalled       bool
 }
 
-func (s *bindingSequenceCapture) captureCarrier(ctx context.Context) error {
+func (s *bindingSequenceCapture) captureCarrier(ctx context.Context, store *bindingSnapshotStore) error {
 	for _, kind := range []resourceSourceKind{resourceSourceBinding, resourceSourceBindingSubjects, resourceSourceBindingMembers, resourceSourceBindingLedger} {
 		if _, err := s.parents.source.read(ctx, s.parents.tx, resourceSourceKey{kind: kind, typ: "binding", id: string(s.binding)}); err != nil {
 			return err
@@ -62,10 +66,33 @@ func (s *bindingSequenceCapture) captureCarrier(ctx context.Context) error {
 		return s.findRegistrationDeltaCapability(ctx, b.Scope)
 	}
 	if b.Scope == domain.ScopeAccount && b.ResourceType == "account" {
-		return s.findRegistrationDeltaCapability(ctx, b.Scope)
+		if err := s.findRegistrationDeltaCapability(ctx, b.Scope); err != nil {
+			return err
+		}
+		return s.findTargetProject(ctx, store, b, out.roles[string(b.RoleID)])
 	}
 	return nil
 }
+
+// The complete same-snapshot member inventory includes all old statuses.
+func (s *bindingSequenceCapture) addRetainedMemberTypes(types map[string]bool) error {
+	key := resourceSourceKey{kind: resourceSourceBindingMembers, typ: "binding", id: string(s.binding)}
+	rows, complete := s.parents.source.entries[key]
+	if !complete {
+		return kaname.ErrSourceUnconfirmed
+	}
+	for _, row := range rows {
+		var member struct {
+			Type string `json:"object_type"`
+		}
+		if err := json.Unmarshal(row.value, &member); err != nil {
+			return err
+		}
+		types[member.Type] = true
+	}
+	return nil
+}
+
 func (s *bindingSequenceCapture) captureCoordinate(ctx context.Context, typ, id string, input reconcile.CapturedObjectDiff, commands []reconcile.BindingCommand, group *bindingCapturedGroupStore) error {
 	_, present, err := s.parents.captureObjectProjection(ctx, typ, id)
 	if err != nil {
@@ -111,6 +138,32 @@ func (s *bindingSequenceCapture) recordCoordinate(typ, id string, input reconcil
 	s.coordinates = append(s.coordinates, bindingSequenceCoordinate{typ, id, desired, commands})
 	return nil
 }
+
+// The historical v3 guard groups oversized jsonb with invalid arguments
+// (42501). Measure the same representation before entering any compiler.
+// Our typed proposal contains strings, integers, booleans and containers.
+// jsonb::text can add a space after each separator. Go's compact encoding
+// escapes at least as much as jsonb, so small proposals need no round trip.
+const bindingCaptureMaxBytes = 64 << 20
+
+func checkBindingCaptureSize(ctx context.Context, tx pgx.Tx, budget *relverdict.AdministrativeReadBudget, payload []byte) error {
+	if len(payload) <= bindingCaptureMaxBytes/2 {
+		return nil
+	}
+	if err := chargeNativePolicyBudget(budget, 1, 1); err != nil {
+		return err
+	}
+	var fits bool
+	if err := tx.QueryRow(ctx, `SELECT pg_catalog.octet_length($1::jsonb::text) <= $2::integer`,
+		payload, bindingCaptureMaxBytes).Scan(&fits); err != nil {
+		return err
+	}
+	if !fits {
+		return kaname.ErrSourceReadLimit
+	}
+	return nil
+}
+
 func (s *bindingSequenceCapture) verifySnapshot(ctx context.Context, accounts []string, epochs map[string]json.RawMessage) error {
 	sources := make([]resourceProposalSource, 0, len(s.parents.source.entries))
 	for key, rows := range s.parents.source.entries {
@@ -141,7 +194,20 @@ func (s *bindingSequenceCapture) verifySnapshot(ctx context.Context, accounts []
 	}
 	var rows, reads int
 	budget := s.parents.source.budget
+	if err := checkBindingCaptureSize(ctx, s.parents.tx, budget, payload); err != nil {
+		return err
+	}
 	switch {
+	case s.targetProject != nil:
+		s.projectCensus = "target_v1"
+		if accounts != nil {
+			return kaname.ErrSourceUnconfirmed
+		}
+		// A downgrade must be checked outside this RR snapshot. Let the
+		// caller roll it back before querying the current migration ledger.
+		err = s.parents.tx.QueryRow(ctx, `SELECT logical_rows,logical_reads
+    FROM kaname.authority_binding_stage_capture_target_project_v1($1::jsonb,$2::text[],$3::jsonb,$4,$5)`,
+			payload, accounts, encoded, budget.RemainingRows(), budget.RemainingReads()).Scan(&rows, &reads)
 	case s.projectionDeltaCapable && accounts == nil:
 		err = s.queryOptionalBindingDelta(ctx, s.parents.tx, bindingProjectionCapture, func(run pgx.Tx) error {
 			return run.QueryRow(ctx, `SELECT logical_rows,logical_reads,delta_ready,projection_ready
@@ -210,9 +276,15 @@ func (s *bindingSequenceCapture) prepare(ctx context.Context, tx pgx.Tx, id doma
 	if s == nil || s.binding != id || s.parents == nil || s.parents.source.conn != tx.Conn() {
 		return kaname.ErrSourceUnconfirmed
 	}
+	budget := s.parents.source.budget
+	// prepare_v3 treats fewer than two reads as an invalid envelope. A
+	// well-formed attempt with that remainder exhausted its source budget.
+	if budget.RemainingReads() < 2 {
+		return kaname.ErrSourceReadLimit
+	}
 	var rows, reads int
-	if err := tx.QueryRow(ctx, `SELECT logical_rows,logical_reads FROM kaname.authority_binding_stage_sequence_prepare_v3($1,$2::text[],$3::jsonb,$4,$5)`, string(id), accounts, epochs, s.parents.source.budget.RemainingRows(), s.parents.source.budget.RemainingReads()).Scan(&rows, &reads); err != nil {
+	if err := tx.QueryRow(ctx, `SELECT logical_rows,logical_reads FROM kaname.authority_binding_stage_sequence_prepare_v3($1,$2::text[],$3::jsonb,$4,$5)`, string(id), accounts, epochs, budget.RemainingRows(), budget.RemainingReads()).Scan(&rows, &reads); err != nil {
 		return err
 	}
-	return chargeNativePolicyBudget(s.parents.source.budget, rows, reads)
+	return chargeNativePolicyBudget(budget, rows, reads)
 }

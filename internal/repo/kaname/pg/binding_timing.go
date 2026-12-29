@@ -10,6 +10,7 @@ import (
 
 	"github.com/PRO-Robotech/kaname/internal/apps/kaname/seed"
 	kaname "github.com/PRO-Robotech/kaname/internal/repo/kaname"
+	"github.com/PRO-Robotech/kaname/internal/repo/kaname/pg/relverdict"
 	"github.com/PRO-Robotech/kaname/internal/repo/kaname/pg/target_members"
 	"github.com/jackc/pgx/v5/pgconn"
 )
@@ -292,7 +293,7 @@ func (b *bindingTimer) finish(err error) {
 		b.sample.SkippedApply = false
 		b.sample.EmptyAccount = false
 		b.sample.ProjectCensus = ""
-		b.sample.ProjectCoordinates = 0
+		b.sample.ProjectCoordinates = nil
 	}
 	switch state := bindingAttemptState(err); state {
 	case "snapshot", "scope", "clock", "40001", "40P01":
@@ -303,12 +304,29 @@ func (b *bindingTimer) finish(err error) {
 	b.observation.Attempts = append(b.observation.Attempts, b.sample)
 }
 
+func bindingStageBudgetFailure(err error) error {
+	if !bindingStageBudgetExhausted(err) || preparedCleanupFailed(err) {
+		return err
+	}
+	var state *pgconn.PgError
+	if errors.As(err, &state) && state != nil && state.Code == "54000" {
+		return err
+	}
+	return errors.Join(&pgconn.PgError{Code: "54000", Message: "binding stage source budget exceeded"}, err)
+}
+
+func bindingStageBudgetExhausted(err error) bool {
+	return errors.Is(err, kaname.ErrSourceReadLimit) || errors.Is(err, relverdict.ErrAdministrativeSourceLimit)
+}
+
 func bindingAttemptState(err error) string {
 	switch {
 	case err == nil:
 		return ""
 	case preparedCleanupFailed(err):
 		return "cleanup"
+	case bindingStageBudgetExhausted(err):
+		return "54000"
 	case errors.Is(err, kaname.ErrBindingStageEpochChanged):
 		return "snapshot"
 	case errors.Is(err, kaname.ErrAuthorityClassificationChanged):
