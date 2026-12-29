@@ -509,6 +509,14 @@ func TestBindingEmptyAccountFinalizeIsAtomicInSavepoint(t *testing.T) {
 }
 
 func TestBindingEmptyAccountP8RepairsMissingTuple(t *testing.T) {
+	if testing.Short() {
+		t.Skip("requires PostgreSQL 16")
+	}
+	t.Run("missing-tuple", testBindingEmptyAccountP8RepairsMissingTuple)
+	t.Run("logical-restore-acl", testBindingEmptyAccountLogicalRestoreACL)
+}
+
+func testBindingEmptyAccountP8RepairsMissingTuple(t *testing.T) {
 	r := writerProtocolRig(t)
 	r = bindingFunctionalRequestRig(t, r, context.WithoutCancel(r.ctx))
 	id, user := emptyAccountFixture(t, r)

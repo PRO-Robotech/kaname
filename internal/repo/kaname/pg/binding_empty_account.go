@@ -38,6 +38,8 @@ func (s *bindingSequenceCapture) canVerifyEmptyAccount(ctx context.Context, tx p
 	}
 	const verifyBody = "dde8c16252d47e1f2ef822256bdaaf8937c1b7a976ee38b900eaa5aa49bf74a9"
 	const finalizeBody = "2d27dc79a3464258561f05843ec1cb988beca8a0139828b67afc864fdaaed11b"
+	// pg_dump omits default-equivalent function ACLs. On restore, NULL
+	// represents the PostgreSQL default while an explicit REVOKE still applies.
 	var present, valid int
 	err := tx.QueryRow(ctx, `SELECT count(*),count(*) FILTER (
         WHERE p.oid=pg_catalog.to_regprocedure(w.signature) AND p.proowner=n.nspowner
@@ -55,9 +57,10 @@ func (s *bindingSequenceCapture) canVerifyEmptyAccount(ctx context.Context, tx p
                 || ARRAY['integer'::regtype,'integer'::regtype,'timestamptz'::regtype,'integer'::regtype,'integer'::regtype]::oid[]
           AND p.proconfig=ARRAY['search_path=pg_catalog, pg_temp']
           AND pg_catalog.has_function_privilege(p.oid,'EXECUTE')
-          AND EXISTS(SELECT FROM pg_catalog.aclexplode(p.proacl) a
+          AND EXISTS(SELECT FROM pg_catalog.aclexplode(coalesce(p.proacl,pg_catalog.acldefault('f',p.proowner))) a
                      WHERE a.grantee=0 AND a.grantor=p.proowner AND a.privilege_type='EXECUTE' AND NOT a.is_grantable)
-          AND NOT EXISTS(SELECT FROM pg_catalog.aclexplode(p.proacl) a WHERE a.grantee NOT IN (0,p.proowner))
+          AND NOT EXISTS(SELECT FROM pg_catalog.aclexplode(coalesce(p.proacl,pg_catalog.acldefault('f',p.proowner))) a
+                         WHERE a.grantee NOT IN (0,p.proowner))
           AND pg_catalog.encode(pg_catalog.sha256(pg_catalog.convert_to(p.prosrc,'UTF8')),'hex')=w.body)
       FROM pg_catalog.pg_proc p JOIN pg_catalog.pg_namespace n ON n.oid=p.pronamespace
       JOIN (VALUES
