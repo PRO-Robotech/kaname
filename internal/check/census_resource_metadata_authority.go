@@ -614,7 +614,7 @@ func metadataPreparedExecutor(protocol, prepared *ast.File) bool {
 	}
 	bindings := routeLocalBindings(execute)
 	if bindings["open"] != 1 || bindings["action"] != 1 || bindings["ctx"] != 1 || bindings["preparedCtx"] != 2 ||
-		bindings["attemptCtx"] != 3 || bindings["last"] != 2 || bindings["commit"] != 1 || bindings["roleTrace"] != 1 {
+		bindings["attemptCtx"] != 3 || bindings["last"] != 2 || bindings["commit"] != 1 || bindings["trace"] != 1 {
 		return false
 	}
 	// Передача адреса флага или контекста допускает изменение без прямого присваивания.
@@ -628,7 +628,7 @@ func metadataPreparedExecutor(protocol, prepared *ast.File) bool {
 	preparedAt := childAuthorityStatementIndex(execute,
 		"preparedCtx := context.WithValue(ctx, preparedSingleEntryKey{}, true)",
 		"preparedCtx = context.WithValue(preparedCtx, preparedReadBudgetKey{}, &relverdict.AdministrativeReadBudget{})",
-		"roleTrace := roleCreateTraceFromContext(ctx)",
+		"trace := preparedAttemptTraceFromContext(ctx)",
 		"var last error")
 	if preparedAt < 0 {
 		return false
@@ -639,7 +639,7 @@ func metadataPreparedExecutor(protocol, prepared *ast.File) bool {
 			continue
 		}
 		attemptAt := childAuthorityStatementIndex(&ast.FuncDecl{Body: loop.Body},
-			"if roleTrace != nil { roleTrace.begin() }",
+			"if trace != nil { trace.begin() }",
 			"attemptCtx := preparedCtx",
 			"if policyPopulationChanged(last) { attemptCtx = context.WithValue(attemptCtx, preparedPolicyPopulationRetryKey{}, true) }",
 			"if withdrawalSnapshotChanged(last) { attemptCtx = context.WithValue(attemptCtx, preparedWithdrawalSnapshotRetryKey{}, true) }",
@@ -658,7 +658,7 @@ func metadataPreparedExecutor(protocol, prepared *ast.File) bool {
 			}
 			attempt, ok := call.Fun.(*ast.FuncLit)
 			if !ok || i != attemptAt+5 || i+2 >= len(loop.Body.List) ||
-				!childAuthoritySame(loop.Body.List[i+1], "if roleTrace != nil { roleTrace.finish(last) }") ||
+				!childAuthoritySame(loop.Body.List[i+1], "if trace != nil { trace.finish(last) }") ||
 				!childAuthoritySame(loop.Body.List[i+2], "if last == nil { return nil }") || !metadataPreparedAttempt(attempt) {
 				return false
 			}
@@ -693,7 +693,7 @@ func metadataPreparedAttempt(attempt *ast.FuncLit) bool {
 }()`, "if err = ctx.Err(); err != nil { return err }")
 	commitAt := childAuthorityStatementIndex(fn, "if err = action(attemptCtx, tx); err != nil { return err }",
 		"if err = ctx.Err(); err != nil { return err }", "if !commit { return nil }", "commitStarted = true",
-		`noteRoleCreatePhase(attemptCtx, "commit")`,
+		`if trace != nil { trace.notePhase(preparedAttemptCommitPhase) }`,
 		"if err = tx.Commit(attemptCtx); err != nil { return err }", "committed = true", "return nil")
 	// Смежные блоки исчерпывают тело: один defer владеет откатом и
 	// сохраняет ошибку попытки в именованном результате.

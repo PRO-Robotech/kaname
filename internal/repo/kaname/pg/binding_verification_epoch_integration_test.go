@@ -80,7 +80,7 @@ func verifyIndependentConfirmation(t *testing.T, route string) {
 		f.id = target
 	}
 	queue, claim := f.claim(t)
-	var others [3]humansession.ConfirmVerificationInput
+	others := make([]humansession.ConfirmVerificationInput, steps)
 	for i := range others {
 		others[i] = verificationPeer(t, f, i)
 	}

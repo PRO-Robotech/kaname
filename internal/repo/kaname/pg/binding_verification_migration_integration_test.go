@@ -171,9 +171,6 @@ func TestBindingVerificationMigrationRoundTrip(t *testing.T) {
 	peer := seedMemberUser(t, ctx, r.admin, r.b, "verify-upgrade-peer")
 	queue := kanamepg.NewBindingWorkQueue(r.runtime, "verification-upgrade")
 	require.NoError(t, queue.RequestBinding(ctx, target.binding, 1))
-	claim, err := queue.ClaimBinding(ctx, 2*time.Minute)
-	require.NoError(t, err)
-	require.Equal(t, target.binding, claim.ID)
 
 	// Ordering and applicability of old evidence are tested in the existing
 	// producer suites. Populate both old formats here to detect a destructive
@@ -215,7 +212,6 @@ func TestBindingVerificationMigrationRoundTrip(t *testing.T) {
 
 	beforeSchema := activeActiveUpgradeSchema(t, r)
 	freshSchema := activeActiveUpgradeSchema(t, fresh)
-	before := bindingVerificationPreserved(t, r, claim)
 	beforeLedger := userUnblockUpgradeLedger(t, r, provider, bindingVerificationPrevious)
 	old, published := historicalReadinessPair(t, stage, bindingVerificationPrevious)
 	oldReadiness := old.Check(schemaguard.PgxVersionReader(r.admin))
@@ -226,15 +222,16 @@ func TestBindingVerificationMigrationRoundTrip(t *testing.T) {
 	runtimeAccess(t, freshOther, true)
 	require.Zero(t, bindingVerificationHistoryImage(t, ctx, fresh.admin).count)
 
+	// Keep the active lease for the round trip. The separate clean database
+	// and the initial catalog/ledger reads are already complete.
+	claim, err := queue.ClaimBinding(ctx, 2*time.Minute)
+	require.NoError(t, err)
+	require.Equal(t, target.binding, claim.ID)
+	before := bindingVerificationPreserved(t, r, claim)
+
 	check := func(t *testing.T, upgraded bool) {
 		t.Helper()
-		version, schema := bindingVerificationPrevious, beforeSchema
-		if upgraded {
-			version, schema = bindingVerificationVersion, freshSchema
-		}
-		activeActiveUpgradeEqualSchema(t, schema, activeActiveUpgradeSchema(t, r))
 		bindingVerificationCatalog(t, r, upgraded)
-		userUnblockUpgradeLedger(t, r, provider, version)
 		runtimeAccess(t, r.runtime, upgraded)
 		runtimeAccess(t, other, upgraded)
 		if upgraded {
@@ -245,9 +242,22 @@ func TestBindingVerificationMigrationRoundTrip(t *testing.T) {
 		require.NoError(t, newReadiness(ctx))
 		require.Equal(t, before, bindingVerificationPreserved(t, r, claim))
 	}
+	// The initial schema and ledger were read above. Only a migration
+	// justifies another full catalog and history scan of this database.
+	checkTransition := func(t *testing.T, upgraded bool) string {
+		t.Helper()
+		version, schema := bindingVerificationPrevious, beforeSchema
+		if upgraded {
+			version, schema = bindingVerificationVersion, freshSchema
+		}
+		activeActiveUpgradeEqualSchema(t, schema, activeActiveUpgradeSchema(t, r))
+		ledger := userUnblockUpgradeLedger(t, r, provider, version)
+		check(t, upgraded)
+		return ledger
+	}
 	check(t, false)
 	bindingVerificationMigrate(t, ctx, provider, true)
-	check(t, true)
+	checkTransition(t, true)
 	require.Zero(t, bindingVerificationHistoryImage(t, ctx, r.admin).count)
 	tag, err := r.admin.Exec(ctx, `UPDATE ONLY kaname.users SET email_verified_at=statement_timestamp() WHERE id=$1`, peer)
 	require.NoError(t, err)
@@ -255,10 +265,10 @@ func TestBindingVerificationMigrationRoundTrip(t *testing.T) {
 	require.Equal(t, 1, bindingVerificationHistoryImage(t, ctx, r.admin).count)
 	before = bindingVerificationPreserved(t, r, claim)
 	bindingVerificationMigrate(t, ctx, provider, false)
-	check(t, false)
-	require.Equal(t, beforeLedger, userUnblockUpgradeLedger(t, r, provider, bindingVerificationPrevious))
+	downgradedLedger := checkTransition(t, false)
+	require.Equal(t, beforeLedger, downgradedLedger)
 	bindingVerificationMigrate(t, ctx, provider, true)
-	check(t, true)
+	checkTransition(t, true)
 	require.Zero(t, bindingVerificationHistoryImage(t, ctx, r.admin).count, "reinstall must not invent evidence for the older revisions")
 	t.Log("clean install, populated Up, Down and repeat Up preserved the old journals and active lease")
 }

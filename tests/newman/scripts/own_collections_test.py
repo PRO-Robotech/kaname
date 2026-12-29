@@ -1798,6 +1798,39 @@ def test_restored_project_generations_straddle_invitation_activation():
     assert [step[-1] for step in steps if step[0] == "pg_project_readers"] == ["restore_c07", "restore_i06"]
 
 
+PROJECT_PG_CASES = {
+    name: BINDING_VERIFICATION_CASES[name]
+    for name in ("TestProjectReadConcurrentWithdrawal", "TestBindingProjectBirthRequiresFreshSnapshot")
+}
+
+
+def project_checks_in_registration(job):
+    step, = [s for s in job["steps"] if s.get("id") == "binding-registration-pg"]
+    assert step["if"] == "env.KANAME_P12_EXPERIMENT == '' && matrix.half == 'keys'"
+    assert step["timeout-minutes"] == 12
+    assert step["env"]["KANAME_REQUIRE_INTEGRATION"] == "1"
+    assert not step.get("continue-on-error")
+    command = "bash .github/scripts/binding-project-checks.sh &"
+    lines = step["run"].strip().splitlines()
+    assert lines[0] == "set -euo pipefail"
+    assert lines.count(command) == 1
+    assert lines[lines.index(command) + 1] == "project_pid=$!"
+    assert lines[-1] == 'wait "$project_pid"'
+    assert lines.index(command) < next(i for i, line in enumerate(lines) if "TestBindingStage" in line)
+    return {**step, "run": (ROOT / ".github/scripts/binding-project-checks.sh").read_text()}
+
+
+@pytest.mark.parametrize("before", [
+    "bash .github/scripts/binding-project-checks.sh &", "project_pid=$!", 'wait "$project_pid"',
+])
+def test_binding_verification_requires_project_checks(own_job, before):
+    mutated = deepcopy(own_job)
+    step, = [s for s in mutated["steps"] if s.get("id") == "binding-registration-pg"]
+    step["run"] = step["run"].replace(before, "true")
+    with pytest.raises(AssertionError):
+        project_checks_in_registration(mutated)
+
+
 def required_binding_verification_step(job):
     steps = job["steps"]
     candidates = [step for step in steps if step.get("id") == "binding-verification-pg"]
@@ -1884,6 +1917,8 @@ def test_binding_verification_wiring_rejects_disabled_checks(own_job, mutation):
       for name in (parent, *(f"{parent}/{child}" for child in children.split()))),
     ("missing", "TestHistoricalMigrationBaselineEligibility"),
     ("missing", "TestHistoricalMigrationBaselineIsolation/isolated-clones"),
+    ("go-failed", "TestProjectReadConcurrentWithdrawal"),
+    ("go-failed", "TestBindingProjectBirthRequiresFreshSnapshot"),
     ("nested-skip", "TestProjectReadConcurrentWithdrawal/FULL/ArmNames/account-8"),
     ("wrong-log", "TestProjectReadConcurrentWithdrawal/Gen1/ArmAnchor/account-1"),
     ("wrong-log", "TestBindingWithdrawalRetryCapacity/one_or_two_seats"),
@@ -1901,19 +1936,27 @@ def test_binding_verification_wiring_rejects_disabled_checks(own_job, mutation):
 ])
 def test_binding_verification_step_requires_real_pass_lines(own_job, tmp_path, verdict, test_name):
     step = required_binding_verification_step(own_job)
-    result, groups = exercise_pg_groups(step, tmp_path, BINDING_VERIFICATION_CASES, verdict, test_name, "12m", 3)
+    if verdict == "complete" or (test_name or "").split("/")[0] in PROJECT_PG_CASES:
+        path = tmp_path / "project"
+        path.mkdir()
+        exercise_pg_groups(project_checks_in_registration(own_job), path, PROJECT_PG_CASES,
+                           verdict, test_name, "12m", 1)
+        if verdict != "complete":
+            return
+    remaining = {name: cases for name, cases in BINDING_VERIFICATION_CASES.items() if name not in PROJECT_PG_CASES}
+    result, groups = exercise_pg_groups(step, tmp_path, remaining, verdict, test_name, "12m", 3)
     if verdict in ("wrong-binary", "wrong-target", "missing-target"):
         assert "C06" in result.stderr
     target, = [group for group in groups if "TestBindingTargetProjectClaim" in group]
     assert set(target) == TARGET_PROJECT_CASES.keys() | {
         "TestBindingVerificationMigrationLiveConsumer",
         "TestBindingVerificationMigrationRoundTrip",
-        "TestBindingProjectBirthRequiresFreshSnapshot",
+        "TestBindingVerificationLateIntervalAtEpochLock",
     }
     left, right = sorted((group for group in groups if group is not target),
                          key=lambda cases: "TestBindingVerificationSharedBudget" in cases)
     assert "TestBindingProjectAdmissionProtocol" in right
-    assert "TestProjectReadConcurrentWithdrawal" in right
+    assert set(PROJECT_PG_CASES).isdisjoint(left + right + target)
     assert "TestBindingWithdrawalRetryCapacity" in right
     assert "TestOrdinaryInviteSharedActiveRecipients" in right
     assert "TestOrdinaryInviteRetriesWithReservedFullPolicyCensus" in left

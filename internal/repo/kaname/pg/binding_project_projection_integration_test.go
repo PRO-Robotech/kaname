@@ -17,6 +17,8 @@ import (
 	iamerr "github.com/PRO-Robotech/kaname/internal/errors"
 	kaname "github.com/PRO-Robotech/kaname/internal/repo/kaname"
 	kanamepg "github.com/PRO-Robotech/kaname/internal/repo/kaname/pg"
+	"github.com/PRO-Robotech/kaname/internal/repo/kaname/pg/relverdict"
+	"github.com/jackc/pgx/v5"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -160,14 +162,37 @@ func (f projectProjectionFixture) inventory(t *testing.T) projectProjectionInven
 	return projectProjectionInventory{coords, sources, rejected, audits}
 }
 
+// The invitees already exist in IAM. Prepare their sessions and verification
+// mail before starting the sweep. Confirmation still activates each invite
+// between the captured snapshot and the writer's entry.
+func (f projectProjectionFixture) prepareInvitedUsers(t *testing.T, first, count int) []registration.Output {
+	t.Helper()
+	invited := make([]registration.Output, count)
+	for i := range invited {
+		invited[i] = f.registerInvitedUser(t, first+i)
+	}
+	return invited
+}
+
+func (f projectProjectionFixture) registerInvitedUser(t *testing.T, index int) registration.Output {
+	t.Helper()
+	out := registerProjectInviteUser(t, f.request(t), f.registrar, fmt.Sprintf("projection-pending-%d@example.invalid", index))
+	require.True(t, out.Invited)
+	require.Equal(t, domain.InviteStatusPending, out.View.User.InviteStatus)
+	return out
+}
+
 func (f projectProjectionFixture) activate(t *testing.T, index int, inventory projectProjectionInventory,
 	prior []bindingRejectionMember, fresh bool,
 ) string {
 	t.Helper()
-	r := f.request(t)
-	out := registerProjectInviteUser(t, r, f.registrar, fmt.Sprintf("projection-pending-%d@example.invalid", index))
-	require.True(t, out.Invited)
-	require.Equal(t, domain.InviteStatusPending, out.View.User.InviteStatus)
+	return f.activatePreparedInvite(t, f.registerInvitedUser(t, index), inventory, prior, fresh)
+}
+
+func (f projectProjectionFixture) activatePreparedInvite(t *testing.T, out registration.Output, inventory projectProjectionInventory,
+	prior []bindingRejectionMember, fresh bool,
+) string {
+	t.Helper()
 	user, home := string(out.View.User.ID), string(out.View.User.AccountID)
 	require.NotEqual(t, f.tenant, home)
 	require.Contains(t, inventory.coords, originalBindingCoord{"iam.user", user})
@@ -198,11 +223,35 @@ func (f projectProjectionFixture) requireCapture(t *testing.T, sweep *verificati
 
 func (f projectProjectionFixture) requireRights(t *testing.T, r protocolRig, projects ...string) {
 	t.Helper()
-	require.True(t, ledgerHasTuple(t, r.ctx, r.runtime, f.binding, "user:"+string(f.owner.View.User.ID), "admin", "project:"+f.project))
-	for _, project := range projects {
-		require.False(t, ledgerHasTuple(t, r.ctx, r.runtime, f.binding, "user:"+string(f.owner.View.User.ID), "admin", "project:"+project))
-		checkVerificationAccess(t, r, string(f.owner.View.User.ID), "admin", "project:"+f.project, "project:"+project)
+	projectIDs := append([]string{f.project}, projects...)
+	objects := make([]string, len(projectIDs))
+	for i, project := range projectIDs {
+		if i != 0 {
+			require.NotEqual(t, f.project, project)
+		}
+		objects[i] = "project:" + project
 	}
+	subject := "user:" + string(f.owner.View.User.ID)
+	tx, err := r.runtime.BeginTx(r.ctx, pgx.TxOptions{AccessMode: pgx.ReadOnly})
+	require.NoError(t, err)
+	lifecycleRollback(t, tx)
+
+	var emitted []string
+	require.NoError(t, tx.QueryRow(r.ctx, `SELECT coalesce(array_agg(DISTINCT object), ARRAY[]::text[])
+		FROM kaname.access_binding_emitted_tuples
+		WHERE binding_id=$1 AND fga_user=$2 AND relation='admin' AND object=ANY($3::text[])`,
+		f.binding, subject, objects).Scan(&emitted))
+	require.Equal(t, objects[:1], emitted)
+
+	var at time.Time
+	require.NoError(t, tx.QueryRow(r.ctx, `SELECT clock_timestamp()`).Scan(&at))
+	asker := relverdict.NewSemanticTransactionAsker(tx, r.bundle, at)
+	for i, project := range projectIDs {
+		allowed, err := asker.Allowed(r.ctx, subject, "project", project, "admin", nil)
+		require.NoError(t, err)
+		require.Equal(t, i == 0, allowed, "project %s", project)
+	}
+	require.NoError(t, tx.Rollback(r.ctx))
 }
 
 func (f projectProjectionFixture) requireEffects(t *testing.T, inventory projectProjectionInventory, prior []bindingRejectionMember) {
@@ -214,6 +263,7 @@ func (f projectProjectionFixture) requireEffects(t *testing.T, inventory project
 func (f projectProjectionFixture) checkV4Conflicts(t *testing.T, pass int) {
 	t.Helper()
 	const attempts = 4
+	invited := f.prepareInvitedUsers(t, 3+pass*attempts, attempts)
 	r := f.request(t)
 	initialMembers, initialAudits := bindingRejectionEffects(t, r, f.binding)
 	if pass == 0 {
@@ -227,13 +277,12 @@ func (f projectProjectionFixture) checkV4Conflicts(t *testing.T, pass int) {
 	r = f.request(t)
 	sweep := startVerificationSweep(t, r, claim, false, slices.Repeat([]string{verificationEntry}, attempts)...)
 	var projects []string
-	for i := range attempts {
+	var inventories [attempts]projectProjectionInventory
+	for i, invite := range invited {
 		gate := sweep.pause(t)
 		require.Equal(t, "global", gate.args[0])
 		current := f.inventory(t)
-		f.requireCapture(t, sweep, current, i+1)
-		require.Len(t, sweep.conflicts, i)
-		require.Zero(t, sweep.applies)
+		inventories[i] = current
 		r := f.request(t)
 		verificationAssertUnapplied(t, r, claim)
 		members, audits := bindingRejectionEffects(t, r, f.binding)
@@ -243,7 +292,7 @@ func (f projectProjectionFixture) checkV4Conflicts(t *testing.T, pass int) {
 			delta := f.registerAndConfirm(t, pass)
 			projects = append(projects, delta.project)
 		}
-		projects = append(projects, f.activate(t, 3+pass*attempts+i, current, initialMembers, pass == 0))
+		projects = append(projects, f.activatePreparedInvite(t, invite, current, initialMembers, pass == 0))
 		f.requireRights(t, f.request(t), projects...)
 		close(gate.resume)
 	}
@@ -257,6 +306,13 @@ func (f projectProjectionFixture) checkV4Conflicts(t *testing.T, pass int) {
 	require.ErrorContains(t, sweep.err, "binding stage retry exhausted")
 	require.Equal(t, "binding stage changed", bindingVerificationSQLState(t, sweep.err, "40001").Message)
 	require.Equal(t, attempts, sweep.censuses)
+	require.Len(t, sweep.captures, attempts)
+	// Each writer added a project after its corresponding census. Match
+	// the captures in order to the independent inventory at each barrier.
+	// Read the trace after the worker exits, including on a slow runner.
+	for i, inventory := range inventories {
+		checkOriginalClaimCapture(t, sweep.captures[i], f.binding, inventory.coords, inventory.sources)
+	}
 	require.Equal(t, attempts, sweep.rebases)
 	require.Len(t, sweep.conflicts, attempts)
 	for _, statement := range sweep.conflicts {
@@ -298,6 +354,7 @@ func (f projectProjectionFixture) checkV4Conflicts(t *testing.T, pass int) {
 func (f projectProjectionFixture) checkContinuation(t *testing.T, pass int) {
 	t.Helper()
 	const activations = 4
+	invited := f.prepareInvitedUsers(t, 3+pass*activations, activations)
 	r := f.request(t)
 	old := f.inventory(t)
 	prior, priorAudits := bindingRejectionEffects(t, r, f.binding)
@@ -313,14 +370,13 @@ func (f projectProjectionFixture) checkContinuation(t *testing.T, pass int) {
 	sweep := startVerificationSweep(t, r, claim, false, verificationEntry)
 	gate := sweep.pause(t)
 	require.Equal(t, "global", gate.args[0])
-	f.requireCapture(t, sweep, old, 1)
 
 	before := readProjectInviteConfirmationEpochs(t, f.request(t))
 	fresh := f.registerAndConfirm(t, pass)
 	require.NotContains(t, old.coords, originalBindingCoord{"iam.project", fresh.project})
 	projects := []string{fresh.project}
-	for i := range activations {
-		project := f.activate(t, 3+pass*activations+i, old, prior, pass == 0)
+	for _, invite := range invited {
+		project := f.activatePreparedInvite(t, invite, old, prior, pass == 0)
 		require.NotContains(t, projects, project)
 		projects = append(projects, project)
 	}
@@ -335,6 +391,7 @@ func (f projectProjectionFixture) checkContinuation(t *testing.T, pass int) {
 
 	close(gate.resume)
 	sweep.finish(t, 1, 1, "")
+	f.requireCapture(t, sweep, old, 1)
 	require.Equal(t, 1, sweep.rebases)
 	require.Len(t, claim.Observation.Attempts, 1)
 	require.Equal(t, "v5", claim.Observation.Attempts[0].ProjectVerifier)
